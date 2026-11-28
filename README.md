@@ -1,54 +1,54 @@
 # Material HUD
 
-Material HUD — системный монитор для Windows 10/11. Объединяет три вещи:
+Material HUD is a system monitor for Windows 10/11. It combines three things:
 
-- **оверлей производительности** с уровнями 1–4 в стиле SteamOS / MangoHud;
-- **виджет памяти**, как в macOS и Ubuntu: сегментированный бар RAM и цветной график давления памяти;
-- **диспетчер процессов**, как `htop`: дерево процессов, фильтры, приоритеты, CPU affinity, инспектор сокетов, файлов и переменных окружения.
+- a **performance overlay** with levels 1–4 in the style of SteamOS / MangoHud;
+- a **memory widget** like the ones in macOS and Ubuntu: a segmented RAM bar and a colour-coded memory pressure graph;
+- a **process manager** like `htop`: process tree, filters, priorities, CPU affinity, and an inspector for sockets, files and environment variables.
 
-Стек: **Tauri 2 (Rust)**, **React 18 + TypeScript**, **MUI v6**. Цвета Material You (Material 3) генерируются из исходного цвета через `@material/material-color-utilities`.
-
----
-
-## Скриншоты
-
-### Оверлей: уровни 1–4
-
-| Уровень 1 — FPS | Уровень 3 — компактный |
-|---|---|
-| <img src="docs/overlay-level1.png" alt="Уровень 1" height="60"> | <img src="docs/overlay-level3.png" alt="Уровень 3" width="300"> |
-
-**Уровень 2 — лента в стиле SteamOS:**
-
-<img src="docs/overlay-level2.png" alt="Уровень 2 — лента SteamOS">
-
-**Уровень 4 — дашборд:** CPU, GPU, VRAM, питание, RAM с сегментированным баром, давление памяти, температуры, диски, сеть и потоки CPU в стиле htop (user / kernel / io-dpc / low).
-
-<img src="docs/overlay-level4.png" alt="Уровень 4 — дашборд">
-
-На скриншотах Material HUD запущен без прав администратора, поэтому FPS и frametime пустые.
-
-### Диспетчер процессов (htop)
-
-Дерево процессов, фильтры, приоритеты, CPU affinity, инспектор сокетов, файлов, модулей и переменных окружения.
-
-<img src="docs/htop.png" alt="Диспетчер процессов">
-
-<img src="docs/htop-inspector.png" alt="Инспектор процесса">
-
-### Настройки
-
-| Профили и датчики | Тема и прозрачность |
-|---|---|
-| <img src="docs/settings-profiles.png" alt="Профили"> | <img src="docs/settings-theme.png" alt="Тема"> |
-| **Шрифты и компоновка** | **Система и горячие клавиши** |
-| <img src="docs/settings-layout.png" alt="Компоновка"> | <img src="docs/settings-system.png" alt="Система"> |
-
-Скриншоты обновляются скриптом `scripts/screenshots.mjs` (см. раздел «Сборка»).
+Stack: **Tauri 2 (Rust)**, **React 18 + TypeScript**, **MUI v6**. Material You (Material 3) colours are generated from a source colour with `@material/material-color-utilities`.
 
 ---
 
-## 1. Архитектура
+## Screenshots
+
+### Overlay: levels 1–4
+
+| Level 1 — FPS | Level 3 — Compact |
+|---|---|
+| <img src="docs/overlay-level1.png" alt="Level 1" height="60"> | <img src="docs/overlay-level3.png" alt="Level 3" width="300"> |
+
+**Level 2 — SteamOS-style bar:**
+
+<img src="docs/overlay-level2.png" alt="Level 2 — SteamOS bar">
+
+**Level 4 — Dashboard:** CPU, GPU, VRAM, power, RAM with a segmented bar, memory pressure, temperatures, disks, network and htop-style CPU threads (user / kernel / io-dpc / low).
+
+<img src="docs/overlay-level4.png" alt="Level 4 — Dashboard">
+
+The screenshots were taken with Material HUD running without administrator rights, so FPS and frametime are empty.
+
+### Process manager (htop)
+
+Process tree, filters, priorities, CPU affinity, and an inspector for sockets, files, modules and environment variables.
+
+<img src="docs/htop.png" alt="Process manager">
+
+<img src="docs/htop-inspector.png" alt="Process inspector">
+
+### Settings
+
+| SteamOS profiles and sensors | Theme and transparency |
+|---|---|
+| <img src="docs/settings-profiles.png" alt="Profiles"> | <img src="docs/settings-theme.png" alt="Theme"> |
+| **Fonts and layout** | **System and hotkeys** |
+| <img src="docs/settings-layout.png" alt="Layout"> | <img src="docs/settings-system.png" alt="System"> |
+
+The screenshots are refreshed by `scripts/screenshots.mjs` (see "Building").
+
+---
+
+## 1. Architecture
 
 ```
 ┌──────────────────────────── Rust (src-tauri) ─────────────────────────────┐
@@ -81,147 +81,147 @@ Material HUD — системный монитор для Windows 10/11. Объ�
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-Бэкенд хранит только последний снимок метрик. История графиков (120 точек, около 2 минут при интервале 1 с) живёт в кольцевых буферах во фронтенде (`src/store.ts`). WebView ничего не опрашивает сам: он подписан на событие `metrics`. Таблица процессов, самый дорогой вызов sysinfo, обновляется только пока открыто окно htop.
+The backend keeps only the latest metrics snapshot. Chart history (120 points, about 2 minutes at a 1 s interval) lives in ring buffers on the frontend (`src/store.ts`). The WebView does not poll anything itself: it subscribes to the `metrics` event. The process table, the most expensive sysinfo call, is refreshed only while the htop window is open.
 
-### Структура
+### Layout
 
-| Путь | Назначение |
+| Path | Purpose |
 |---|---|
-| `src-tauri/src/lib.rs` | окна, команды IPC, цикл сборщика, хоткеи, автозапуск, Acrylic |
-| `src-tauri/src/config.rs` | `config.json` (атомарная запись), типизированный вид полей для бэкенда |
-| `src-tauri/src/tray.rs` | меню трея и динамическая иконка (растровые цифры 3×5, цвет по порогам) |
-| `src-tauri/src/metrics/` | `pdh.rs`, `gpu.rs`, `lhm.rs`, `aida.rs` (AIDA64 shared memory, запуск AIDA64), `fps.rs`, `model.rs`, `mod.rs` (сборщик) |
-| `src-tauri/src/pointer.rs` | курсор над оверлеем («Призрак», пропуск кликов, Ctrl) и автопереключение уровня по активному окну |
-| `src-tauri/src/procs/` | `mod.rs` (ProcessManager), `win.rs` (Win32), `net.rs` (ETW-трафик) |
-| `src/overlay/` | `Overlay.tsx` (окно, уровни 1–4), `blocks.tsx` (блоки метрик) |
+| `src-tauri/src/lib.rs` | windows, IPC commands, collector loop, hotkeys, autostart, Acrylic |
+| `src-tauri/src/config.rs` | `config.json` (atomic write), typed view of the fields the backend needs |
+| `src-tauri/src/tray.rs` | tray menu and dynamic icon (3×5 bitmap digits, colour by threshold) |
+| `src-tauri/src/metrics/` | `pdh.rs`, `gpu.rs`, `lhm.rs`, `aida.rs` (AIDA64 shared memory, launching AIDA64), `fps.rs`, `model.rs`, `mod.rs` (collector) |
+| `src-tauri/src/pointer.rs` | cursor over the overlay ("Ghost", click pass-through, Ctrl) and automatic level switching by the foreground window |
+| `src-tauri/src/procs/` | `mod.rs` (ProcessManager), `win.rs` (Win32), `net.rs` (ETW traffic) |
+| `src/overlay/` | `Overlay.tsx` (window, levels 1–4), `blocks.tsx` (metric blocks) |
 | `src/components/charts.tsx` | Area, Lines, Frametime (canvas), PressureGraph, SegmentedBar, htop CoreMeter/CoreGrid |
 | `src/htop/` | `Htop.tsx`, `Inspector.tsx`, `AffinityDialog.tsx`, `tree.ts` |
-| `src/settings/Settings.tsx` | 4 вкладки настроек и Live Preview |
-| `src/i18n.ts` | язык интерфейса: `L("рус", "eng")`, перевод строк бэкенда |
-| `scripts/` | `collect-release.mjs` (папка `release\`), `cdp.mjs` и `screenshots.mjs` (DevTools и скриншоты), `make-icon.mjs` |
-| `src/theme.ts` | MD3 dynamic color → тема MUI, пресет SteamOS Dark |
-| `src/config.ts` | схема конфигурации, значения по умолчанию, deep merge |
+| `src/settings/Settings.tsx` | 4 settings tabs and Live Preview |
+| `src/i18n.ts` | interface language: `L("рус", "eng")`, translation of backend strings |
+| `scripts/` | `collect-release.mjs` (the `release\` folder), `cdp.mjs` and `screenshots.mjs` (DevTools and screenshots), `make-icon.mjs` |
+| `src/theme.ts` | MD3 dynamic color → MUI theme, SteamOS Dark preset |
+| `src/config.ts` | config schema, defaults, deep merge |
 
 ---
 
-## 2. Метрики
+## 2. Metrics
 
-**CPU.** Загрузка берётся из sysinfo. Реальная частота считается из PDH так же, как в Диспетчере задач: `% Processor Performance × Processor Frequency`. Температура и W берутся из LHM, запасной источник — ACPI Thermal Zone.
+**CPU.** Load comes from sysinfo. The real frequency is computed from PDH the same way Task Manager does it: `% Processor Performance × Processor Frequency`. Temperature and W come from LHM, with ACPI Thermal Zone as the fallback.
 
-**Разбивка ядер в стиле htop.** Источник — PDH `Processor Information(*)`:
+**htop-style per-core breakdown.** The source is PDH `Processor Information(*)`:
 
 - `kernel = % Privileged − (% DPC + % Interrupt)`;
 - `io = % DPC + % Interrupt`;
-- `low = % Processor − % Priority` (низкоприоритетные и idle-class потоки);
+- `low = % Processor − % Priority` (low-priority and idle-class threads);
 - `user = % User − low`.
 
-Сегменты нормируются так, чтобы их сумма точно совпала с общей загрузкой.
+The segments are normalised so that their sum matches the total load exactly.
 
-В Windows нет load average. Он эмулируется как экспоненциальное среднее за 1, 5 и 15 минут от величины `занятые CPU + Processor Queue Length`.
+Windows has no load average. It is emulated as an exponential average over 1, 5 and 15 minutes of `busy CPUs + Processor Queue Length`.
 
-**GPU.** Для NVIDIA используется NVML. Для AMD и Intel — PDH `GPU Engine` (загрузка, как в Диспетчере задач) и `GPU Adapter Memory`. Hot Spot и RPM берутся из LHM.
+**GPU.** NVIDIA uses NVML. AMD and Intel use PDH `GPU Engine` (load, as in Task Manager) and `GPU Adapter Memory`. Hot Spot and RPM come from LHM.
 
-**RAM.** Сегменты бара:
+**RAM.** Bar segments:
 
-- *Приложения* = In use − Compressed;
-- *Сжатая* = рабочий набор процесса `Memory Compression`;
-- *Кэш* = Standby + Modified;
-- *Свободно* = Free & Zero.
+- *Apps* = In use − Compressed;
+- *Compressed* = working set of the `Memory Compression` process;
+- *Cache* = Standby + Modified;
+- *Free* = Free & Zero.
 
-Swap — размер файла подкачки (`Commit Limit − RAM`), умноженный на `Paging File % Usage`.
+Swap is the page file size (`Commit Limit − RAM`) multiplied by `Paging File % Usage`.
 
-**Давление памяти.** Уровни выставляются так:
+**Memory pressure.** Levels are set as follows:
 
-- красный: доступно < 8%, commit > 95% или много hard faults при малом объёме доступной памяти;
-- жёлтый: доступно < 20%, сжато > 8% или commit > 85%;
-- зелёный: во всех остальных случаях.
+- red: available < 8%, commit > 95%, or many hard faults while little memory is available;
+- yellow: available < 20%, compressed > 8%, or commit > 85%;
+- green: everything else.
 
-**FPS и frametime.** Используется ETW-сессия с событиями `Present_Start` провайдеров DXGI и D3D9 — тот же механизм, что у PresentMon. В процесс игры ничего не внедряется, поэтому это безопасно для анти-читов. Источником FPS выбирается окно на переднем плане, а если оно не рисует кадры — самый активный процесс. `1% low` — среднее худшего 1% кадров за последние 30 с.
-
----
-
-## 3. Права и датчики
-
-| Возможность | Что нужно |
-|---|---|
-| CPU/RAM/диск/сеть, NVIDIA GPU, AMD/Intel загрузка | ничего |
-| **FPS / Frametime**, сетевой трафик по процессам и соединениям | запуск **от имени администратора** (ETW). В настройках и в htop есть кнопка «Перезапуск от администратора». Альтернатива — добавить пользователя в группу *Performance Log Users* |
-| Температура/мощность CPU, Hot Spot, RPM, NVMe °C, W батареи | запущенный [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (его WMI-провайдер, повторная попытка каждые 15 с) **или AIDA64** с включённой общей памятью: Preferences → Hardware Monitoring → External Applications → *Enable shared memory*. Пропуски LHM заполняются из AIDA64. Material HUD может сам запускать AIDA64 по указанному пути или из папки `aida\` рядом с exe. Куда положить AIDA64 и что в ней включить — **[docs/AIDA64.md](docs/AIDA64.md)**. AIDA64 платная и в репозиторий и релизы не входит |
-| FPS без прав администратора | RivaTuner Statistics Server + AIDA64 с общей памятью: FPS берётся из сенсора `RTSS FPS`. Это одно значение в секунду, поэтому frametime грубый, а «1% low» — минимум за минуту |
-| Открытые файлы, env и модули чужих/системных процессов | администратор |
-| Сегмент «Сжатая память» | рабочий набор защищённого процесса `Memory Compression` читается только с правами администратора; без них сегмент показывает 0 |
-
-Чтобы приложение стартовало с правами администратора автоматически, вместо ключа `Run` нужна задача Планировщика: «При входе в систему», «Выполнять с наивысшими правами», аргумент `--autostart`. Через ключ `Run` повышенные права невозможны: UAC блокирует такой запуск.
-
-Ограничения:
-
-- окно не рисуется поверх игр в **эксклюзивном полноэкранном режиме**: без внедрения в процесс это невозможно. Используйте режим «Borderless / оконный без рамки»;
-- Vulkan/OpenGL-игры, которые выводят кадры не через DXGI, не дадут событий Present.
+**FPS and frametime.** An ETW session with `Present_Start` events from the DXGI and D3D9 providers is used, the same mechanism as PresentMon. Nothing is injected into the game process, so it is safe for anti-cheat. The FPS source is the foreground window, or the most active process if that window is not presenting frames. `1% low` is the average of the worst 1% of frames over the last 30 s.
 
 ---
 
-## 4. Окно и система
+## 3. Permissions and sensors
 
-| Что | Где |
+| Feature | Requirement |
 |---|---|
-| Прозрачное frameless-окно | `tauri.conf.json` → `transparent`, `decorations: false`, `shadow: false` |
+| CPU/RAM/disk/network, NVIDIA GPU, AMD/Intel load | nothing |
+| **FPS / Frametime**, per-process and per-connection network traffic | running **as administrator** (ETW). Settings and htop have a "Restart as administrator" button. Alternatively, add the user to the *Performance Log Users* group |
+| CPU temperature/power, Hot Spot, RPM, NVMe °C, battery W | a running [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (its WMI provider, retried every 15 s) **or AIDA64** with shared memory enabled: Preferences → Hardware Monitoring → External Applications → *Enable shared memory*. Gaps in LHM data are filled from AIDA64. Material HUD can start AIDA64 itself from a configured path or from an `aida\` folder next to the exe. Where to put AIDA64 and what to enable in it: **[docs/AIDA64.md](docs/AIDA64.md)**. AIDA64 is paid and is not included in the repository or the releases |
+| FPS without administrator rights | RivaTuner Statistics Server + AIDA64 with shared memory: FPS is read from the `RTSS FPS` sensor. This is one value per second, so frametime is coarse and "1% low" is the minimum over a minute |
+| Open files, env and modules of other users' / system processes | administrator |
+| "Compressed" memory segment | the working set of the protected `Memory Compression` process can be read only with administrator rights; without them the segment shows 0 |
+
+To have the app start with administrator rights automatically, you need a Task Scheduler task instead of the `Run` key: "At log on", "Run with highest privileges", argument `--autostart`. Elevation is not possible through the `Run` key: UAC blocks such a launch.
+
+Limitations:
+
+- the window is not drawn over games in **exclusive fullscreen**: that is impossible without injecting into the process. Use "Borderless / borderless windowed" mode;
+- Vulkan/OpenGL games that do not present frames through DXGI produce no Present events.
+
+---
+
+## 4. Window and system
+
+| What | Where |
+|---|---|
+| Transparent frameless window | `tauri.conf.json` → `transparent`, `decorations: false`, `shadow: false` |
 | Click-through | `WebviewWindow::set_ignore_cursor_events` (`apply_config`) |
-| Под курсором: «Призрак» / «Исчезать и пропускать клики» | поток `pointer` (`pointer.rs`) раз в 50 мс сравнивает `GetCursorPos` с прямоугольником оверлея. Под курсором оверлей гаснет до заданной прозрачности, в режиме «Исчезать» ещё и пропускает клики. **Ctrl** возвращает его, чтобы двигать и нажимать кнопки |
-| Автопереключение уровня | тот же поток раз в 400 мс смотрит `GetForegroundWindow`: рабочий стол → подробный уровень, приложение или игра → компактный (по умолчанию 4 / 2). Можно реагировать только на окна, которые перекрывают оверлей |
-| Быстрые кнопки | при наведении на оверлей: поверх всех окон, закрепить позицию, клики насквозь, выключить |
-| Язык интерфейса | русский / английский, переключатель в Настройках → Система. Меняет оверлей, окна, меню трея и заголовки без перезапуска |
-| Поверх игр / на рабочем столе | `set_always_on_top` / `set_always_on_bottom` |
-| Блюр | CSS `backdrop-filter` и опциональный нативный **Acrylic** (`set_overlay_effect`): только DWM может размыть рабочий стол под окном |
-| Перетаскивание | `startDragging()` после сдвига мыши больше чем на 4 px. Простой клик по CPU/RAM открывает htop |
-| Автоматический размер и привязка | `ResizeObserver` → `setSize` → `setPosition` с учётом масштаба монитора |
-| Хоткеи | `tauri-plugin-global-shortcut`, перерегистрируются при каждом изменении конфигурации |
-| Автозапуск | `tauri-plugin-autostart` (HKCU `…\CurrentVersion\Run`, аргумент `--autostart`). Окно настроек при этом не открывается |
-| Без консоли | `windows_subsystem = "windows"` в release |
-| Трей | `TrayIconBuilder`. Иконка перерисовывается только при смене значения. Подсказка показывает CPU / RAM / GPU / FPS |
-| Один экземпляр | `tauri-plugin-single-instance`: повторный запуск открывает настройки |
+| Under the mouse cursor: "Ghost: semi-transparent" / "Fade and pass clicks through" | the `pointer` thread (`pointer.rs`) compares `GetCursorPos` with the overlay rectangle every 50 ms. Under the cursor the overlay fades to the configured opacity, and in "Fade" mode it also passes clicks through. **Ctrl** brings it back so you can drag it and press buttons |
+| Auto level switching | the same thread checks `GetForegroundWindow` every 400 ms: desktop → detailed level, app or game → compact level (4 / 2 by default). It can react only to windows that cover the overlay |
+| Quick toggle buttons | on hover over the overlay: always on top, lock position, click-through, turn overlay off |
+| Interface language | Russian / English, switch in Settings → System and hotkeys. Updates the overlay, windows, tray menu and titles without a restart |
+| Over games / on the desktop | `set_always_on_top` / `set_always_on_bottom` |
+| Blur | CSS `backdrop-filter` and optional native **Acrylic** (`set_overlay_effect`): only DWM can blur the desktop under the window |
+| Dragging | `startDragging()` after the mouse moves more than 4 px. A plain click on CPU/RAM opens htop |
+| Automatic sizing and anchoring | `ResizeObserver` → `setSize` → `setPosition`, taking monitor scaling into account |
+| Hotkeys | `tauri-plugin-global-shortcut`, re-registered on every config change |
+| Autostart | `tauri-plugin-autostart` (HKCU `…\CurrentVersion\Run`, argument `--autostart`). The settings window does not open in this case |
+| No console | `windows_subsystem = "windows"` in release |
+| Tray | `TrayIconBuilder`. The icon is redrawn only when the value changes. The tooltip shows CPU / RAM / GPU / FPS |
+| Single instance | `tauri-plugin-single-instance`: launching again opens the settings |
 
-Горячие клавиши по умолчанию:
+Default hotkeys:
 
-| Клавиши | Действие |
+| Keys | Action |
 |---|---|
-| `Ctrl+Shift+O` | цикл уровней Выкл → 1 → 2 → 3 → 4 |
+| `Ctrl+Shift+O` | cycle levels Off → 1 → 2 → 3 → 4 |
 | `Ctrl+Shift+L` | click-through |
-| `Ctrl+Shift+H` | диспетчер процессов (htop) |
-| `Ctrl+Shift+F10` | настройки |
+| `Ctrl+Shift+H` | process manager (htop) |
+| `Ctrl+Shift+F10` | settings |
 
-Внутри окна htop:
+Inside the htop window:
 
-| Клавиша | Действие |
+| Key | Action |
 |---|---|
-| F3 | поиск |
-| F4 | фильтр |
-| F5 | дерево |
-| F6 | колонки и сортировка |
-| F7 / F8 | приоритет выше / ниже |
-| F9 | завершить |
-| Space | отметить |
+| F3 | search |
+| F4 | filter |
+| F5 | tree |
+| F6 | columns and sorting |
+| F7 / F8 | raise / lower priority |
+| F9 | kill |
+| Space | tag |
 | `a` | affinity |
-| `l` | сокеты и файлы |
-| `e` | окружение |
-| Enter | инспектор |
+| `l` | sockets and files |
+| `e` | environment |
+| Enter | inspector |
 | Del | TerminateProcess |
-| ← / → | свернуть / развернуть ветку |
+| ← / → | collapse / expand branch |
 
-Все клавиши переназначаются в настройках, вкладка «Система и горячие клавиши».
+All keys can be remapped in the settings, on the "System and hotkeys" tab.
 
-Конфигурация сохраняется автоматически в `%APPDATA%\dev.materialhud.app\config.json`. Экспорт и импорт — во вкладке «Система».
+The config is saved automatically to `%APPDATA%\dev.materialhud.app\config.json`. Export and import are on the "System and hotkeys" tab.
 
 ---
 
-## 5. Сборка
+## 5. Building
 
-Требования:
+Requirements:
 
 - Windows 10/11;
 - **Rust** (stable, MSVC toolchain);
 - **Node.js 20+**;
 - Visual Studio Build Tools (C++);
-- WebView2 Runtime (встроен в Windows 11).
+- WebView2 Runtime (built into Windows 11).
 
 ```powershell
 npm install
@@ -231,21 +231,21 @@ npm install
 npm run tauri dev
 ```
 
-Release-сборка (`.exe` и установщики NSIS/MSI):
+Release build (`.exe` and NSIS/MSI installers):
 
 ```powershell
 npm run release
 ```
 
-Готовые файлы копируются в папку `release\` в корне проекта:
+The finished files are copied to the `release\` folder in the project root:
 
-- `Material HUD_0.1.0_x64-setup.exe` — установщик (для текущего пользователя, загрузчик WebView2 встроен);
+- `Material HUD_0.1.0_x64-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
 - `Material HUD_0.1.0_x64_en-US.msi` — MSI;
-- `Material HUD (portable).exe` — портативный exe без установки.
+- `Material HUD (portable).exe` — portable exe, no installation needed.
 
-`npm run tauri build` собирает то же самое, но оставляет файлы только в `src-tauri\target\release\` (exe) и `src-tauri\target\release\bundle\` (установщики).
+`npm run tauri build` builds the same thing but leaves the files only in `src-tauri\target\release\` (exe) and `src-tauri\target\release\bundle\` (installers).
 
-Обновить скриншоты для README: запустить собранное приложение с DevTools на порту 9333 и прогнать скрипт. Он переключает уровни, вкладки настроек и открывает htop, а потом возвращает конфиг как был.
+To refresh the README screenshots, start the built app with DevTools on port 9333 and run the script. It switches levels and settings tabs, opens htop, and then restores the config.
 
 ```powershell
 $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'; Start-Process "src-tauri\target\release\material-hud.exe"
@@ -255,7 +255,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'; Start
 node --experimental-websocket scripts/screenshots.mjs
 ```
 
-Перегенерировать иконки:
+To regenerate the icons:
 
 ```powershell
 npm run icons
@@ -263,25 +263,25 @@ npm run icons
 
 ---
 
-## 6. Интеграция htop-модулей (для существующего проекта)
+## 6. Integrating the htop modules (into an existing project)
 
-1. **Бэкенд.** Скопируйте `src-tauri/src/procs/` (`mod.rs`, `win.rs`, `net.rs`). В `lib.rs` нужно:
-   - объявить `mod procs;`;
-   - добавить поле `procman: Mutex<Option<procs::ProcessManager>>` в состояние;
-   - зарегистрировать команды `proc_list`, `proc_kill`, `proc_set_priority`, `proc_get_affinity`, `proc_set_affinity`, `proc_details`;
-   - добавить функцию `open_htop` (окно с меткой `htop`);
-   - добавить пункт трея `htop` и действие хоткея `openProcesses`.
-2. **Features крейта `windows`** в `Cargo.toml`: `Win32_System_Diagnostics_ToolHelp`, `Win32_NetworkManagement_IpHelper`, `Win32_Networking_WinSock`, `Win32_Storage_FileSystem`, `Win32_Security_Authorization`, `Win32_UI_Shell`.
-3. **Разбивка CPU.** В `metrics/mod.rs` добавьте:
-   - PDH-счётчики `Processor Information(*)` (User/Privileged/DPC/Interrupt/Priority Time);
-   - счётчики `System\Processes`, `System\Threads`, `System\Processor Queue Length`;
-   - функцию `core_breakdown()`.
+1. **Backend.** Copy `src-tauri/src/procs/` (`mod.rs`, `win.rs`, `net.rs`). In `lib.rs`:
+   - declare `mod procs;`;
+   - add a `procman: Mutex<Option<procs::ProcessManager>>` field to the state;
+   - register the commands `proc_list`, `proc_kill`, `proc_set_priority`, `proc_get_affinity`, `proc_set_affinity`, `proc_details`;
+   - add an `open_htop` function (a window labelled `htop`);
+   - add an `htop` tray item and an `openProcesses` hotkey action.
+2. **`windows` crate features** in `Cargo.toml`: `Win32_System_Diagnostics_ToolHelp`, `Win32_NetworkManagement_IpHelper`, `Win32_Networking_WinSock`, `Win32_Storage_FileSystem`, `Win32_Security_Authorization`, `Win32_UI_Shell`.
+3. **CPU breakdown.** In `metrics/mod.rs`, add:
+   - PDH counters `Processor Information(*)` (User/Privileged/DPC/Interrupt/Priority Time);
+   - the counters `System\Processes`, `System\Threads`, `System\Processor Queue Length`;
+   - a `core_breakdown()` function.
 
-   В `model.rs` добавьте `CoreLoad` и поля `breakdown`, `totalBreakdown`, `processes`, `threads`, `loadAvg`, `uptimeSecs`.
-4. **Права окон.** Добавьте `"htop"` в `capabilities/default.json` → `windows`.
-5. **Фронтенд.**
-   - скопируйте `src/htop/` и `CoreMeter` / `CoreGrid` / `CoreLegend` из `charts.tsx`;
-   - добавьте маршрут `view=htop` в `main.tsx`;
-   - добавьте секции `htop` и `cpu.coreBreakdown` в `config.ts`;
-   - добавьте цветовые роли `user` / `kernel` / `io` / `low` в `theme.ts`.
-6. **Настройки.** Секции «Клавиши диспетчера процессов (htop Mode)» и переключатель «Цветовая разбивка загрузки ядер» уже есть в `Settings.tsx`.
+   In `model.rs`, add `CoreLoad` and the fields `breakdown`, `totalBreakdown`, `processes`, `threads`, `loadAvg`, `uptimeSecs`.
+4. **Window permissions.** Add `"htop"` to `capabilities/default.json` → `windows`.
+5. **Frontend.**
+   - copy `src/htop/` and `CoreMeter` / `CoreGrid` / `CoreLegend` from `charts.tsx`;
+   - add the `view=htop` route in `main.tsx`;
+   - add the `htop` and `cpu.coreBreakdown` sections to `config.ts`;
+   - add the colour roles `user` / `kernel` / `io` / `low` to `theme.ts`.
+6. **Settings.** The "Process manager keys (htop Mode)" section and the "Color-coded per-core load breakdown" switch already exist in `Settings.tsx`.

@@ -29,6 +29,7 @@ $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=9333'; Start
 ```
 
 Next, use a small Node script that connects over CDP (`node --experimental-websocket cdp.mjs <url-substring> <png|-> <js>`). It finds the target by URL substring (`overlay`, `view=settings`, `view=htop`), runs the JS and saves a screenshot. The script is `scripts/cdp.mjs`. `scripts/screenshots.mjs` uses it to take the README screenshots in `docs/` and then puts the config back.
+- **README.md and docs/ are in English, and so are the screenshots.** The script switches the UI to English for the capture. The overlay screenshots are taken with a transparent background and then placed onto the "wallpaper" from Live Preview, with a 24 px margin, inside the settings window. The hover toolbar is hidden while capturing.
 
 - Window bounds and live data can be checked from JS. For layout problems, measure `getBoundingClientRect` and compare with `scrollWidth`.
 - The tray menu opens only on right-click. Computer-use gives the taskbar only the "click" tier, so it cannot open the menu. Ask the user to check it.

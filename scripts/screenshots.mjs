@@ -1,5 +1,5 @@
 // Captures README screenshots into docs/ from a running Material HUD (see cdp.mjs).
-// Restores the original config at the end.
+// The UI is switched to English (the README is in English); the original config is restored at the end.
 //   node --experimental-websocket scripts/screenshots.mjs
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -15,18 +15,38 @@ const original = await overlay.eval(`${I}.invoke('get_config')`);
 const setCfg = (patch) =>
   overlay.eval(`(async()=>{const c=await ${I}.invoke('get_config');(${patch})(c);await ${I}.invoke('set_config',{cfg:c});return 1})()`);
 
+// The overlay window is transparent, which looks poor on GitHub. Shoot the card
+// with a transparent background, then compose it onto the same "wallpaper" as the
+// Settings Live Preview, with a 24 px margin, inside the (larger) settings window.
+const BACKDROP =
+  "radial-gradient(circle at 20% 30%, #ff7a59 0, transparent 40%), radial-gradient(circle at 80% 20%, #3fb6ff 0, transparent 45%), radial-gradient(circle at 60% 85%, #9cff6b 0, transparent 40%), linear-gradient(135deg, #20304a, #4a2040)";
+const PAD = 24;
+const settings = await connect("view=settings");
+
+async function framedShot(file) {
+  // Hide the hover toolbar in case the real mouse cursor rests over the overlay.
+  await overlay.eval(`document.querySelectorAll('.MuiIconButton-root').forEach((b)=>b.parentElement.style.visibility='hidden')`);
+  await overlay.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 0, g: 0, b: 0, a: 0 } });
+  const shot = await overlay.send("Page.captureScreenshot", { format: "png" });
+  await overlay.send("Emulation.setDefaultBackgroundColorOverride");
+  const size = await settings.eval(`new Promise((res)=>{document.getElementById('shot-frame')?.remove();const f=document.createElement('div');f.id='shot-frame';f.style.cssText='position:fixed;left:0;top:0;z-index:99999;padding:${PAD}px;display:inline-block;line-height:0;background:${BACKDROP}';const img=new Image();img.onload=()=>{f.appendChild(img);document.body.appendChild(f);const b=f.getBoundingClientRect();res({w:Math.ceil(b.width),h:Math.ceil(b.height)})};img.src='data:image/png;base64,${shot.result.data}'})`);
+  await sleep(200);
+  await settings.shot(file, { x: 0, y: 0, width: size.w, height: size.h });
+  await settings.eval(`document.getElementById('shot-frame').remove()`);
+}
+
 try {
   // Overlay levels (auto-switch off so the level stays put; dark theme for contrast).
-  await setCfg(`c=>{c.profile.auto.enabled=false;c.window.clickThrough=false;c.window.hoverMode='off';c.profile.custom=false}`);
+  await setCfg(`c=>{c.profile.auto.enabled=false;c.window.clickThrough=false;c.window.hoverMode='off';c.profile.custom=false;c.system.language='en'}`);
+  await sleep(1500); // windows remount in English
   for (const lvl of [1, 2, 3, 4]) {
     await setCfg(`c=>{c.profile.level=${lvl}}`);
     await sleep(3500); // graphs fill, window settles (shrink delay is 2.5 s)
-    await overlay.shot(join(out, `overlay-level${lvl}.png`));
+    await framedShot(join(out, `overlay-level${lvl}.png`));
     console.log("overlay level", lvl);
   }
 
   // Settings tabs.
-  const settings = await connect("view=settings");
   const tabs = ["profiles", "theme", "layout", "system"];
   for (let i = 0; i < tabs.length; i++) {
     await settings.eval(`document.querySelectorAll('[role=tab]')[${i}].click()`);
@@ -34,7 +54,6 @@ try {
     await settings.shot(join(out, `settings-${tabs[i]}.png`));
     console.log("settings", tabs[i]);
   }
-  settings.close();
 
   // htop window.
   await overlay.eval(`${I}.invoke('open_window',{name:'htop'})`);
@@ -55,4 +74,5 @@ try {
   await overlay.eval(`${I}.invoke('set_config',{cfg:${JSON.stringify(original)}})`);
   console.log("config restored");
   overlay.close();
+  settings.close();
 }

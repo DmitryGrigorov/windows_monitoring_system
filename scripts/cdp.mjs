@@ -26,12 +26,13 @@ export async function connect(match, port = 9333) {
       ws.send(JSON.stringify({ id: i, method, params }));
     });
   return {
+    send,
     async eval(expression) {
       const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
       return r.result?.result?.value ?? r.result;
     },
-    async shot(out) {
-      const r = await send("Page.captureScreenshot", { format: "png" });
+    async shot(out, clip) {
+      const r = await send("Page.captureScreenshot", { format: "png", ...(clip ? { clip: { ...clip, scale: 1 } } : {}) });
       writeFileSync(out, Buffer.from(r.result.data, "base64"));
     },
     close: () => ws.close(),
