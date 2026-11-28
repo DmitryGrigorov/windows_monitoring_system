@@ -47,10 +47,14 @@ try {
   }
 
   // Settings tabs.
+  // Each tab shows the Live Preview at a different level (its 1–4 toggle buttons).
   const tabs = ["profiles", "theme", "layout", "system"];
+  const previewLevel = { profiles: 4, theme: 3, layout: 2, system: 1 };
   for (let i = 0; i < tabs.length; i++) {
     await settings.eval(`document.querySelectorAll('[role=tab]')[${i}].click()`);
-    await sleep(800);
+    await sleep(500);
+    await settings.eval(`(()=>{const b=[...document.querySelectorAll('button[value]')].find(b=>b.value==='${previewLevel[tabs[i]]}'&&b.closest('[class*=MuiToggleButtonGroup]')&&b.parentElement.children.length===4);b&&b.click();return !!b})()`);
+    await sleep(1200);
     await settings.shot(join(out, `settings-${tabs[i]}.png`));
     console.log("settings", tabs[i]);
   }

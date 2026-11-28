@@ -1,4 +1,4 @@
-import { ReactNode, useEffect, useState } from "react";
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -650,6 +650,42 @@ function SystemTab({ cfg }: { cfg: Config }) {
 
 // ---------------------------------------------------------------- preview
 
+/**
+ * Shrinks its content to the available width (never enlarges). transform: scale
+ * does not change the layout box, so the outer box takes the scaled size and the
+ * content is scaled from the top-left corner inside it.
+ */
+function FitWidth({ children }: { children: ReactNode }) {
+  const outer = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState({ s: 1, w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const o = outer.current?.parentElement;
+    const i = inner.current;
+    if (!o || !i) return;
+    const measure = () => {
+      const cs = getComputedStyle(o);
+      const avail = o.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const w = i.offsetWidth;
+      const h = i.offsetHeight;
+      const s = w > 0 ? Math.min(1, avail / w) : 1;
+      setFit((p) => (Math.abs(p.s - s) < 0.005 && p.w === w && p.h === h ? p : { s, w, h }));
+    };
+    const ro = new ResizeObserver(measure);
+    ro.observe(o);
+    ro.observe(i);
+    measure();
+    return () => ro.disconnect();
+  }, []);
+  return (
+    <Box ref={outer} sx={{ position: "relative", width: fit.w ? fit.w * fit.s : undefined, height: fit.h ? fit.h * fit.s : undefined, flexShrink: 0 }}>
+      <Box ref={inner} sx={{ position: fit.w ? "absolute" : "static", left: 0, top: 0, width: "max-content", transform: `scale(${fit.s})`, transformOrigin: "top left" }}>
+        {children}
+      </Box>
+    </Box>
+  );
+}
+
 function Preview({ cfg }: { cfg: Config }) {
   const t = useTheme();
   const m = useMetrics();
@@ -675,19 +711,19 @@ function Preview({ cfg }: { cfg: Config }) {
           borderRadius: 4,
           p: 2,
           minHeight: 260,
-          overflow: "auto",
           // A busy "game-like" backdrop to judge transparency & text shadows.
           background: `radial-gradient(circle at 20% 30%, #ff7a59 0, transparent 40%), radial-gradient(circle at 80% 20%, #3fb6ff 0, transparent 45%), radial-gradient(circle at 60% 85%, #9cff6b 0, transparent 40%), linear-gradient(135deg, #20304a, #4a2040)`,
           border: `1px solid ${t.md.outlineVariant}`,
           display: "flex",
           justifyContent: "center",
           alignItems: "flex-start",
+          overflow: "hidden",
         }}
       >
         {m ? (
-          <Box sx={{ transform: level === 4 ? "scale(.62)" : undefined, transformOrigin: "top center", width: level === 2 ? "100%" : undefined }}>
+          <FitWidth>
             <OverlayContent cfg={{ ...cfg, layout: { ...cfg.layout, barFullWidth: false } }} m={m} h={h} v={version} levelOverride={level} />
-          </Box>
+          </FitWidth>
         ) : (
           <Typography color="#fff">{L("Ожидание данных…", "Waiting for data…")}</Typography>
         )}
