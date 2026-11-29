@@ -40,7 +40,7 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const loc = () => (isEn() ? "en-US" : "ru-RU");
 
 /** Quiet section label (sentence case, no all-caps). */
-function Label({ children, action }: { children: ReactNode; action?: ReactNode }) {
+export function Label({ children, action }: { children: ReactNode; action?: ReactNode }) {
   const t = useTheme();
   return (
     <Box sx={{ display: "flex", alignItems: "center", mt: 1.75, mb: 0.75 }}>
@@ -243,7 +243,7 @@ function TimeCard({ cfg }: { cfg: Config }) {
 // ---------------------------------------------------------------- monitor card
 
 /** «AMD Ryzen 9 5950X 16-Core Processor» → «Ryzen 9 5950X», «NVIDIA GeForce RTX 4090» → «RTX 4090». */
-function shortHw(name: string): string {
+export function shortHw(name: string): string {
   return name
     .replace(/\(R\)|\(TM\)|®|™/gi, "")
     .replace(/\b(AMD|Intel|NVIDIA|GeForce|Radeon\s+(?=RX))\b/gi, "")
@@ -252,7 +252,7 @@ function shortHw(name: string): string {
     .trim();
 }
 
-function tempCol(cfg: Config, t: Theme, c: number | null | undefined) {
+export function tempCol(cfg: Config, t: Theme, c: number | null | undefined) {
   if (c == null) return undefined;
   return c >= cfg.thresholds.tempCrit ? t.md.bad : c >= cfg.thresholds.tempWarn ? t.md.warn : undefined;
 }
@@ -274,7 +274,7 @@ function Tile({ label, value, sub, subColor, data, color, max = 100 }: { label: 
   );
 }
 
-function KV({ k, v, color }: { k: string; v: ReactNode; color?: string }) {
+export function KV({ k, v, color }: { k: string; v: ReactNode; color?: string }) {
   const t = useTheme();
   return (
     <Box sx={{ display: "flex", justifyContent: "space-between", gap: 1, fontSize: 12.5, lineHeight: 1.7 }}>
@@ -373,7 +373,7 @@ function MonitorCard({ cfg, m }: { cfg: Config; m: Metrics | null }) {
 // ---------------------------------------------------------------- per-sensor cards
 
 /** Card header: what it is + the hardware name, one big number with its unit and a quiet line under it. */
-function Hero({ title, hw, value, unit, sub, subColor }: { title: string; hw?: string; value: string; unit?: string; sub?: ReactNode; subColor?: string }) {
+export function Hero({ title, hw, value, unit, sub, subColor }: { title: string; hw?: string; value: string; unit?: string; sub?: ReactNode; subColor?: string }) {
   const t = useTheme();
   return (
     <Box sx={{ mb: 1 }}>
@@ -413,11 +413,12 @@ function stableRank(prev: string[], rows: ProcRowView[], limit: number, minGap: 
  * Processes ranked by the resource of the card, grouped by name (svchost × 12 is one row),
  * always exactly `limit` rows tall so the card never changes height. Traffic needs admin (ETW).
  */
-function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: number }) {
+export function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: number }) {
   const t = useTheme();
   const [rows, setRows] = useState<ProcRowView[]>([]);
   const [note, setNote] = useState("");
   const order = useRef<string[]>([]);
+  const tick = useRef(0);
   const fmtV = (v: number) => (by === "cpu" ? `${v.toFixed(1)}%` : by === "net" ? rate(v) : bytes(v));
   const load = async () => {
     try {
@@ -444,6 +445,8 @@ function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: num
       }
       const all = [...groups.entries()].map(([name, g]) => ({ key: name, name, value: g.value, count: g.count, v: "", share: 0 })).filter((r) => r.value > 0);
       // Absolute gap too: 0.1 % vs 0.2 % CPU is noise, not a reason to reorder.
+      // Between full re-sorts (every 5th refresh, ~10 s) rows only move on a clear difference.
+      if (++tick.current % 5 === 0) order.current = [];
       const ranked = stableRank(order.current, all, limit, by === "cpu" ? 1 : by === "memory" ? 64 * 1024 ** 2 : 32 * 1024);
       order.current = ranked.map((r) => r.key);
       const max = Math.max(1e-9, ...ranked.map((r) => r.value));
@@ -488,7 +491,7 @@ function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: num
  * Logical cores as a heatmap: one square per core, colour = load. Reads at a glance
  * («one core is pegged» vs «everything is busy»), unlike 32 rows of tiny bars.
  */
-function CoreHeatmap({ cores: rawCores }: { cores: number[] }) {
+export function CoreHeatmap({ cores: rawCores }: { cores: number[] }) {
   const t = useTheme();
   // Exponential smoothing: per-second spikes of single cores made the grid flicker.
   const ema = useRef<number[]>([]);
@@ -533,7 +536,7 @@ function CoreHeatmap({ cores: rawCores }: { cores: number[] }) {
   );
 }
 
-function Legend({ items }: { items: [string, string, string][] }) {
+export function Legend({ items }: { items: [string, string, string][] }) {
   const t = useTheme();
   return (
     <Box sx={{ display: "flex", flexWrap: "nowrap", overflow: "hidden", whiteSpace: "nowrap", gap: 1.25, mt: 0.75, fontSize: 11.5, color: t.md.onSurfaceVariant }}>
@@ -547,7 +550,7 @@ function Legend({ items }: { items: [string, string, string][] }) {
   );
 }
 
-function Bar({ value, color }: { value: number; color: string }) {
+export function Bar({ value, color }: { value: number; color: string }) {
   const t = useTheme();
   return (
     <Box sx={{ height: 6, borderRadius: 3, bgcolor: alpha(t.md.onSurface, 0.12), overflow: "hidden" }}>
@@ -556,7 +559,7 @@ function Bar({ value, color }: { value: number; color: string }) {
   );
 }
 
-function TwoRates({ a, b }: { a: [string, string, string]; b: [string, string, string] }) {
+export function TwoRates({ a, b }: { a: [string, string, string]; b: [string, string, string] }) {
   return (
     <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1, mt: 1, mb: 1 }}>
       {[a, b].map(([c, n, v]) => (
@@ -848,8 +851,8 @@ export default function Preview() {
         }}
       >
         <Box sx={{ position: "absolute", top: 8, right: 8, display: "flex", gap: 0.25 }}>
-          <Tooltip title={kind === "time" || kind === "pomodoro" ? L("Открыть окно", "Open window") : L("Диспетчер процессов", "Process manager")}>
-            <IconButton size="small" sx={iconBtn(t)} onClick={() => invoke("open_window", kind === "time" || kind === "pomodoro" ? { name: "planner", by: kind === "pomodoro" ? "pomodoro" : "calendar" } : { name: "htop" })}>
+          <Tooltip title={kind === "time" || kind === "pomodoro" ? L("Открыть окно", "Open window") : L("Подробнее в системном мониторе", "Details in the System monitor")}>
+            <IconButton size="small" sx={iconBtn(t)} onClick={() => invoke("open_window", kind === "time" || kind === "pomodoro" ? { name: "planner", by: kind === "pomodoro" ? "pomodoro" : "calendar" } : { name: "htop", by: kind === "monitor" ? "cpu" : kind })}>
               <OpenInNewRounded sx={{ fontSize: 16 }} />
             </IconButton>
           </Tooltip>

@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import type { Metrics, PressureLevel } from "./types";
 import { Config, DEFAULT_CONFIG, normalizeConfig } from "./config";
 
@@ -84,6 +84,19 @@ function ensureStarted() {
   if (started) return;
   started = true;
   listen<Metrics>("metrics", (e) => ingest(e.payload));
+  // History lives per window, so a freshly opened window would start with empty graphs.
+  // The band window is always alive: it hands its buffers to whoever asks.
+  const isBand = new URLSearchParams(location.search).get("view") === "band";
+  if (isBand) {
+    listen("history-request", () => void emit("history-snapshot", history));
+  } else {
+    listen<History>("history-snapshot", (e) => {
+      if (!e.payload?.cpu || e.payload.cpu.length <= history.cpu.length) return;
+      history = { ...emptyHistory(), ...e.payload };
+      version++;
+      subs.forEach((s) => s());
+    }).then(() => emit("history-request"));
+  }
 }
 
 function subscribe(cb: () => void) {

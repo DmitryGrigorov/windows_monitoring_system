@@ -86,6 +86,15 @@ try {
     pl.close();
   }
 
+  // System monitor: the section a capsule card opens
+  for (const tab of ["cpu", "ram"]) {
+    await band.eval(`${I}.invoke('open_window',{name:'htop',by:'${tab}'})`);
+    await sleep(4000);
+    const mon = await connect("view=htop");
+    await mon.shot(join(out, `monitor-${tab}.png`));
+    mon.close();
+  }
+
   // Settings → Taskbar tab (first tab)
   await settings.eval(`document.querySelectorAll('[role=tab]')[0].click()`);
   await sleep(800);

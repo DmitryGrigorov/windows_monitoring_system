@@ -262,11 +262,12 @@ function SensorZone({ id, cfg, zoneSx, children }: { id: SensorId; cfg: Config; 
       onClick={() => {
         if (hz.toggle()) return;
         emit("preview-hide");
-        invoke("open_window", { name: "htop" });
+        invoke("open_window", { name: "htop", by: id });
       }}
       onDoubleClick={() => {
+        // The matching section of the System monitor, not a generic process list.
         emit("preview-hide");
-        invoke("open_window", { name: "htop" });
+        invoke("open_window", { name: "htop", by: id });
       }}
       sx={{ ...zoneSx, px: 0.75 }}
     >

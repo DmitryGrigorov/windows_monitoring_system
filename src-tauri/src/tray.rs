@@ -35,7 +35,7 @@ const TEXTS: [(&str, &str, &str); 14] = [
     ("levels", "Уровень оверлея", "Overlay level"),
     ("settings", "Настройки", "Settings"),
     ("processes", "Топ процессов", "Top processes"),
-    ("htop", "Диспетчер процессов (htop)", "Process manager (htop)"),
+    ("htop", "Системный монитор и процессы", "System monitor and processes"),
     ("planner", "Календарь, задачи и Pomodoro", "Calendar, tasks and Pomodoro"),
     ("admin", "Перезапустить от администратора", "Restart as administrator"),
     ("admin_on", "Запущено от администратора", "Running as administrator"),

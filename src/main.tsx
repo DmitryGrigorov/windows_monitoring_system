@@ -14,7 +14,7 @@ import { useConfig, useTaskbarState } from "./store";
 import { setLang } from "./i18n";
 import Overlay from "./overlay/Overlay";
 import Settings from "./settings/Settings";
-import Htop from "./htop/Htop";
+import Monitor from "./monitor/Monitor";
 import TopProcesses from "./processes/TopProcesses";
 import Band from "./band/Band";
 import Preview from "./preview/Preview";
@@ -74,7 +74,7 @@ function App() {
       />
       {view === "overlay" && <Overlay key={cfg.system.language} />}
       {view === "settings" && <Settings key={cfg.system.language} />}
-      {view === "htop" && <Htop key={cfg.system.language} />}
+      {view === "htop" && <Monitor key={cfg.system.language} />}
       {view === "processes" && <TopProcesses key={cfg.system.language} />}
       {view === "band" && <Band key={cfg.system.language} />}
       {view === "preview" && <Preview key={cfg.system.language} />}

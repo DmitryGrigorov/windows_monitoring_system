@@ -36,7 +36,13 @@ Every block has its own card. By default a click opens it (double-click opens th
 |---|---|---|
 | <img src="docs/taskbar-hover-time.png" alt="Time card" width="260"> | <img src="docs/taskbar-hover-cpu.png" alt="Processor card" width="260"> | <img src="docs/taskbar-hover-ram.png" alt="Memory card" width="260"> |
 
-Full windows on click — calendar with tasks and Pomodoro, the Pomodoro timer with statistics, time zones:
+**System monitor.** The "open" button of a sensor card (or a double-click on the sensor) opens the matching section of one window, like the Performance tab of Task Manager: Processor, Graphics, Memory, Network, Disk, Power — each with large graphs, the numbers of that resource and the processes using it — plus **Processes**, the htop-style process manager. "All processes" in a section opens the process list sorted by that resource.
+
+| Processor | Memory |
+|---|---|
+| <img src="docs/monitor-cpu.png" alt="System monitor — Processor" width="420"> | <img src="docs/monitor-ram.png" alt="System monitor — Memory" width="420"> |
+
+Calendar with tasks and Pomodoro, the Pomodoro timer with statistics, time zones (click on the time):
 
 <img src="docs/planner-calendar.png" alt="Calendar and tasks">
 

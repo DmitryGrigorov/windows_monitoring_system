@@ -122,7 +122,7 @@ fn processes_title(en: bool) -> &'static str {
 }
 
 fn htop_title(en: bool) -> &'static str {
-    if en { "Material HUD — Process manager (htop)" } else { "Material HUD — Диспетчер процессов (htop)" }
+    if en { "Material HUD — System monitor" } else { "Material HUD — Системный монитор" }
 }
 
 fn commit_config(app: &AppHandle, cfg: Value) {
@@ -259,14 +259,19 @@ fn build_band_windows(app: &AppHandle) {
     }
 }
 
-pub fn open_htop(app: &AppHandle) {
+/// "System monitor" window: sections per resource (cpu, gpu, ram, net, disk, power) and the
+/// process manager (`processes`, the default). The label stays `htop` for capabilities and hotkeys.
+pub fn open_htop(app: &AppHandle, tab: Option<&str>) {
+    const TABS: [&str; 7] = ["cpu", "gpu", "ram", "net", "disk", "power", "processes"];
+    let tab = tab.filter(|t| TABS.contains(t)).unwrap_or("processes");
     if let Some(w) = app.get_webview_window("htop") {
+        let _ = w.emit("monitor-tab", tab);
         let _ = w.show();
         let _ = w.unminimize();
         let _ = w.set_focus();
         return;
     }
-    match WebviewWindowBuilder::new(app, "htop", WebviewUrl::App("index.html?view=htop".into()))
+    match WebviewWindowBuilder::new(app, "htop", WebviewUrl::App(format!("index.html?view=htop&tab={tab}").into()))
             .additional_browser_args(BROWSER_ARGS)
         .title(htop_title(ui_en(app)))
         .inner_size(1280.0, 800.0)
@@ -285,7 +290,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
     match id {
         "settings" => open_settings(app),
 "processes" => open_processes(app, "cpu"),
-        "htop" => open_htop(app),
+        "htop" => open_htop(app, None),
         "planner" => open_planner(app, None),
         "admin" => {
             if let Err(e) = relaunch_elevated(app) {
@@ -332,7 +337,7 @@ fn on_hotkey(app: &AppHandle, sc: &Shortcut) {
         }),
         Some("toggleClickThrough") => toggle_bool(app, "/window/clickThrough"),
         Some("openSettings") => open_settings(app),
-        Some("openProcesses") => open_htop(app),
+        Some("openProcesses") => open_htop(app, None),
         _ => {}
     }
 }
@@ -376,7 +381,7 @@ async fn open_window(app: AppHandle, name: String, by: Option<String>) {
     match name.as_str() {
         "settings" => open_settings(&app),
         "processes" => open_processes(&app, by.as_deref().unwrap_or("cpu")),
-        "htop" => open_htop(&app),
+        "htop" => open_htop(&app, by.as_deref()),
         "planner" => open_planner(&app, by.as_deref()),
         _ => {}
     }

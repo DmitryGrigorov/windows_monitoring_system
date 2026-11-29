@@ -498,7 +498,7 @@ export default function Htop() {
   ];
 
   return (
-    <Box sx={{ height: "100vh", display: "flex", flexDirection: "column", bgcolor: t.md.surface, color: t.md.onSurface, p: 1.5, gap: 1.25, boxSizing: "border-box" }}>
+    <Box sx={{ height: "100%", minWidth: 0, display: "flex", flexDirection: "column", bgcolor: t.md.surface, color: t.md.onSurface, p: 1.5, gap: 1.25, boxSizing: "border-box" }}>
       <Meters />
 
       {/* Toolbar */}
@@ -590,7 +590,7 @@ export default function Htop() {
       {/* Table */}
       <Paper variant="outlined" sx={{ flex: 1, minHeight: 0, borderRadius: 4, overflow: "hidden", display: "flex", flexDirection: "column", bgcolor: t.md.surfaceContainerLowest }}>
         <Box ref={scrollRef} onScroll={(e) => setScroll({ top: e.currentTarget.scrollTop, height: e.currentTarget.clientHeight })} sx={{ flex: 1, overflow: "auto" }}>
-          <Table size="small" stickyHeader sx={{ tableLayout: "fixed", minWidth: 1000, "& td, & th": { py: 0, px: 1, height: ROW_H, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }}>
+          <Table size="small" stickyHeader sx={{ tableLayout: "fixed", minWidth: 48 + 260 + cols.reduce((w, c) => w + (c.width ?? 0), 0), "& td, & th": { py: 0, px: 1, height: ROW_H, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" } }}>
             <TableHead>
               <TableRow>
                 <TableCell padding="checkbox" sx={{ width: 48, bgcolor: t.md.surfaceContainer, overflow: "visible !important" }}>
