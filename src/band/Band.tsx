@@ -5,7 +5,7 @@
 // "Nothing jumps" rule (see CLAUDE.md): every number has a reserved width in `ch`,
 // rows never wrap, cells are rendered even when the sensor has no data (dash).
 
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { Theme } from "@mui/material/styles";
 import { Box, useTheme } from "@mui/material";
 import { invoke } from "@tauri-apps/api/core";
@@ -384,8 +384,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
 
   const zones = capsuleZones(cfg);
   const locale = isEn() ? "en-US" : "ru-RU";
-  const sensors = cfg.taskbar.sensors.filter((s) => s.visible && s.id !== "pomodoro");
-  const pomoOn = cfg.taskbar.sensors.some((s) => s.id === "pomodoro" && s.visible);
+  const blocks = cfg.taskbar.sensors.filter((s) => s.visible);
   const fs = cfg.taskbar.fontSize;
   const zoneStep = (dir: 1 | -1) => updateConfig((c) => (c.clocks.activeId = nextZoneId(c, dir)));
 
@@ -450,51 +449,53 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
         ...(cfg.taskbar.background === "tonal" && { bgcolor: alpha(t.md.surfaceContainerHigh, 0.85), borderRadius: 2, my: "4px", height: vertical ? "auto" : embedded ? height - 8 : "calc(100vh - 8px)" }),
       }}
     >
-      {/* Time first (far left), then Pomodoro, then the monitor */}
-      <Box
-        ref={time.ref}
-        onMouseEnter={time.onMouseEnter}
-        onMouseLeave={time.onMouseLeave}
-        onWheel={(e) => zoneStep(e.deltaY > 0 ? 1 : -1)}
-        onClick={() => {
-          if (time.toggle()) return;
-          emit("preview-hide");
-          invoke("open_window", { name: "planner" });
-        }}
-        onDoubleClick={() => {
-          emit("preview-hide");
-          invoke("open_window", { name: "planner" });
-        }}
-        sx={{ ...zoneSx, gap: 1.25 }}
-      >
-        {cfg.taskbar.clockCount === 2 && zones.length > 1 && !oneLine && !vertical ? (
-          <Box sx={{ display: "flex", flexDirection: "column", lineHeight: 1.2 }}>
-            {zones.map((z, i) => (
-              <Box key={z.id} sx={{ display: "flex", gap: 0.75, alignItems: "center", fontWeight: i === 0 ? 600 : 400, opacity: i === 0 ? 1 : 0.8 }}>
-                <span style={{ minWidth: timeW, display: "inline-block" }}>{timeText(now, z, cfg.taskbar.hour12, cfg.taskbar.showSeconds)}</span>
-                {tag(z)}
+      {/* Blocks in the order of Settings → Taskbar → Capsule ribbon */}
+      {blocks.map((b) =>
+        b.id === "time" ? (
+          <Fragment key="time">
+          <Box
+            ref={time.ref}
+            onMouseEnter={time.onMouseEnter}
+            onMouseLeave={time.onMouseLeave}
+            onWheel={(e) => zoneStep(e.deltaY > 0 ? 1 : -1)}
+            onClick={() => {
+              if (time.toggle()) return;
+              emit("preview-hide");
+              invoke("open_window", { name: "planner" });
+            }}
+            onDoubleClick={() => {
+              emit("preview-hide");
+              invoke("open_window", { name: "planner" });
+            }}
+            sx={{ ...zoneSx, gap: 1.25 }}
+          >
+            {cfg.taskbar.clockCount === 2 && zones.length > 1 && !oneLine && !vertical ? (
+              <Box sx={{ display: "flex", flexDirection: "column", lineHeight: 1.2 }}>
+                {zones.map((z, i) => (
+                  <Box key={z.id} sx={{ display: "flex", gap: 0.75, alignItems: "center", fontWeight: i === 0 ? 600 : 400, opacity: i === 0 ? 1 : 0.8 }}>
+                    <span style={{ minWidth: timeW, display: "inline-block" }}>{timeText(now, z, cfg.taskbar.hour12, cfg.taskbar.showSeconds)}</span>
+                    {tag(z)}
+                  </Box>
+                ))}
               </Box>
-            ))}
+            ) : (
+              <Box sx={{ display: "flex", flexDirection: oneLine ? "row" : "column", alignItems: vertical ? "center" : "flex-start", gap: oneLine ? 1 : 0, lineHeight: 1.15 }}>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+                  <Box sx={{ fontSize: oneLine || vertical ? "1em" : "1.2em", fontWeight: 600, minWidth: timeW }}>{timeText(now, zones[0], cfg.taskbar.hour12, cfg.taskbar.showSeconds)}</Box>
+                  {!vertical && tag(zones[0])}
+                </Box>
+                {cfg.taskbar.showDate && !vertical && <Box sx={{ opacity: 0.8, whiteSpace: "nowrap", fontSize: "0.92em" }}>{dateText(now, zones[0], locale)}</Box>}
+              </Box>
+            )}
           </Box>
+          </Fragment>
+        ) : b.id === "pomodoro" ? (
+          cfg.pomodoro.enabled && !vertical ? <PomoButton key="pomodoro" cfg={cfg} fg={fg} hover={pomoHover} zoneSx={zoneSx} /> : null
         ) : (
-          <Box sx={{ display: "flex", flexDirection: oneLine ? "row" : "column", alignItems: vertical ? "center" : "flex-start", gap: oneLine ? 1 : 0, lineHeight: 1.15 }}>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-              <Box sx={{ fontSize: oneLine || vertical ? "1em" : "1.2em", fontWeight: 600, minWidth: timeW }}>{timeText(now, zones[0], cfg.taskbar.hour12, cfg.taskbar.showSeconds)}</Box>
-              {!vertical && tag(zones[0])}
-            </Box>
-            {cfg.taskbar.showDate && !vertical && <Box sx={{ opacity: 0.8, whiteSpace: "nowrap", fontSize: "0.92em" }}>{dateText(now, zones[0], locale)}</Box>}
-          </Box>
-        )}
-      </Box>
-      {pomoOn && cfg.pomodoro.enabled && !vertical && <PomoButton cfg={cfg} fg={fg} hover={pomoHover} zoneSx={zoneSx} />}
-      {sensors.length > 0 && (
-        <Box sx={{ display: "flex", flexDirection: vertical ? "column" : "row", alignItems: "center", height: vertical ? "auto" : "100%", gap: `${Math.max(0, cfg.taskbar.gap - 12)}px` }}>
-          {sensors.map((s) => (
-            <SensorZone key={s.id} id={s.id} cfg={cfg} zoneSx={zoneSx}>
-              <Sensor id={s.id} m={m} cfg={cfg} oneLine={oneLine || vertical} />
-            </SensorZone>
-          ))}
-        </Box>
+          <SensorZone key={b.id} id={b.id} cfg={cfg} zoneSx={zoneSx}>
+            <Sensor id={b.id} m={m} cfg={cfg} oneLine={oneLine || vertical} />
+          </SensorZone>
+        ),
       )}
     </Box>
   );

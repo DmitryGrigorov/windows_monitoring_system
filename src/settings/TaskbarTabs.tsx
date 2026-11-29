@@ -1,16 +1,17 @@
 // Settings tabs "Taskbar" and "Mini mode (Tooltip)" + the taskbar preview strip.
 import { Alert, Box, Button, FormControl, InputLabel, MenuItem, Select, Stack, ToggleButton, ToggleButtonGroup, Typography, useTheme } from "@mui/material";
 import DragIndicatorRounded from "@mui/icons-material/DragIndicatorRounded";
+import AdminPanelSettingsRounded from "@mui/icons-material/AdminPanelSettingsRounded";
+import { useState } from "react";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
-import LockRounded from "@mui/icons-material/LockRounded";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, horizontalListSortingStrategy, arrayMove } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { invoke } from "@tauri-apps/api/core";
 import type { Config, SensorId } from "../config";
 import { L } from "../i18n";
-import { updateConfig, useTaskbarState } from "../store";
+import { updateConfig, useMetrics, useTaskbarState } from "../store";
 import Band from "../band/Band";
 import { Card, FitWidth, SliderRow, SwitchRow } from "./Settings";
 
@@ -43,9 +44,57 @@ export function TaskbarPreview({ cfg }: { cfg: Config }) {
   );
 }
 
+/**
+ * Administrator rights: what they unlock and a one-click restart (UAC). Shown first on the Taskbar tab.
+ * Without them Windows hides several data sources from a normal process.
+ */
+function AdminCard() {
+  const t = useTheme();
+  const m = useMetrics();
+  const [err, setErr] = useState("");
+  const elevated = m?.sensors.elevated ?? null;
+  if (elevated === null) return null;
+  if (elevated)
+    return (
+      <Alert severity="success" icon={<AdminPanelSettingsRounded />} sx={{ borderRadius: "12px" }}>
+        {L("Запущено от администратора: доступны FPS в играх, трафик по процессам и все счётчики памяти.", "Running as administrator: game FPS, per-process traffic and all memory counters are available.")}
+      </Alert>
+    );
+  return (
+    <Card
+      title={L("Права администратора", "Administrator rights")}
+      subtitle={L("Сейчас Material HUD работает с обычными правами, и Windows скрывает от него часть данных.", "Material HUD runs with normal rights now, and Windows hides some data from it.")}
+      action={
+        <Button variant="contained" disableElevation startIcon={<AdminPanelSettingsRounded />} onClick={() => invoke("relaunch_as_admin").catch((e) => setErr(String(e)))}>
+          {L("Перезапустить от администратора", "Restart as administrator")}
+        </Button>
+      }
+    >
+      <Box component="ul" sx={{ m: 0, pl: 2.5, color: t.md.onSurfaceVariant, fontSize: 13.5, lineHeight: 1.7 }}>
+        <li>{L("FPS, frametime и 1% low в играх — счётчик кадров DirectX (ETW) доступен только администратору;", "FPS, frametime and 1% low in games — the DirectX frame counter (ETW) is admin-only;")}</li>
+        <li>{L("кто использует сеть — трафик по процессам в карточке «Сеть» и в диспетчере процессов;", "who uses the network — per-process traffic in the Network card and the process manager;")}</li>
+        <li>{L("сжатая память — сегмент «Сжатая» в карточке памяти (защищённый процесс Memory Compression);", "compressed memory — the “Compressed” segment of the memory card (protected Memory Compression process);")}</li>
+        <li>{L("открытые файлы, модули и переменные окружения системных процессов в инспекторе htop.", "open files, modules and environment of system processes in the htop inspector.")}</li>
+      </Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+        {L(
+          "Windows спросит подтверждение (UAC). Ваши настройки и данные не меняются. Чтобы запускаться от администратора при входе в Windows, нужна задача в Планировщике заданий — см. README.",
+          "Windows will ask for confirmation (UAC). Your settings and data stay the same. To start as administrator at sign-in, use a Task Scheduler task — see the README.",
+        )}
+      </Typography>
+      {err && (
+        <Alert severity="warning" sx={{ mt: 1 }}>
+          {L("Перезапуск отменён.", "The restart was cancelled.")}
+        </Alert>
+      )}
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------- ribbon editor
 
 const SHORT: Record<SensorId, () => string> = {
+  time: () => L("Время", "Time"),
   cpu: () => "CPU",
   gpu: () => "GPU",
   ram: () => "RAM",
@@ -99,8 +148,7 @@ function RibbonEditor({ cfg }: { cfg: Config }) {
   const t = useTheme();
   const tb = useTaskbarState();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
-  const list = cfg.taskbar.sensors.filter((s) => s.id !== "pomodoro");
-  const pomo = cfg.taskbar.sensors.find((s) => s.id === "pomodoro");
+  const list = cfg.taskbar.sensors;
   const onDragEnd = (e: DragEndEvent) => {
     if (!e.over || e.active.id === e.over.id) return;
     updateConfig((c) => {
@@ -115,44 +163,15 @@ function RibbonEditor({ cfg }: { cfg: Config }) {
       const s = c.taskbar.sensors.find((x) => x.id === id);
       if (s) s.visible = !s.visible;
     });
-  const fixed = (label: string, on: boolean, onClick?: () => void, hint?: string) => (
-    <Box
-      component={onClick ? "button" : "div"}
-      onClick={onClick}
-      title={hint}
-      sx={{
-        all: "unset",
-        display: "flex",
-        alignItems: "center",
-        gap: 0.75,
-        px: 1.25,
-        height: 36,
-        borderRadius: "10px",
-        cursor: onClick ? "pointer" : "default",
-        fontSize: 13,
-        fontWeight: 600,
-        bgcolor: on ? t.md.secondaryContainer : "transparent",
-        color: on ? t.md.onSecondaryContainer : t.md.onSurfaceVariant,
-        border: `1px solid ${on ? "transparent" : t.md.outlineVariant}`,
-        opacity: on ? 1 : 0.6,
-      }}
-    >
-      {label}
-      {onClick ? on ? <VisibilityRounded sx={{ fontSize: 16, opacity: 0.6 }} /> : <VisibilityOffRounded sx={{ fontSize: 16 }} /> : <LockRounded sx={{ fontSize: 14, opacity: 0.6 }} />}
-    </Box>
-  );
   return (
     <Card
       title={L("Лента капсулы", "Capsule ribbon")}
       subtitle={L(
-        "Блоки в том порядке, в каком они стоят на панели задач. Перетащите за ⠿, чтобы поменять местами; клик по названию — скрыть или показать. Время всегда первое, Pomodoro — рядом с ним.",
-        "Blocks in the order they appear on the taskbar. Drag by ⠿ to reorder; click a name to hide or show it. The time is always first, Pomodoro sits next to it.",
+        "Блоки в том порядке, в каком они стоят на панели задач. Перетащите за ⠿, чтобы поменять местами; клик по названию — скрыть или показать.",
+        "Blocks in the order they appear on the taskbar. Drag by ⠿ to reorder; click a name to hide or show it.",
       )}
     >
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>
-        {fixed(L("Время", "Time"), true, undefined, L("Время всегда первое", "The time is always first"))}
-        {pomo && fixed("Pomodoro", pomo.visible, () => toggle("pomodoro"), pomo.visible ? L("Скрыть блок", "Hide block") : L("Показать блок", "Show block"))}
-        <Box sx={{ width: "1px", height: 24, bgcolor: t.md.outlineVariant, mx: 0.5 }} />
         <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
           <SortableContext items={list.map((s) => s.id)} strategy={horizontalListSortingStrategy}>
             {list.map((s) => (
@@ -177,6 +196,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
   const tbc = cfg.taskbar;
   return (
     <Stack spacing={2}>
+      <AdminCard />
       <RibbonEditor cfg={cfg} />
       <Card
         title={L("Встраивание в панель задач", "Taskbar integration")}

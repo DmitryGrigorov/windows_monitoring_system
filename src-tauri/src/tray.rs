@@ -31,12 +31,14 @@ const LEVEL_NAMES: [(&str, &str); 5] = [
 ];
 
 /// (id, Russian, English) for every menu label.
-const TEXTS: [(&str, &str, &str); 12] = [
+const TEXTS: [(&str, &str, &str); 14] = [
     ("levels", "Уровень оверлея", "Overlay level"),
     ("settings", "Настройки", "Settings"),
     ("processes", "Топ процессов", "Top processes"),
     ("htop", "Диспетчер процессов (htop)", "Process manager (htop)"),
     ("planner", "Календарь, задачи и Pomodoro", "Calendar, tasks and Pomodoro"),
+    ("admin", "Перезапустить от администратора", "Restart as administrator"),
+    ("admin_on", "Запущено от администратора", "Running as administrator"),
     ("taskbar", "Капсула на панели задач", "Capsule on the taskbar"),
     ("floating", "Плавающий виджет (оверлей)", "Floating widget (overlay)"),
     ("topmost", "Поверх всех окон", "Always on top"),
@@ -65,6 +67,9 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
     let processes = MenuItem::with_id(app, "processes", text("processes", en), true, None::<&str>)?;
     let htop = MenuItem::with_id(app, "htop", text("htop", en), true, None::<&str>)?;
     let planner = MenuItem::with_id(app, "planner", text("planner", en), true, None::<&str>)?;
+    // Elevation is fixed for the life of the process: the item is either an action or a status line.
+    let elevated = crate::metrics::is_elevated();
+    let admin = MenuItem::with_id(app, "admin", text(if elevated { "admin_on" } else { "admin" }, en), !elevated, None::<&str>)?;
     let taskbar = CheckMenuItem::with_id(app, "taskbar", text("taskbar", en), true, core.taskbar_on, None::<&str>)?;
     let floating = CheckMenuItem::with_id(app, "floating", text("floating", en), true, core.floating, None::<&str>)?;
     let topmost = CheckMenuItem::with_id(app, "topmost", text("topmost", en), true, !core.layer_desktop, None::<&str>)?;
@@ -77,7 +82,7 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
 
     let menu = Menu::with_items(
         app,
-        &[&settings, &planner, &htop, &processes, &sep()?, &taskbar, &floating, &level_menu, &topmost, &lock, &click_through, &sep()?, &autostart, &sep()?, &quit],
+        &[&settings, &planner, &htop, &processes, &sep()?, &taskbar, &floating, &level_menu, &topmost, &lock, &click_through, &sep()?, &autostart, &admin, &sep()?, &quit],
     )?;
 
     let tray = TrayIconBuilder::with_id("main")
@@ -93,7 +98,10 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
         })
         .build(app)?;
 
-    let plain = vec![(settings, "settings"), (processes, "processes"), (htop, "htop"), (planner, "planner"), (quit, "quit")];
+    let mut plain = vec![(settings, "settings"), (processes, "processes"), (htop, "htop"), (planner, "planner"), (quit, "quit")];
+    if !elevated {
+        plain.push((admin.clone(), "admin"));
+    }
     Ok(TrayHandles { tray, levels, topmost, lock, click_through, autostart, taskbar, floating, level_menu, plain, en, last_label: String::new() })
 }
 

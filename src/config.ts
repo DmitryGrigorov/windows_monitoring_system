@@ -42,10 +42,12 @@ export function metricLabels(): Record<MetricId, string> {
 
 export const metricLabel = (id: MetricId): string => metricLabels()[id];
 
-export type SensorId = "cpu" | "gpu" | "ram" | "power" | "net" | "disk" | "pomodoro";
-export const SENSOR_IDS: SensorId[] = ["cpu", "gpu", "ram", "power", "disk", "net", "pomodoro"];
+/** Blocks of the capsule ribbon (order and visibility in `taskbar.sensors`). */
+export type SensorId = "time" | "cpu" | "gpu" | "ram" | "power" | "net" | "disk" | "pomodoro";
+export const SENSOR_IDS: SensorId[] = ["time", "pomodoro", "cpu", "gpu", "ram", "power", "disk", "net"];
 export function sensorLabels(): Record<SensorId, string> {
   return {
+    time: L("Время и дата", "Time and date"),
     cpu: L("CPU: загрузка, °C, микро-график", "CPU: load, °C, micro graph"),
     gpu: L("GPU: загрузка, °C, VRAM", "GPU: load, °C, VRAM"),
     ram: L("RAM: занято / всего + давление памяти", "RAM: used / total + memory pressure"),
@@ -393,7 +395,14 @@ export function normalizeConfig(raw: unknown): Config {
   for (const m of DEFAULT_CONFIG.metrics) if (!known.has(m.id)) cfg.metrics.push({ ...m });
   cfg.metrics = cfg.metrics.filter((m) => METRIC_IDS.includes(m.id));
   const knownS = new Set(cfg.taskbar.sensors.map((x) => x.id));
-  for (const x of DEFAULT_CONFIG.taskbar.sensors) if (!knownS.has(x.id)) cfg.taskbar.sensors.push({ ...x });
+  // Migration: the time block joined the ribbon later — it goes first, as before.
+  if (!knownS.has("time")) {
+    // Time first and Pomodoro right after it — that is where they were drawn before.
+    const pomo = cfg.taskbar.sensors.find((x) => x.id === "pomodoro");
+    cfg.taskbar.sensors = cfg.taskbar.sensors.filter((x) => x.id !== "pomodoro");
+    cfg.taskbar.sensors.unshift({ id: "time", visible: true }, ...(pomo ? [pomo] : []));
+  }
+  for (const x of DEFAULT_CONFIG.taskbar.sensors) if (!knownS.has(x.id) && x.id !== "time") cfg.taskbar.sensors.push({ ...x });
   cfg.taskbar.sensors = cfg.taskbar.sensors.filter((x) => SENSOR_IDS.includes(x.id));
   cfg.clocks.zones = (Array.isArray(cfg.clocks.zones) ? cfg.clocks.zones : []).filter((z) => z && typeof z.timeZone === "string");
   if (!cfg.clocks.zones.length) cfg.clocks.zones = structuredClone(DEFAULT_CONFIG.clocks.zones);

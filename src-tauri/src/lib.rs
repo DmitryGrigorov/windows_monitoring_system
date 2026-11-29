@@ -287,6 +287,11 @@ pub fn on_menu(app: &AppHandle, id: &str) {
 "processes" => open_processes(app, "cpu"),
         "htop" => open_htop(app),
         "planner" => open_planner(app, None),
+        "admin" => {
+            if let Err(e) = relaunch_elevated(app) {
+                log::warn!("{e}");
+            }
+        }
         "taskbar" => toggle_bool(app, "/taskbar/enabled"),
         "floating" => mutate_config(app, |c| {
             let v = c.pointer("/taskbar/floating").and_then(Value::as_bool).unwrap_or(false);
@@ -607,9 +612,10 @@ fn autostart_aida(app: AppHandle) {
     });
 }
 
-/// Relaunch elevated (UAC prompt) — needed for ETW FPS capture.
-#[tauri::command]
-fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+/// Relaunch elevated (UAC prompt) — needed for ETW FPS, per-process traffic, compressed memory.
+/// The new process gets `--elevated` and waits for this one to exit (see `wait_previous_instance`),
+/// otherwise the single-instance guard would close it right away.
+pub fn relaunch_elevated(app: &AppHandle) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -622,6 +628,33 @@ fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
     }
     app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    relaunch_elevated(&app)
+}
+
+#[tauri::command]
+fn is_elevated() -> bool {
+    metrics::is_elevated()
+}
+
+/// `--elevated` start: wait (up to 6 s) until the previous, non-elevated instance has exited.
+fn wait_previous_instance() {
+    if !std::env::args().any(|a| a == "--elevated") {
+        return;
+    }
+    let me = std::process::id();
+    let Some(name) = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_owned())) else { return };
+    for _ in 0..60 {
+        let Ok(mut sys) = sysinfo::System::new() else { return };
+        sys.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
+        if !sys.processes().values().any(|p| p.pid().as_u32() != me && p.name() == name.as_os_str()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 // ---------------------------------------------------------------- collector
@@ -662,6 +695,7 @@ fn spawn_collector(app: AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    wait_previous_instance();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| open_settings(app)))
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec!["--autostart"])))
@@ -749,7 +783,8 @@ pub fn run() {
             store_write,
             http_get,
             idle_secs,
-            open_url
+            open_url,
+            is_elevated
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

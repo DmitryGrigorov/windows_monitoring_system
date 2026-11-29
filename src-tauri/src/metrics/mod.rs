@@ -58,7 +58,7 @@ fn cpu_instance_key(name: &str) -> Option<(u32, u32)> {
     Some((g.parse().ok()?, n.parse().ok()?))
 }
 
-fn is_elevated() -> bool {
+pub fn is_elevated() -> bool {
     use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     unsafe {

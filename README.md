@@ -211,7 +211,7 @@ Swap is the page file size (`Commit Limit − RAM`) multiplied by `Paging File %
 | Feature | Requirement |
 |---|---|
 | CPU/RAM/disk/network, NVIDIA GPU, AMD/Intel load | nothing |
-| **FPS / Frametime**, per-process and per-connection network traffic | running **as administrator** (ETW). Settings and htop have a "Restart as administrator" button. Alternatively, add the user to the *Performance Log Users* group |
+| **FPS / Frametime**, per-process and per-connection network traffic | running **as administrator** (ETW). "Restart as administrator" is in the tray menu, first on the Settings → Taskbar tab (with what it unlocks) and in htop. Alternatively, add the user to the *Performance Log Users* group |
 | CPU temperature/power, Hot Spot, RPM, NVMe °C, battery W | a running [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (its WMI provider, retried every 15 s) **or AIDA64** with shared memory enabled: Preferences → Hardware Monitoring → External Applications → *Enable shared memory*. Gaps in LHM data are filled from AIDA64. Material HUD can start AIDA64 itself from a configured path or from an `aida\` folder next to the exe. Where to put AIDA64 and what to enable in it: **[docs/AIDA64.md](docs/AIDA64.md)**. AIDA64 is paid and is not included in the repository or the releases |
 | FPS without administrator rights | RivaTuner Statistics Server + AIDA64 with shared memory: FPS is read from the `RTSS FPS` sensor. This is one value per second, so frametime is coarse and "1% low" is the minimum over a minute |
 | Open files, env and modules of other users' / system processes | administrator |
@@ -305,8 +305,8 @@ npm run release
 
 The finished files are copied to the `release\` folder in the project root:
 
-- `Material HUD_0.1.0_x64-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
-- `Material HUD_0.1.0_x64_en-US.msi` — MSI;
+- `Material HUD_0.2.0_x64-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
+- `Material HUD_0.2.0_x64_en-US.msi` — MSI;
 - `Material HUD (portable).exe` — portable exe, no installation needed.
 
 `npm run tauri build` builds the same thing but leaves the files only in `src-tauri\target\release\` (exe) and `src-tauri\target\release\bundle\` (installers).

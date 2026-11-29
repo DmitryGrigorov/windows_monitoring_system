@@ -384,7 +384,7 @@ function Hero({ title, hw, value, unit, sub, subColor }: { title: string; hw?: s
         </Typography>
       )}
       <Box sx={{ display: "flex", alignItems: "baseline", gap: 0.5, mt: 0.75 }}>
-        <Typography sx={{ fontSize: 34, fontWeight: 400, lineHeight: 1.1, letterSpacing: -0.5 }}>{value}</Typography>
+        <Typography sx={{ fontSize: 34, fontWeight: 400, lineHeight: 1.1, letterSpacing: -0.5, minWidth: `${Math.max(2, value.length)}ch` }}>{value}</Typography>
         {unit && <Typography sx={{ fontSize: 18, color: t.md.onSurfaceVariant }}>{unit}</Typography>}
       </Box>
       {sub && <Typography sx={{ fontSize: 12.5, color: subColor ?? t.md.onSurfaceVariant }}>{sub}</Typography>}
@@ -392,13 +392,36 @@ function Hero({ title, hw, value, unit, sub, subColor }: { title: string; hw?: s
   );
 }
 
-/** Processes ranked by the resource of the card; per-process traffic needs admin (ETW). */
+type ProcRowView = { key: string; name: string; v: string; value: number; share: number; count: number };
+
+/**
+ * Keeps the list calm: a row moves up only when it beats the row above by 25 %, so two processes
+ * with nearly equal load don't swap places every refresh. New rows enter at the bottom.
+ */
+function stableRank(prev: string[], rows: ProcRowView[], limit: number, minGap: number): ProcRowView[] {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  const kept = prev.map((k) => byKey.get(k)).filter((r): r is ProcRowView => !!r);
+  const fresh = rows.filter((r) => !prev.includes(r.key)).sort((a, b) => b.value - a.value);
+  const list = [...kept, ...fresh];
+  for (let i = 1; i < list.length; i++) {
+    for (let j = i; j > 0 && list[j].value > list[j - 1].value * 1.25 && list[j].value - list[j - 1].value > minGap; j--) [list[j - 1], list[j]] = [list[j], list[j - 1]];
+  }
+  return list.slice(0, limit);
+}
+
+/**
+ * Processes ranked by the resource of the card, grouped by name (svchost × 12 is one row),
+ * always exactly `limit` rows tall so the card never changes height. Traffic needs admin (ETW).
+ */
 function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: number }) {
   const t = useTheme();
-  const [rows, setRows] = useState<{ pid: number; name: string; v: string; share: number }[]>([]);
+  const [rows, setRows] = useState<ProcRowView[]>([]);
   const [note, setNote] = useState("");
+  const order = useRef<string[]>([]);
+  const fmtV = (v: number) => (by === "cpu" ? `${v.toFixed(1)}%` : by === "net" ? rate(v) : bytes(v));
   const load = async () => {
     try {
+      let raw: { name: string; value: number }[];
       if (by === "net") {
         const list = await invoke<ProcList>("proc_list");
         if (!list.netTracking) {
@@ -406,21 +429,26 @@ function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: num
           setRows([]);
           return;
         }
-        const top = list.rows
-          .map((r) => ({ r, bps: (r.netRxBps ?? 0) + (r.netTxBps ?? 0) }))
-          .filter((x) => x.bps > 0)
-          .sort((a, b) => b.bps - a.bps)
-          .slice(0, limit);
-        const max = Math.max(1, ...top.map((x) => x.bps));
-        setRows(top.map(({ r, bps }) => ({ pid: r.pid, name: r.name, v: rate(bps), share: bps / max })));
-        setNote(top.length ? "" : L("Сейчас сетью никто не пользуется", "No traffic right now"));
+        raw = list.rows.map((r) => ({ name: r.name, value: (r.netRxBps ?? 0) + (r.netTxBps ?? 0) }));
       } else {
-        const list = await invoke<ProcessInfo[]>("get_top_processes", { by, limit });
-        const val = (p: ProcessInfo) => (by === "cpu" ? p.cpu : p.memory);
-        const max = Math.max(1e-9, ...list.map(val));
-        setRows(list.map((p) => ({ pid: p.pid, name: p.name, v: by === "cpu" ? `${p.cpu.toFixed(1)}%` : bytes(p.memory), share: val(p) / max })));
-        setNote("");
+        const list = await invoke<ProcessInfo[]>("get_top_processes", { by, limit: limit * 4 });
+        raw = list.map((p) => ({ name: p.name, value: by === "cpu" ? p.cpu : p.memory }));
       }
+      const groups = new Map<string, { value: number; count: number }>();
+      for (const r of raw) {
+        const name = r.name.replace(/\.exe$/i, "");
+        const g = groups.get(name) ?? { value: 0, count: 0 };
+        g.value += r.value;
+        g.count++;
+        groups.set(name, g);
+      }
+      const all = [...groups.entries()].map(([name, g]) => ({ key: name, name, value: g.value, count: g.count, v: "", share: 0 })).filter((r) => r.value > 0);
+      // Absolute gap too: 0.1 % vs 0.2 % CPU is noise, not a reason to reorder.
+      const ranked = stableRank(order.current, all, limit, by === "cpu" ? 1 : by === "memory" ? 64 * 1024 ** 2 : 32 * 1024);
+      order.current = ranked.map((r) => r.key);
+      const max = Math.max(1e-9, ...ranked.map((r) => r.value));
+      setRows(ranked.map((r) => ({ ...r, v: fmtV(r.value), share: r.value / max })));
+      setNote(by === "net" && !ranked.length ? L("Сейчас сетью никто не пользуется", "No traffic right now") : "");
     } catch {
       /* the window is closing */
     }
@@ -430,17 +458,28 @@ function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: num
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useInterval(load, 2000);
   const title = by === "net" ? L("Кто использует сеть", "Using the network") : by === "cpu" ? L("Кто нагружает процессор", "Using the processor") : L("Кто занимает память", "Using memory");
+  const slots: (ProcRowView | null)[] = Array.from({ length: limit }, (_, i) => rows[i] ?? null);
   return (
     <>
       <Label>{title}</Label>
-      {note && <Typography sx={{ fontSize: 12, color: t.md.onSurfaceVariant }}>{note}</Typography>}
-      {rows.map((p) => (
-        <Box key={p.pid} sx={{ position: "relative", display: "flex", gap: 1, fontSize: 12.5, lineHeight: "24px", px: 0.75, mx: -0.75, borderRadius: 0.75, overflow: "hidden" }}>
-          <Box sx={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${Math.max(2, p.share * 100)}%`, bgcolor: alpha(t.md.primary, 0.1) }} />
-          <Box sx={{ position: "relative", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name.replace(/\.exe$/i, "")}</Box>
-          <Box sx={{ position: "relative", fontWeight: 500, whiteSpace: "nowrap" }}>{p.v}</Box>
-        </Box>
-      ))}
+      {note ? (
+        <Typography sx={{ fontSize: 12, color: t.md.onSurfaceVariant, minHeight: 24 * limit }}>{note}</Typography>
+      ) : (
+        slots.map((p, i) => (
+          <Box key={p?.key ?? `empty-${i}`} sx={{ position: "relative", display: "flex", gap: 1, fontSize: 12.5, height: 24, alignItems: "center", px: 0.75, mx: -0.75, borderRadius: 0.75, overflow: "hidden" }}>
+            {p && (
+              <>
+                <Box sx={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${Math.max(2, p.share * 100)}%`, bgcolor: alpha(t.md.primary, 0.1), transition: "width .6s ease" }} />
+                <Box sx={{ position: "relative", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  {p.name}
+                  {p.count > 1 && <Box component="span" sx={{ color: t.md.onSurfaceVariant, ml: 0.5 }}>×{p.count}</Box>}
+                </Box>
+                <Box sx={{ position: "relative", fontWeight: 500, whiteSpace: "nowrap", minWidth: "7ch", textAlign: "right" }}>{p.v}</Box>
+              </>
+            )}
+          </Box>
+        ))
+      )}
     </>
   );
 }
@@ -449,11 +488,20 @@ function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limit?: num
  * Logical cores as a heatmap: one square per core, colour = load. Reads at a glance
  * («one core is pegged» vs «everything is busy»), unlike 32 rows of tiny bars.
  */
-function CoreHeatmap({ cores }: { cores: number[] }) {
+function CoreHeatmap({ cores: rawCores }: { cores: number[] }) {
   const t = useTheme();
+  // Exponential smoothing: per-second spikes of single cores made the grid flicker.
+  const ema = useRef<number[]>([]);
+  if (ema.current.length !== rawCores.length) ema.current = [...rawCores];
+  else ema.current = ema.current.map((v, i) => v * 0.6 + rawCores[i] * 0.4);
+  const cores = ema.current;
+  // The marker stays on its core until another one is clearly (10 points) busier.
+  const sticky = useRef(0);
+  const top = cores.reduce((bi, v, i) => (v > cores[bi] ? i : bi), 0);
+  if (sticky.current >= cores.length || cores[top] > cores[sticky.current] + 10) sticky.current = top;
+  const busiest = sticky.current;
   if (!cores.length) return null;
   const cols = cores.length > 16 ? 8 : cores.length > 8 ? 8 : cores.length;
-  const busiest = cores.reduce((bi, v, i) => (v > cores[bi] ? i : bi), 0);
   const avg = cores.reduce((a, b) => a + b, 0) / cores.length;
   const color = (v: number) => (v >= 85 ? t.md.bad : v >= 60 ? t.md.warn : t.md.primary);
   return (
@@ -468,6 +516,7 @@ function CoreHeatmap({ cores }: { cores: number[] }) {
               height: 18,
               borderRadius: "4px",
               bgcolor: alpha(color(v), 0.12 + Math.min(1, v / 100) * 0.88),
+              transition: "background-color .8s ease",
               outline: i === busiest && cores[busiest] >= 5 ? `1.5px solid ${t.md.onSurface}` : "none",
               outlineOffset: -1.5,
             }}
@@ -475,7 +524,9 @@ function CoreHeatmap({ cores }: { cores: number[] }) {
         ))}
       </Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", mt: 0.75, fontSize: 12, color: t.md.onSurfaceVariant }}>
-        <span>{L(`Самое загруженное: ядро ${busiest} — ${Math.round(cores[busiest])}%`, `Busiest: core ${busiest} — ${Math.round(cores[busiest])}%`)}</span>
+        <span>
+          {L("Самое загруженное: ядро", "Busiest: core")} <span style={{ display: "inline-block", minWidth: "2ch" }}>{busiest}</span> — <span style={{ display: "inline-block", minWidth: "4ch" }}>{Math.round(cores[busiest])}%</span>
+        </span>
         <span>{L(`в среднем ${Math.round(avg)}%`, `avg ${Math.round(avg)}%`)}</span>
       </Box>
     </>
@@ -485,7 +536,7 @@ function CoreHeatmap({ cores }: { cores: number[] }) {
 function Legend({ items }: { items: [string, string, string][] }) {
   const t = useTheme();
   return (
-    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mt: 0.75, fontSize: 11.5, color: t.md.onSurfaceVariant }}>
+    <Box sx={{ display: "flex", flexWrap: "nowrap", overflow: "hidden", whiteSpace: "nowrap", gap: 1.25, mt: 0.75, fontSize: 11.5, color: t.md.onSurfaceVariant }}>
       {items.map(([c, n, v]) => (
         <Box key={n} sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
           <Box sx={{ width: 8, height: 8, borderRadius: "2px", bgcolor: c }} />
