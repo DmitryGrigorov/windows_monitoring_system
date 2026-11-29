@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Permissions for overlay, settings and process inspector windows",
-  "windows": ["overlay", "settings", "processes", "htop"],
+  "windows": ["overlay", "settings", "processes", "htop", "band", "preview", "planner", "notify"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

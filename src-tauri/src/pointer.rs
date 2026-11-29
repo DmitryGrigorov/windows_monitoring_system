@@ -110,7 +110,7 @@ pub fn spawn(app: AppHandle) {
                 tick += 1;
                 let state = app.state::<AppState>();
                 let core = crate::config::core(&state.config.read());
-                let rect = if core.level > 0 { overlay_rect(&app) } else { None };
+                let rect = if core.overlay_on { overlay_rect(&app) } else { None };
 
                 // ---- hover fade
                 let mut pt = POINT::default();
@@ -136,7 +136,7 @@ pub fn spawn(app: AppHandle) {
                 }
 
                 // ---- auto level by the foreground window
-                if !core.auto_switch || core.level == 0 {
+                if !core.auto_switch || !core.overlay_on {
                     candidate = None;
                     continue;
                 }

@@ -23,6 +23,8 @@ export interface History {
   tx: number[];
   diskR: number[];
   diskW: number[];
+  /** Total system power, W (CPU + GPU or battery) */
+  power: (number | null)[];
   frametimes: number[];
 }
 
@@ -38,6 +40,7 @@ const emptyHistory = (): History => ({
   tx: [],
   diskR: [],
   diskW: [],
+  power: [],
   frametimes: [],
 });
 
@@ -66,6 +69,7 @@ function ingest(m: Metrics) {
   push(h.tx, m.net.txBps);
   push(h.diskR, m.disk.readBps);
   push(h.diskW, m.disk.writeBps);
+  push(h.power, m.power.systemW ?? m.power.batteryW ?? null);
   if (m.fps.frametimes.length) {
     h.frametimes.push(...m.fps.frametimes);
     if (h.frametimes.length > FRAME_HISTORY) h.frametimes.splice(0, h.frametimes.length - FRAME_HISTORY);
@@ -172,4 +176,57 @@ export function useInterval(cb: () => void, ms: number | null) {
     const id = window.setInterval(() => ref.current(), ms);
     return () => window.clearInterval(id);
   }, [ms]);
+}
+
+// ------------------------------------------------------------------ taskbar
+
+export interface TaskbarState {
+  found: boolean;
+  edge: "bottom" | "top" | "left" | "right";
+  scale: number;
+  thickness: number;
+  light: boolean;
+  accent: string | null;
+  win11: boolean;
+  centered: boolean;
+  visible: boolean;
+  placement: "left" | "tray";
+}
+
+let tbState: TaskbarState | null = null;
+const tbSubs = new Set<() => void>();
+let tbStarted = false;
+
+function tbSubscribe(cb: () => void) {
+  if (!tbStarted) {
+    tbStarted = true;
+    const set = (s: TaskbarState) => {
+      tbState = s;
+      tbSubs.forEach((f) => f());
+    };
+    invoke<TaskbarState>("get_taskbar_state").then(set).catch(() => {});
+    listen<TaskbarState>("taskbar-state", (e) => set(e.payload));
+  }
+  tbSubs.add(cb);
+  return () => tbSubs.delete(cb);
+}
+
+/** Geometry and theme of the Windows taskbar (from the Rust `taskbar` thread). */
+export function useTaskbarState(): TaskbarState | null {
+  return useSyncExternalStore(tbSubscribe, () => tbState);
+}
+
+/** Current time, re-rendered every second (aligned to the second boundary). */
+export function useNow(stepMs = 1000): Date {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    let t: number;
+    const tick = () => {
+      setNow(new Date());
+      t = window.setTimeout(tick, stepMs - (Date.now() % stepMs) + 5);
+    };
+    t = window.setTimeout(tick, stepMs - (Date.now() % stepMs) + 5);
+    return () => window.clearTimeout(t);
+  }, [stepMs]);
+  return now;
 }

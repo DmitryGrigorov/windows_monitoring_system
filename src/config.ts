@@ -2,6 +2,8 @@
 // verbatim (config.json) and reads only the fields it acts on.
 
 import { L, type Lang, SYSTEM_LANG } from "./i18n";
+import type { CalendarConfig, NotificationsConfig } from "./wc/config";
+import type { PomoProfile } from "./wc/pomodoro";
 
 export type MetricId =
   | "fps"
@@ -40,8 +42,30 @@ export function metricLabels(): Record<MetricId, string> {
 
 export const metricLabel = (id: MetricId): string => metricLabels()[id];
 
+export type SensorId = "cpu" | "gpu" | "ram" | "power" | "net" | "disk" | "pomodoro";
+export const SENSOR_IDS: SensorId[] = ["cpu", "gpu", "ram", "power", "net", "disk", "pomodoro"];
+export function sensorLabels(): Record<SensorId, string> {
+  return {
+    cpu: L("CPU: загрузка, °C, микро-график", "CPU: load, °C, micro graph"),
+    gpu: L("GPU: загрузка, °C, VRAM", "GPU: load, °C, VRAM"),
+    ram: L("RAM: занято / всего + давление памяти", "RAM: used / total + memory pressure"),
+    power: L("Питание: общее потребление системы, W (CPU + GPU или батарея)", "Power: total system draw, W (CPU + GPU or battery)"),
+    net: L("Сеть: приём / отдача", "Network: down / up"),
+    disk: L("Диск: чтение / запись", "Disk: read / write"),
+    pomodoro: L("Pomodoro: кольцо прогресса рядом с часами (когда запущен)", "Pomodoro: progress ring next to the clock (while running)"),
+  };
+}
+
+export interface ClockZone {
+  id: string;
+  timeZone: string;
+  /** Custom name; empty — city from the IANA id. */
+  label: string;
+}
+
 export type Anchor = "top-left" | "top-center" | "top-right" | "bottom-left" | "bottom-right" | "free";
-export type ThemeMode = "light" | "dark" | "system" | "steamos";
+/** taskbar — follow the Windows taskbar (light/dark + accent colour). */
+export type ThemeMode = "light" | "dark" | "system" | "steamos" | "taskbar";
 
 export interface HtopKeys {
   search: string;
@@ -111,6 +135,67 @@ export interface Config {
     trayMetric: "cpuTemp" | "gpuTemp" | "fps" | "cpu" | "gpu";
     hotkeys: { cycleLevel: string; toggleClickThrough: string; openSettings: string; openProcesses: string };
   };
+  /** Capsule in the Windows taskbar (the main mode); the overlay is an optional floating widget. */
+  taskbar: {
+    enabled: boolean;
+    /** "Open as a floating widget": also show the overlay (levels 1–4). */
+    floating: boolean;
+    /** auto — left edge when the Windows 11 taskbar is centered, otherwise left of the tray. */
+    position: "auto" | "left" | "tray";
+    /** Distance from the edge / tray, CSS px. */
+    offset: number;
+    sensors: { id: SensorId; visible: boolean }[];
+    /** CPU micro-graphic next to the number. */
+    cpuGraph: "breakdown" | "spark" | "none";
+    showTemps: boolean;
+    /** How many clocks the capsule shows: 1 — the active one, 2 — two lines. */
+    clockCount: 1 | 2;
+    showDate: boolean;
+    showSeconds: boolean;
+    hour12: boolean;
+    fontSize: number;
+    gap: number;
+    /** Background under the capsule: none — transparent like the taskbar, tonal — MD3 pill. */
+    background: "none" | "tonal";
+  };
+  /** Hover cards above the capsule. */
+  tooltip: {
+    enabled: boolean;
+    /** click — a card opens on click and hides when the cursor leaves or on a click elsewhere; hover — opens after delayMs. */
+    trigger: "click" | "hover";
+    delayMs: number;
+    /** Which per-sensor cards exist (a sensor without a card opens the process manager on click). */
+    sensors: { cpu: boolean; gpu: boolean; ram: boolean; net: boolean; disk: boolean; power: boolean; pomodoro: boolean };
+    time: { zones: boolean; calendar: boolean; agenda: boolean; pomodoro: boolean };
+    monitor: { details: boolean; graphs: boolean; top: boolean };
+  };
+  /** World clocks. timeZone "local" = system time zone. */
+  clocks: { zones: ClockZone[]; activeId: string };
+  /** Calendar, .ics subscriptions and the official holiday calendar (ported from World Clock). */
+  calendar: CalendarConfig;
+  /** Meeting reminders. */
+  notifications: NotificationsConfig;
+  planner: { agendaHorizon: "today" | "3days" | "week" };
+  pomodoro: {
+    enabled: boolean;
+    profileId: string;
+    /** Custom profiles; built-in presets are BUILTIN_PROFILES (src/wc/pomodoro.ts). */
+    profiles: PomoProfile[];
+    autoStartBreaks: boolean;
+    autoStartWork: boolean;
+    pauseOnAfk: boolean;
+    afkMinutes: number;
+    muteDuringFocus: boolean;
+    logToCalendar: boolean;
+    autoCompleteAfter: number;
+    sound: "gong" | "bell" | "none";
+    soundVolume: number;
+    ambient: "off" | "white" | "pink" | "brown" | "rain" | "tick";
+    ambientVolume: number;
+    ambientOnlyFocus: boolean;
+    workColor: string;
+    breakColor: string;
+  };
   htop: {
     keys: HtopKeys;
     refreshMs: number;
@@ -166,6 +251,71 @@ export const DEFAULT_CONFIG: Config = {
       openSettings: "Ctrl+Shift+F10",
       openProcesses: "Ctrl+Shift+H",
     },
+  },
+  taskbar: {
+    enabled: true,
+    floating: false,
+    position: "auto",
+    offset: 8,
+    sensors: SENSOR_IDS.map((id) => ({ id, visible: id !== "disk" })),
+    cpuGraph: "breakdown",
+    showTemps: true,
+    clockCount: 1,
+    showDate: true,
+    showSeconds: false,
+    hour12: false,
+    fontSize: 13,
+    gap: 16,
+    background: "none",
+  },
+  tooltip: {
+    enabled: true,
+    trigger: "click",
+    delayMs: 200,
+    sensors: { cpu: true, gpu: true, ram: true, net: true, disk: true, power: true, pomodoro: true },
+    time: { zones: true, calendar: true, agenda: true, pomodoro: true },
+    monitor: { details: true, graphs: true, top: true },
+  },
+  calendar: {
+    weekStart: 1,
+    showWeekNumbers: true,
+    showAdjacent: true,
+    highlightWeekends: true,
+    eventColor: "",
+    weekendColor: "",
+    localEnabled: true,
+    localColor: "#3F51B5",
+    sources: [],
+    syncMinutes: 30,
+    production: { enabled: true, country: "ru", showShortened: true },
+  },
+  notifications: { enabled: true, leads: [15, 5], dndUntil: 0, detectLinks: true },
+  planner: { agendaHorizon: "3days" },
+  pomodoro: {
+    enabled: true,
+    profileId: "classic",
+    profiles: [],
+    autoStartBreaks: true,
+    autoStartWork: false,
+    pauseOnAfk: true,
+    afkMinutes: 5,
+    muteDuringFocus: true,
+    logToCalendar: true,
+    autoCompleteAfter: 0,
+    sound: "gong",
+    soundVolume: 60,
+    ambient: "off",
+    ambientVolume: 35,
+    ambientOnlyFocus: true,
+    workColor: "",
+    breakColor: "",
+  },
+  clocks: {
+    zones: [
+      { id: "z-local", timeZone: "local", label: "" },
+      { id: "z-moscow", timeZone: "Europe/Moscow", label: "" },
+    ],
+    activeId: "z-local",
   },
   htop: {
     keys: {
@@ -242,6 +392,12 @@ export function normalizeConfig(raw: unknown): Config {
   const known = new Set(cfg.metrics.map((m) => m.id));
   for (const m of DEFAULT_CONFIG.metrics) if (!known.has(m.id)) cfg.metrics.push({ ...m });
   cfg.metrics = cfg.metrics.filter((m) => METRIC_IDS.includes(m.id));
+  const knownS = new Set(cfg.taskbar.sensors.map((x) => x.id));
+  for (const x of DEFAULT_CONFIG.taskbar.sensors) if (!knownS.has(x.id)) cfg.taskbar.sensors.push({ ...x });
+  cfg.taskbar.sensors = cfg.taskbar.sensors.filter((x) => SENSOR_IDS.includes(x.id));
+  cfg.clocks.zones = (Array.isArray(cfg.clocks.zones) ? cfg.clocks.zones : []).filter((z) => z && typeof z.timeZone === "string");
+  if (!cfg.clocks.zones.length) cfg.clocks.zones = structuredClone(DEFAULT_CONFIG.clocks.zones);
+  if (!cfg.clocks.zones.some((z) => z.id === cfg.clocks.activeId)) cfg.clocks.activeId = cfg.clocks.zones[0].id;
   return cfg;
 }
 

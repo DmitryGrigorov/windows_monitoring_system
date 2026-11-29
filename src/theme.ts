@@ -120,14 +120,21 @@ function roles(scheme: DynamicScheme, dark: boolean, steam: boolean): MdRoles {
   return r;
 }
 
-export function isDarkMode(mode: Config["theme"]["mode"], systemDark: boolean) {
+/** What the Windows taskbar looks like (from the `taskbar` thread). */
+export interface TaskbarLook {
+  light: boolean;
+  accent: string | null;
+}
+
+export function isDarkMode(mode: Config["theme"]["mode"], systemDark: boolean, tb?: TaskbarLook | null) {
+  if (mode === "taskbar") return tb ? !tb.light : systemDark;
   return mode === "dark" || mode === "steamos" || (mode === "system" && systemDark);
 }
 
-export function buildTheme(cfg: Config, systemDark: boolean): Theme {
-  const dark = isDarkMode(cfg.theme.mode, systemDark);
+export function buildTheme(cfg: Config, systemDark: boolean, tb?: TaskbarLook | null): Theme {
+  const dark = isDarkMode(cfg.theme.mode, systemDark, tb);
   const steam = cfg.theme.mode === "steamos";
-  const seed = steam ? "#1A9FFF" : cfg.theme.seed;
+  const seed = steam ? "#1A9FFF" : cfg.theme.mode === "taskbar" && tb?.accent ? tb.accent : cfg.theme.seed;
   const scheme = new SchemeTonalSpot(Hct.fromInt(argbFromHex(seed)), dark, 0);
   const md = roles(scheme, dark, steam);
   const font = `"${cfg.layout.font}", "Roboto", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif`;

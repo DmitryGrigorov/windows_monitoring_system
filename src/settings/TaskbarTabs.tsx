@@ -1,0 +1,208 @@
+// Settings tabs "Taskbar" and "Mini mode (Tooltip)" + the taskbar preview strip.
+import { Alert, Box, Button, FormControl, IconButton, InputLabel, MenuItem, Select, Stack, Switch, ToggleButton, ToggleButtonGroup, Typography, useTheme } from "@mui/material";
+import ArrowUpwardRounded from "@mui/icons-material/ArrowUpwardRounded";
+import ArrowDownwardRounded from "@mui/icons-material/ArrowDownwardRounded";
+import { invoke } from "@tauri-apps/api/core";
+import type { Config } from "../config";
+import { sensorLabels } from "../config";
+import { L } from "../i18n";
+import { updateConfig, useTaskbarState } from "../store";
+import Band from "../band/Band";
+import { Card, FitWidth, SliderRow, SwitchRow } from "./Settings";
+
+/** A strip that looks like the Windows taskbar with the real capsule inside. */
+export function TaskbarPreview({ cfg }: { cfg: Config }) {
+  const t = useTheme();
+  const tb = useTaskbarState();
+  return (
+    <Box sx={{ position: "sticky", top: 16 }}>
+      <Typography variant="subtitle2" sx={{ mb: 1 }}>
+        {L("Предпросмотр капсулы", "Capsule preview")}
+      </Typography>
+      <Box sx={{ borderRadius: 3, overflow: "hidden", border: `1px solid ${t.md.outlineVariant}` }}>
+        <Box sx={{ height: 120, background: "linear-gradient(135deg, #2b3a67, #6b3a6b 60%, #1f5a57)" }} />
+        <Box sx={{ height: 48, display: "flex", alignItems: "center", justifyContent: cfg.taskbar.position === "left" || (cfg.taskbar.position === "auto" && tb?.centered) ? "flex-start" : "flex-end", bgcolor: t.md.surfaceContainerHigh, px: 1, overflow: "hidden" }}>
+          <FitWidth>
+            <Band embedded height={48} />
+          </FitWidth>
+        </Box>
+      </Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+        {tb?.found
+          ? L(
+              `Панель задач: ${tb.edge === "bottom" ? "снизу" : tb.edge === "top" ? "сверху" : tb.edge === "left" ? "слева" : "справа"}, ${Math.round(tb.thickness)} px, масштаб ${Math.round(tb.scale * 100)} %, тема ${tb.light ? "светлая" : "тёмная"}${tb.centered ? ", значки по центру" : ""}.`,
+              `Taskbar: ${tb.edge}, ${Math.round(tb.thickness)} px, scale ${Math.round(tb.scale * 100)} %, ${tb.light ? "light" : "dark"} theme${tb.centered ? ", centered icons" : ""}.`,
+            )
+          : L("Панель задач не найдена (перезапускается проводник?)", "Taskbar not found (is Explorer restarting?)")}
+      </Typography>
+    </Box>
+  );
+}
+
+export function TaskbarTab({ cfg }: { cfg: Config }) {
+  const tbc = cfg.taskbar;
+  const labels = sensorLabels();
+  const move = (i: number, d: number) =>
+    updateConfig((c) => {
+      const a = c.taskbar.sensors;
+      const j = i + d;
+      if (j < 0 || j >= a.length) return;
+      [a[i], a[j]] = [a[j], a[i]];
+    });
+  return (
+    <Stack spacing={2}>
+      <Card
+        title={L("Встраивание в панель задач", "Taskbar integration")}
+        subtitle={L(
+          "Капсула «Мониторинг + Время» живёт в свободном месте панели задач и не перекрывает «Пуск» и значки окон. Высота и тема подстраиваются под панель, после перезапуска проводника позиция восстанавливается сама.",
+          "The “Monitoring + Time” capsule lives in the free space of the taskbar and does not cover Start or app buttons. Height and theme follow the taskbar; after Explorer restarts the position is restored automatically.",
+        )}
+      >
+        <SwitchRow label={L("Показывать капсулу на панели задач", "Show the capsule on the taskbar")} checked={tbc.enabled} onChange={(v) => updateConfig((c) => (c.taskbar.enabled = v))} />
+        <SwitchRow
+          label={L("Открепить как плавающий виджет", "Open as a floating widget")}
+          hint={L("Дополнительно показывает плавающий оверлей (уровни 1–4) — его настройки на вкладке «Мониторинг».", "Also shows the floating overlay (levels 1–4) — configure it on the “Monitoring” tab.")}
+          checked={tbc.floating}
+          onChange={(v) =>
+            updateConfig((c) => {
+              c.taskbar.floating = v;
+              if (v && c.profile.level === 0) c.profile.level = 2;
+            })
+          }
+        />
+        <Stack direction="row" spacing={2} sx={{ mt: 1.5 }}>
+          <FormControl size="small" sx={{ minWidth: 300 }}>
+            <InputLabel>{L("Расположение", "Placement")}</InputLabel>
+            <Select label={L("Расположение", "Placement")} value={tbc.position} onChange={(e) => updateConfig((c) => (c.taskbar.position = e.target.value as Config["taskbar"]["position"]))}>
+              <MenuItem value="auto">{L("Авто: слева, если значки по центру, иначе у трея", "Auto: left if icons are centered, else near the tray")}</MenuItem>
+              <MenuItem value="left">{L("У левого края (вместо виджета погоды)", "Left edge (instead of the weather widget)")}</MenuItem>
+              <MenuItem value="tray">{L("Слева от системного трея", "Left of the system tray")}</MenuItem>
+            </Select>
+          </FormControl>
+        </Stack>
+        <Box sx={{ mt: 1.5 }}>
+          <SliderRow label={L("Отступ от края / трея", "Offset from edge / tray")} value={tbc.offset} min={0} max={400} unit=" px" onChange={(v) => updateConfig((c) => (c.taskbar.offset = v))} />
+        </Box>
+        <Alert severity="info" sx={{ mt: 1.5 }}>
+          {L(
+            "В Windows 11 со значками по центру слева живёт виджет погоды. Чтобы капсула встала на его место, выключите его: Параметры → Персонализация → Панель задач → «Мини-приложения».",
+            "On Windows 11 with centered icons the weather widget sits on the left. To put the capsule in its place, turn it off: Settings → Personalization → Taskbar → “Widgets”.",
+          )}
+        </Alert>
+      </Card>
+
+      <Card title={L("Датчики в капсуле", "Sensors in the capsule")} subtitle={L("Порядок — стрелками. Клик по датчикам открывает диспетчер процессов (htop).", "Reorder with the arrows. A click on the sensors opens the process manager (htop).")}>
+        {tbc.sensors.map((s, i) => (
+          <Stack key={s.id} direction="row" alignItems="center" spacing={1} sx={{ py: 0.25 }}>
+            <Typography variant="body2" sx={{ flex: 1 }}>
+              {labels[s.id]}
+            </Typography>
+            <IconButton size="small" disabled={i === 0} onClick={() => move(i, -1)}>
+              <ArrowUpwardRounded fontSize="small" />
+            </IconButton>
+            <IconButton size="small" disabled={i === tbc.sensors.length - 1} onClick={() => move(i, 1)}>
+              <ArrowDownwardRounded fontSize="small" />
+            </IconButton>
+            <Switch checked={s.visible} onChange={(e) => updateConfig((c) => (c.taskbar.sensors[i].visible = e.target.checked))} />
+          </Stack>
+        ))}
+        <Stack direction="row" spacing={2} sx={{ mt: 1.5 }} alignItems="center">
+          <Typography variant="body2" sx={{ minWidth: 180 }}>
+            {L("Микро-график CPU", "CPU micro graph")}
+          </Typography>
+          <ToggleButtonGroup size="small" exclusive value={tbc.cpuGraph} onChange={(_, v) => v && updateConfig((c) => (c.taskbar.cpuGraph = v))}>
+            <ToggleButton value="breakdown">{L("User / Kernel / IO", "User / Kernel / IO")}</ToggleButton>
+            <ToggleButton value="spark">{L("Спарклайн", "Sparkline")}</ToggleButton>
+            <ToggleButton value="none">{L("Нет", "None")}</ToggleButton>
+          </ToggleButtonGroup>
+        </Stack>
+        <SwitchRow label={L("Температуры CPU / GPU", "CPU / GPU temperatures")} checked={tbc.showTemps} onChange={(v) => updateConfig((c) => (c.taskbar.showTemps = v))} />
+      </Card>
+
+      <Card title={L("Время в капсуле", "Time in the capsule")} subtitle={L("Колесо мыши над временем или клик по чипу города переключают пояс. Клик по времени открывает календарь, задачи и Pomodoro.", "The mouse wheel over the time or a click on the city chip switches the zone. A click on the time opens the calendar, tasks and Pomodoro.")}>
+        <Stack direction="row" spacing={2} alignItems="center">
+          <Typography variant="body2" sx={{ minWidth: 180 }}>
+            {L("Поясов в капсуле", "Zones in the capsule")}
+          </Typography>
+          <ToggleButtonGroup size="small" exclusive value={tbc.clockCount} onChange={(_, v) => v && updateConfig((c) => (c.taskbar.clockCount = v))}>
+            <ToggleButton value={1}>{L("1 — активный + дата", "1 — active + date")}</ToggleButton>
+            <ToggleButton value={2}>{L("2 — в две строки", "2 — two lines")}</ToggleButton>
+          </ToggleButtonGroup>
+        </Stack>
+        <SwitchRow label={L("12-часовой формат", "12-hour format")} checked={tbc.hour12} onChange={(v) => updateConfig((c) => (c.taskbar.hour12 = v))} />
+        <SwitchRow label={L("Секунды", "Seconds")} checked={tbc.showSeconds} onChange={(v) => updateConfig((c) => (c.taskbar.showSeconds = v))} />
+        <SwitchRow label={L("День недели и дата", "Weekday and date")} checked={tbc.showDate} onChange={(v) => updateConfig((c) => (c.taskbar.showDate = v))} />
+        <Button sx={{ mt: 1 }} variant="outlined" onClick={() => invoke("open_window", { name: "planner", by: "zones" })}>
+          {L(`Часовые пояса (${cfg.clocks.zones.length})…`, `Time zones (${cfg.clocks.zones.length})…`)}
+        </Button>
+      </Card>
+
+      <Card title={L("Вид", "Look")}>
+        <SliderRow label={L("Размер шрифта", "Font size")} value={tbc.fontSize} min={9} max={16} unit=" px" onChange={(v) => updateConfig((c) => (c.taskbar.fontSize = v))} />
+        <SliderRow label={L("Промежуток между датчиками", "Gap between sensors")} value={tbc.gap} min={4} max={28} unit=" px" onChange={(v) => updateConfig((c) => (c.taskbar.gap = v))} />
+        <Stack direction="row" spacing={2} alignItems="center" sx={{ mt: 1 }}>
+          <Typography variant="body2" sx={{ minWidth: 180 }}>
+            {L("Подложка", "Background")}
+          </Typography>
+          <ToggleButtonGroup size="small" exclusive value={tbc.background} onChange={(_, v) => v && updateConfig((c) => (c.taskbar.background = v))}>
+            <ToggleButton value="none">{L("Прозрачная, как панель", "Transparent, like the taskbar")}</ToggleButton>
+            <ToggleButton value="tonal">{L("Тональная капсула MD3", "MD3 tonal pill")}</ToggleButton>
+          </ToggleButtonGroup>
+        </Stack>
+      </Card>
+    </Stack>
+  );
+}
+
+export function TooltipTab({ cfg }: { cfg: Config }) {
+  const tt = cfg.tooltip;
+  return (
+    <Stack spacing={2}>
+      <Card
+        title={L("Карточки над капсулой", "Cards above the capsule")}
+        subtitle={L(
+          "У каждого блока капсулы своя карточка: время, Pomodoro, процессор, видеокарта, память, сеть, диск, питание. Карточка прячется, когда курсор уходит с неё и с капсулы, или при клике в другом месте. «Закрепить» оставляет её открытой.",
+          "Every block of the capsule has its own card: time, Pomodoro, processor, graphics, memory, network, disk, power. A card hides when the cursor leaves it and the capsule, or on a click elsewhere. “Pin” keeps it open.",
+        )}
+      >
+        <SwitchRow label={L("Показывать карточки", "Show cards")} checked={tt.enabled} onChange={(v) => updateConfig((c) => (c.tooltip.enabled = v))} />
+        <Stack direction="row" spacing={2} alignItems="center" sx={{ my: 1 }}>
+          <Typography variant="body2" sx={{ minWidth: 180 }}>
+            {L("Как открывать", "How to open")}
+          </Typography>
+          <ToggleButtonGroup size="small" exclusive value={tt.trigger} disabled={!tt.enabled} onChange={(_, v) => v && updateConfig((c) => (c.tooltip.trigger = v))}>
+            <ToggleButton value="click">{L("По клику", "On click")}</ToggleButton>
+            <ToggleButton value="hover">{L("При наведении", "On hover")}</ToggleButton>
+          </ToggleButtonGroup>
+        </Stack>
+        {tt.trigger === "hover" && <SliderRow label={L("Задержка", "Delay")} value={tt.delayMs} min={100} max={800} step={50} unit=" ms" onChange={(v) => updateConfig((c) => (c.tooltip.delayMs = v))} />}
+        <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 0.5 }}>
+          {tt.trigger === "click"
+            ? L("Двойной клик открывает полное окно: по времени — календарь, по датчику — диспетчер процессов. Клик по кольцу Pomodoro — старт / пауза.", "Double-click opens the full window: the time — the calendar, a sensor — the process manager. A click on the Pomodoro ring — start / pause.")
+            : L("Клик открывает полное окно: по времени — календарь, по датчику — диспетчер процессов.", "A click opens the full window: the time — the calendar, a sensor — the process manager.")}
+        </Typography>
+      </Card>
+      <Card title={L("Карточки датчиков", "Sensor cards")} subtitle={L("Выключенная карточка не открывается — клик по датчику сразу открывает диспетчер процессов.", "A disabled card does not open — a click on the sensor opens the process manager directly.")}>
+        {(
+          [
+            ["cpu", L("Процессор: ядра, разбивка нагрузки, кто нагружает", "Processor: cores, load breakdown, top processes")],
+            ["gpu", L("Видеокарта: видеопамять, частоты, лимит мощности, FPS", "Graphics: video memory, clocks, power limit, FPS")],
+            ["ram", L("Память: из чего состоит, давление, кто занимает", "Memory: composition, pressure, top processes")],
+            ["net", L("Сеть: загрузка и отдача, кто использует сеть", "Network: down / up, processes using it")],
+            ["disk", L("Диск: чтение и запись, температура NVMe", "Disk: read / write, NVMe temperature")],
+            ["power", L("Питание: процессор и видеокарта, график", "Power: processor and graphics, graph")],
+            ["pomodoro", L("Pomodoro: управление таймером и пресеты", "Pomodoro: timer controls and presets")],
+          ] as const
+        ).map(([k, label]) => (
+          <SwitchRow key={k} label={label} checked={tt.sensors[k]} onChange={(v) => updateConfig((c) => (c.tooltip.sensors[k] = v))} />
+        ))}
+      </Card>
+      <Card title={L("Карточка времени", "Time card")}>
+        <SwitchRow label={L("Все часовые пояса с разницей во времени", "All time zones with the time difference")} checked={tt.time.zones} onChange={(v) => updateConfig((c) => (c.tooltip.time.zones = v))} />
+        <SwitchRow label={L("Мини-календарь месяца", "Mini month calendar")} checked={tt.time.calendar} onChange={(v) => updateConfig((c) => (c.tooltip.time.calendar = v))} />
+        <SwitchRow label={L("Дела и заметки на сегодня", "Today’s tasks and notes")} checked={tt.time.agenda} onChange={(v) => updateConfig((c) => (c.tooltip.time.agenda = v))} />
+        <SwitchRow label={L("Статус Pomodoro", "Pomodoro status")} checked={tt.time.pomodoro} onChange={(v) => updateConfig((c) => (c.tooltip.time.pomodoro = v))} />
+      </Card>
+    </Stack>
+  );
+}

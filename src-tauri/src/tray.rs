@@ -14,6 +14,8 @@ pub struct TrayHandles {
     pub lock: CheckMenuItem<Wry>,
     pub click_through: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
+    pub taskbar: CheckMenuItem<Wry>,
+    pub floating: CheckMenuItem<Wry>,
     pub level_menu: Submenu<Wry>,
     pub plain: Vec<(MenuItem<Wry>, &'static str)>,
     pub en: bool,
@@ -29,11 +31,14 @@ const LEVEL_NAMES: [(&str, &str); 5] = [
 ];
 
 /// (id, Russian, English) for every menu label.
-const TEXTS: [(&str, &str, &str); 9] = [
+const TEXTS: [(&str, &str, &str); 12] = [
     ("levels", "Уровень оверлея", "Overlay level"),
     ("settings", "Настройки", "Settings"),
     ("processes", "Топ процессов", "Top processes"),
     ("htop", "Диспетчер процессов (htop)", "Process manager (htop)"),
+    ("planner", "Календарь, задачи и Pomodoro", "Calendar, tasks and Pomodoro"),
+    ("taskbar", "Капсула на панели задач", "Capsule on the taskbar"),
+    ("floating", "Плавающий виджет (оверлей)", "Floating widget (overlay)"),
     ("topmost", "Поверх всех окон", "Always on top"),
     ("lock", "Заблокировать позицию", "Lock position"),
     ("clickthrough", "Пропускать клики (click-through)", "Click-through"),
@@ -59,6 +64,9 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
     let settings = MenuItem::with_id(app, "settings", text("settings", en), true, None::<&str>)?;
     let processes = MenuItem::with_id(app, "processes", text("processes", en), true, None::<&str>)?;
     let htop = MenuItem::with_id(app, "htop", text("htop", en), true, None::<&str>)?;
+    let planner = MenuItem::with_id(app, "planner", text("planner", en), true, None::<&str>)?;
+    let taskbar = CheckMenuItem::with_id(app, "taskbar", text("taskbar", en), true, core.taskbar_on, None::<&str>)?;
+    let floating = CheckMenuItem::with_id(app, "floating", text("floating", en), true, core.floating, None::<&str>)?;
     let topmost = CheckMenuItem::with_id(app, "topmost", text("topmost", en), true, !core.layer_desktop, None::<&str>)?;
     let lock = CheckMenuItem::with_id(app, "lock", text("lock", en), true, core.locked, None::<&str>)?;
     let click_through =
@@ -69,7 +77,7 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
 
     let menu = Menu::with_items(
         app,
-        &[&settings, &level_menu, &processes, &htop, &sep()?, &topmost, &lock, &click_through, &autostart, &sep()?, &quit],
+        &[&settings, &planner, &htop, &processes, &sep()?, &taskbar, &floating, &level_menu, &topmost, &lock, &click_through, &sep()?, &autostart, &sep()?, &quit],
     )?;
 
     let tray = TrayIconBuilder::with_id("main")
@@ -85,8 +93,8 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
         })
         .build(app)?;
 
-    let plain = vec![(settings, "settings"), (processes, "processes"), (htop, "htop"), (quit, "quit")];
-    Ok(TrayHandles { tray, levels, topmost, lock, click_through, autostart, level_menu, plain, en, last_label: String::new() })
+    let plain = vec![(settings, "settings"), (processes, "processes"), (htop, "htop"), (planner, "planner"), (quit, "quit")];
+    Ok(TrayHandles { tray, levels, topmost, lock, click_through, autostart, taskbar, floating, level_menu, plain, en, last_label: String::new() })
 }
 
 pub fn sync_checks(h: &TrayHandles, core: &crate::config::Core) {
@@ -97,6 +105,8 @@ pub fn sync_checks(h: &TrayHandles, core: &crate::config::Core) {
     let _ = h.lock.set_checked(core.locked);
     let _ = h.click_through.set_checked(core.click_through);
     let _ = h.autostart.set_checked(core.autostart);
+    let _ = h.taskbar.set_checked(core.taskbar_on);
+    let _ = h.floating.set_checked(core.floating);
 }
 
 /// Relabel the menu after a language switch.
@@ -116,6 +126,8 @@ pub fn set_language(h: &mut TrayHandles, en: bool) {
     let _ = h.lock.set_text(text("lock", en));
     let _ = h.click_through.set_text(text("clickthrough", en));
     let _ = h.autostart.set_text(text("autostart", en));
+    let _ = h.taskbar.set_text(text("taskbar", en));
+    let _ = h.floating.set_text(text("floating", en));
 }
 
 /// Update icon + tooltip; the icon is only re-rendered when the label changes.

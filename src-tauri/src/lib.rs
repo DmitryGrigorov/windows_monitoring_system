@@ -11,6 +11,7 @@ mod config;
 mod metrics;
 mod pointer;
 mod procs;
+mod taskbar;
 mod tray;
 
 use parking_lot::{Mutex, RwLock};
@@ -21,6 +22,10 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+/// WebView2 args for every window (all windows share one browser environment, so they must match).
+/// Autoplay: the Pomodoro chime plays in the band window, which never gets a user gesture.
+pub const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
 pub struct AppState {
     config: RwLock<Value>,
@@ -47,7 +52,7 @@ fn apply_config(app: &AppHandle) {
     state.adaptive.store(core.adaptive_interval, Ordering::Relaxed);
 
     if let Some(w) = app.get_webview_window("overlay") {
-        if core.level == 0 {
+        if !core.overlay_on {
             let _ = w.hide();
         } else {
             let _ = w.show();
@@ -99,6 +104,9 @@ fn apply_config(app: &AppHandle) {
     }
     if let Some(w) = app.get_webview_window("htop") {
         let _ = w.set_title(htop_title(core.en));
+    }
+    if let Some(w) = app.get_webview_window("planner") {
+        let _ = w.set_title(planner_title(core.en));
     }
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.set_title(if core.en { "Material HUD — Settings" } else { "Material HUD — Настройки" });
@@ -158,6 +166,7 @@ fn open_processes(app: &AppHandle, by: &str) {
             w
         }
         None => match WebviewWindowBuilder::new(app, "processes", WebviewUrl::App(url.into()))
+            .additional_browser_args(BROWSER_ARGS)
             .title(processes_title(ui_en(app)))
             .inner_size(400.0, 460.0)
             .decorations(false)
@@ -189,6 +198,67 @@ fn open_processes(app: &AppHandle, by: &str) {
     let _ = win.set_focus();
 }
 
+fn planner_title(en: bool) -> &'static str {
+    if en { "Material HUD — Time, calendar, tasks and Pomodoro" } else { "Material HUD — Время, календарь, задачи и Pomodoro" }
+}
+
+/// Window "Time, calendar, notes and Pomodoro" (click on the time block of the band).
+pub fn open_planner(app: &AppHandle, tab: Option<&str>) {
+    if let Some(w) = app.get_webview_window("planner") {
+        if let Some(t) = tab {
+            let _ = w.emit("planner-tab", t);
+        }
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+    let url = format!("index.html?view=planner&tab={}", tab.unwrap_or("calendar"));
+    match WebviewWindowBuilder::new(app, "planner", WebviewUrl::App(url.into()))
+            .additional_browser_args(BROWSER_ARGS)
+        .title(planner_title(ui_en(app)))
+        .inner_size(1120.0, 760.0)
+        .min_inner_size(820.0, 560.0)
+        .center()
+        .build()
+    {
+        Ok(w) => {
+            let _ = w.set_focus();
+        }
+        Err(e) => log::error!("planner window: {e}"),
+    }
+}
+
+/// The band (capsule on the taskbar) and its hover card. Both are transparent,
+/// frameless, non-activating; the `taskbar` thread owns them by Shell_TrayWnd and places them.
+fn build_band_windows(app: &AppHandle) {
+    for (label, view) in [("band", "band"), ("preview", "preview"), ("notify", "notify")] {
+        if app.get_webview_window(label).is_some() {
+            continue;
+        }
+        let r = WebviewWindowBuilder::new(app, label, WebviewUrl::App(format!("index.html?view={view}").into()))
+            .additional_browser_args(BROWSER_ARGS)
+            .title(match label {
+                "band" => "Material HUD Taskbar",
+                "notify" => "Material HUD Reminders",
+                _ => "Material HUD Preview",
+            })
+            .inner_size(if label == "band" { 320.0 } else { 360.0 }, if label == "band" { 48.0 } else { 300.0 })
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .focused(false)
+            .visible(false)
+            .build();
+        if let Err(e) = r {
+            log::error!("{label} window: {e}");
+        }
+    }
+}
+
 pub fn open_htop(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("htop") {
         let _ = w.show();
@@ -197,6 +267,7 @@ pub fn open_htop(app: &AppHandle) {
         return;
     }
     match WebviewWindowBuilder::new(app, "htop", WebviewUrl::App("index.html?view=htop".into()))
+            .additional_browser_args(BROWSER_ARGS)
         .title(htop_title(ui_en(app)))
         .inner_size(1280.0, 800.0)
         .min_inner_size(900.0, 500.0)
@@ -215,6 +286,16 @@ pub fn on_menu(app: &AppHandle, id: &str) {
         "settings" => open_settings(app),
 "processes" => open_processes(app, "cpu"),
         "htop" => open_htop(app),
+        "planner" => open_planner(app, None),
+        "taskbar" => toggle_bool(app, "/taskbar/enabled"),
+        "floating" => mutate_config(app, |c| {
+            let v = c.pointer("/taskbar/floating").and_then(Value::as_bool).unwrap_or(false);
+            config::set(c, "/taskbar/floating", json!(!v));
+            // Detaching with the overlay switched off would show nothing.
+            if !v && c.pointer("/profile/level").and_then(Value::as_u64).unwrap_or(2) == 0 {
+                config::set(c, "/profile/level", json!(2));
+            }
+        }),
         "lock" => toggle_bool(app, "/window/locked"),
         "topmost" => mutate_config(app, |c| {
             let top = c.pointer("/window/layer").and_then(Value::as_str).unwrap_or("top") == "top";
@@ -291,8 +372,113 @@ async fn open_window(app: AppHandle, name: String, by: Option<String>) {
         "settings" => open_settings(&app),
         "processes" => open_processes(&app, by.as_deref().unwrap_or("cpu")),
         "htop" => open_htop(&app),
+        "planner" => open_planner(&app, by.as_deref()),
         _ => {}
     }
+}
+
+// ---- planner data (ported World Clock features: notes, Pomodoro, calendar cache)
+
+/// JSON documents next to config.json; the planner service in the band window owns them.
+const STORES: [&str; 3] = ["notes", "pomodoro", "calendar-cache"];
+
+fn store_path(state: &AppState, name: &str) -> Result<PathBuf, String> {
+    if !STORES.contains(&name) {
+        return Err(format!("Unknown store: {name}"));
+    }
+    Ok(state.config_path.with_file_name(format!("{name}.json")))
+}
+
+#[tauri::command]
+fn store_read(state: tauri::State<AppState>, name: String) -> Result<Value, String> {
+    let p = store_path(&state, &name)?;
+    Ok(std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null))
+}
+
+/// Atomic write; every window gets `store-changed` with the new document.
+#[tauri::command]
+fn store_write(app: AppHandle, state: tauri::State<AppState>, name: String, data: Value) -> Result<(), String> {
+    let p = store_path(&state, &name)?;
+    config::save(&p, &data).map_err(|e| e.to_string())?;
+    let _ = app.emit("store-changed", json!({ "name": name, "data": data }));
+    Ok(())
+}
+
+/// GET for .ics subscriptions and isdayoff.ru (the WebView cannot: no CORS headers there).
+#[tauri::command]
+async fn http_get(url: String) -> Result<String, String> {
+    let url = if let Some(rest) = url.strip_prefix("webcal://") { format!("https://{rest}") } else { url };
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http(s) links are supported".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let resp = ureq::get(&url).timeout(Duration::from_secs(20)).call().map_err(|e| e.to_string())?;
+        let mut body = String::new();
+        std::io::Read::read_to_string(&mut std::io::Read::take(resp.into_reader(), 20 * 1024 * 1024), &mut body).map_err(|e| e.to_string())?;
+        Ok(body)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Seconds since the last keyboard/mouse input (Pomodoro AFK pause).
+#[tauri::command]
+fn idle_secs() -> u64 {
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut li = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+    unsafe {
+        if !GetLastInputInfo(&mut li).as_bool() {
+            return 0;
+        }
+        (GetTickCount().wrapping_sub(li.dwTime) / 1000) as u64
+    }
+}
+
+/// Open an http(s) link (meeting "Join") in the default browser.
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Only http(s) links are supported".into());
+    }
+    unsafe { ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(url.as_str()), None, None, SW_SHOWNORMAL) };
+    Ok(())
+}
+
+// ---- taskbar band
+
+#[tauri::command]
+fn set_band_size(w: f64, h: f64) {
+    taskbar::set_content_size(w, h);
+}
+
+#[tauri::command]
+fn get_taskbar_state() -> taskbar::TaskbarState {
+    taskbar::state()
+}
+
+#[tauri::command]
+fn place_preview(app: AppHandle, anchor_x: f64, anchor_w: f64, w: f64, h: f64, show: bool) -> Result<(), String> {
+    taskbar::place_preview(&app, anchor_x, anchor_w, w, h, show)
+}
+
+/// Reminder cards: bottom-right corner of the work area (above the taskbar), shown without focus.
+#[tauri::command]
+fn place_notify(app: AppHandle, w: f64, h: f64, show: bool) -> Result<(), String> {
+    taskbar::place_notify(&app, w, h, show)
+}
+
+#[tauri::command]
+fn hide_notify(app: AppHandle) {
+    taskbar::hide_raw(&app, "notify");
+}
+
+#[tauri::command]
+fn hide_preview(app: AppHandle) {
+    taskbar::hide_raw(&app, "preview");
 }
 
 // ---- htop process manager
@@ -525,8 +711,10 @@ pub fn run() {
                     let _ = w.show();
                 }
             }
+            build_band_windows(&handle);
             apply_config(&handle);
             pointer::spawn(handle.clone());
+            taskbar::spawn(handle.clone());
             autostart_aida(handle.clone());
             spawn_collector(handle);
             Ok(())
@@ -550,7 +738,18 @@ pub fn run() {
             proc_set_priority,
             proc_get_affinity,
             proc_set_affinity,
-            proc_details
+            proc_details,
+            set_band_size,
+            get_taskbar_state,
+            place_preview,
+            hide_preview,
+            place_notify,
+            hide_notify,
+            store_read,
+            store_write,
+            http_get,
+            idle_secs,
+            open_url
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

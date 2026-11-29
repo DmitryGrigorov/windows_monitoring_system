@@ -26,6 +26,7 @@
         "resizable": false,
         "focus": false,
         "visible": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
         "maximizable": false,
         "minimizable": false
       },
@@ -38,7 +39,8 @@
         "minWidth": 820,
         "minHeight": 560,
         "center": true,
-        "visible": false
+        "visible": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required"
       }
     ],
     "security": {

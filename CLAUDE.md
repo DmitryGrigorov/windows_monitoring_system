@@ -36,6 +36,21 @@ Next, use a small Node script that connects over CDP (`node --experimental-webso
 - If you change the config during a check (level, language, lock), put it back afterwards.
 - Elevated launch (UAC) is done by the user. Admin rights are needed for ETW FPS and for per-process traffic.
 
+## Taskbar mode (main mode since 2026-11-29)
+
+- **`band` window** — the capsule in the Windows taskbar (`src/band/Band.tsx`): time with a UTC-offset tag on the far left, then the Pomodoro ring, then the sensors (CPU, GPU, RAM, Σ W, net, disk). The user asked for this order and for *no city names* in the capsule.
+- **`src-tauri/src/taskbar.rs`** (thread `taskbar`, 250 ms): the band is a top-level transparent window **owned** by `Shell_TrayWnd` (`GWLP_HWNDPARENT`) + `WS_EX_NOACTIVATE`, not `SetParent` (cross-process parenting breaks WebView2 transparency on the Windows 11 XAML taskbar). Placement `auto`: left edge when `TaskbarAl` says centered, otherwise left of `TrayNotifyWnd`. Height = taskbar thickness, DPI from `GetDpiForWindow`. Hidden on auto-hide and full-screen (`SHQueryUserNotificationState`). Explorer restart = new HWND, found on the next tick. Theme from `SystemUsesLightTheme` / `ColorPrevalence` / `AccentColor` → event `taskbar-state`.
+- **`preview` window** — hover cards (`src/preview/Preview.tsx`). The band emits `preview-show {kind,x,w}` / `preview-leave` / `preview-hide`; the card measures itself and calls `place_preview`. Look: Windows 11 flyout in MD3 colours, opaque, sentence-case section titles (the user disliked all-caps labels, chips and IANA ids).
+- **`planner` window** — calendar + tasks + Pomodoro + zones (`src/planner/`), ported from World Clock (`E:\works\windows_time_widget`). Ported shared logic lives verbatim in `src/wc/` (Russian-key `tr()` + `i18n-en.ts`, language follows HUD). The band window runs `startPlannerService()` (Pomodoro engine, .ics / isdayoff sync); other windows talk to it with events (`pomodoro-cmd`, `pomodoro-changed`, `events-get`, `events-changed`). Data: `store_read/store_write` (notes, pomodoro, calendar-cache JSON next to config.json), `http_get` (ureq) for .ics.
+- **Cards per capsule block** (time, Pomodoro, CPU, GPU, RAM, net, disk, power — `SensorCard` in Preview.tsx). Default `tooltip.trigger = "click"`: a click toggles the card (`preview-toggle`), double-click opens the full window, the Pomodoro ring is always start / pause. The Rust watchdog in `taskbar.rs` emits `preview-leave` when the real cursor is outside band and card, `preview-hide` on a click elsewhere. For automation use `preview-pin` (otherwise the watchdog closes the card at once, because the real cursor is elsewhere).
+- Transparent windows shown with raw `SetWindowPos(SWP_SHOWWINDOW)` must be hidden with `taskbar::hide_raw` (`ShowWindow(SW_HIDE)`): tao's `hide()` skips windows it believes hidden, and an empty transparent WebView2 window still swallows clicks (the user could not click the app behind it).
+- The capsule shows a zone *code* next to the time (`zoneCode`: «МСК», «NYC», UTC+2 for the local Etc zone) as quiet text — the user rejected grey, outlined and filled badges.
+- **`notify` window** — meeting reminder cards (`src/planner/Notify.tsx`), placed by `place_notify` at the bottom-right of the work area; the reminder logic is in `service.ts` (events `notify-cards`, `notify-action`, `notify-test`). "Do not disturb" is in the planner window header.
+- README screenshots of the taskbar mode: `node --experimental-websocket scripts/screenshots-taskbar.mjs` (switches to English, composes the transparent windows above a taskbar-like strip, restores the config).
+- The floating overlay is shown only when `taskbar.floating` is on or the band is disabled (`Core.overlay_on`).
+- All windows use the same WebView2 args (`BROWSER_ARGS`, autoplay for the Pomodoro chime) — they share one environment.
+- Dev check: start with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`, then `scripts/cdp.mjs "view=band"` etc. To see the real taskbar, capture only the bottom 48 px strip of the primary screen (don't screenshot the whole screen: the user's other windows are private). If a dev window renders empty with "Invalid hook call", Vite re-optimised deps mid-session — restart `tauri dev`.
+
 ## Key decisions and gotchas
 
 ### Overlay sizing (`src/overlay/Overlay.tsx`)

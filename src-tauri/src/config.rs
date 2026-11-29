@@ -49,6 +49,11 @@ pub struct Core {
     /// Start AIDA64 (sensor source) with Material HUD when it isn't running.
     pub aida_autostart: bool,
     pub aida_path: String,
+    /// The floating overlay is shown: level > 0 and either the taskbar band is off
+    /// or the user detached the widget ("Open as a floating widget").
+    pub overlay_on: bool,
+    pub taskbar_on: bool,
+    pub floating: bool,
 }
 
 fn s<'a>(v: &'a Value, p: &str, d: &'a str) -> &'a str {
@@ -92,6 +97,9 @@ pub fn core(v: &Value) -> Core {
         auto_app_level: n(v, "/profile/auto/appLevel", 2).clamp(1, 4),
         aida_autostart: b(v, "/system/aida/autostart", false),
         aida_path: s(v, "/system/aida/path", "").to_string(),
+        overlay_on: n(v, "/profile/level", 2) > 0 && (b(v, "/taskbar/floating", false) || !b(v, "/taskbar/enabled", true)),
+        taskbar_on: b(v, "/taskbar/enabled", true),
+        floating: b(v, "/taskbar/floating", false),
     }
 }
 

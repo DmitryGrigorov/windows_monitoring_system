@@ -35,6 +35,11 @@ import FileUploadIcon from "@mui/icons-material/FileUpload";
 import FileDownloadIcon from "@mui/icons-material/FileDownload";
 import RestartAltIcon from "@mui/icons-material/RestartAlt";
 import ListAltIcon from "@mui/icons-material/ListAlt";
+import ViewDayIcon from "@mui/icons-material/ViewDay";
+import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
+import EventIcon from "@mui/icons-material/Event";
+import { TaskbarPreview, TaskbarTab, TooltipTab } from "./TaskbarTabs";
+import PlannerTab from "./PlannerTab";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -48,7 +53,7 @@ import { OverlayContent } from "../overlay/Overlay";
 
 // ---------------------------------------------------------------- helpers
 
-function Card({ title, subtitle, children, action }: { title: string; subtitle?: string; children: ReactNode; action?: ReactNode }) {
+export function Card({ title, subtitle, children, action }: { title: string; subtitle?: string; children: ReactNode; action?: ReactNode }) {
   const t = useTheme();
   return (
     <Paper elevation={0} sx={{ p: 2.5, borderRadius: 4, bgcolor: t.md.surfaceContainerLow, border: `1px solid ${t.md.outlineVariant}` }}>
@@ -70,7 +75,7 @@ function Card({ title, subtitle, children, action }: { title: string; subtitle?:
   );
 }
 
-function SliderRow({ label, value, min, max, step = 1, unit = "", onChange, format }: { label: string; value: number; min: number; max: number; step?: number; unit?: string; onChange: (v: number) => void; format?: (v: number) => string }) {
+export function SliderRow({ label, value, min, max, step = 1, unit = "", onChange, format }: { label: string; value: number; min: number; max: number; step?: number; unit?: string; onChange: (v: number) => void; format?: (v: number) => string }) {
   return (
     <Box sx={{ display: "grid", gridTemplateColumns: "180px 1fr 64px", alignItems: "center", gap: 2 }}>
       <Typography variant="body2">{label}</Typography>
@@ -82,7 +87,7 @@ function SliderRow({ label, value, min, max, step = 1, unit = "", onChange, form
   );
 }
 
-function SwitchRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
+export function SwitchRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
     <Stack direction="row" alignItems="center" sx={{ py: 0.5 }}>
       <Box sx={{ flex: 1 }}>
@@ -317,6 +322,7 @@ function ThemeTab({ cfg }: { cfg: Config }) {
           <ToggleButton value="light">{L("Светлая", "Light")}</ToggleButton>
           <ToggleButton value="dark">{L("Тёмная", "Dark")}</ToggleButton>
           <ToggleButton value="system">{L("Системная (Windows)", "System (Windows)")}</ToggleButton>
+          <ToggleButton value="taskbar">{L("Как панель задач", "Like the taskbar")}</ToggleButton>
           <ToggleButton value="steamos">SteamOS Dark</ToggleButton>
         </ToggleButtonGroup>
       </Card>
@@ -655,7 +661,7 @@ function SystemTab({ cfg }: { cfg: Config }) {
  * does not change the layout box, so the outer box takes the scaled size and the
  * content is scaled from the top-left corner inside it.
  */
-function FitWidth({ children }: { children: ReactNode }) {
+export function FitWidth({ children }: { children: ReactNode }) {
   const outer = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState({ s: 1, w: 0, h: 0 });
@@ -742,19 +748,25 @@ export default function Settings() {
   return (
     <Box sx={{ height: "100vh", display: "flex", flexDirection: "column", bgcolor: t.md.surface, color: t.md.onSurface }}>
       <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ px: 2, borderBottom: `1px solid ${t.md.outlineVariant}` }} variant="scrollable">
-        <Tab icon={<TuneIcon />} iconPosition="start" label={L("Профили SteamOS и датчики", "SteamOS profiles and sensors")} />
+        <Tab icon={<ViewDayIcon />} iconPosition="start" label={L("Панель задач", "Taskbar")} />
+        <Tab icon={<ChatBubbleOutlineIcon />} iconPosition="start" label={L("Мини-режим (Tooltip)", "Mini mode (Tooltip)")} />
+        <Tab icon={<EventIcon />} iconPosition="start" label={L("Часы, календарь и Pomodoro", "Clocks, calendar and Pomodoro")} />
+        <Tab icon={<TuneIcon />} iconPosition="start" label={L("Мониторинг, оверлей и htop", "Monitoring, overlay and htop")} />
         <Tab icon={<PaletteIcon />} iconPosition="start" label={L("Тема и прозрачность", "Theme and transparency")} />
         <Tab icon={<TextFieldsIcon />} iconPosition="start" label={L("Шрифты и компоновка", "Fonts and layout")} />
         <Tab icon={<KeyboardIcon />} iconPosition="start" label={L("Система и горячие клавиши", "System and hotkeys")} />
       </Tabs>
       <Box sx={{ flex: 1, overflow: "auto", p: 2, display: "grid", gridTemplateColumns: "minmax(0, 1fr) 400px", gap: 2, alignItems: "start", userSelect: "text" }}>
         <Box>
-          {tab === 0 && <ProfilesTab cfg={cfg} />}
-          {tab === 1 && <ThemeTab cfg={cfg} />}
-          {tab === 2 && <LayoutTab cfg={cfg} />}
-          {tab === 3 && <SystemTab cfg={cfg} />}
+          {tab === 0 && <TaskbarTab cfg={cfg} />}
+          {tab === 1 && <TooltipTab cfg={cfg} />}
+          {tab === 2 && <PlannerTab cfg={cfg} />}
+          {tab === 3 && <ProfilesTab cfg={cfg} />}
+          {tab === 4 && <ThemeTab cfg={cfg} />}
+          {tab === 5 && <LayoutTab cfg={cfg} />}
+          {tab === 6 && <SystemTab cfg={cfg} />}
         </Box>
-        <Preview cfg={cfg} />
+        {tab <= 2 ? <TaskbarPreview cfg={cfg} /> : <Preview cfg={cfg} />}
       </Box>
       <Divider />
     </Box>

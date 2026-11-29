@@ -1,14 +1,75 @@
 # Material HUD
 
-Material HUD is a system monitor for Windows 10/11. It combines three things:
+Material HUD is a system monitor and time companion for Windows 10/11. It combines:
 
-- a **performance overlay** with levels 1–4 in the style of SteamOS / MangoHud;
+- a **capsule in the Windows taskbar** (the default mode): time with a time-zone tag, a Pomodoro ring and live sensors, with hover cards and full windows on click;
+- **calendar, tasks and Pomodoro**: month view with `.ics` subscriptions (Google, Outlook, iCloud…) and the official holiday calendar, natural-language tasks, meeting reminders, focus timer with statistics;
+- an optional floating **performance overlay** with levels 1–4 in the style of SteamOS / MangoHud;
 - a **memory widget** like the ones in macOS and Ubuntu: a segmented RAM bar and a colour-coded memory pressure graph;
 - a **process manager** like `htop`: process tree, filters, priorities, CPU affinity, and an inspector for sockets, files and environment variables.
 
 Stack: **Tauri 2 (Rust)**, **React 18 + TypeScript**, **MUI v6**. Material You (Material 3) colours are generated from a source colour with `@material/material-color-utilities`.
 
 ---
+
+## Taskbar mode
+
+<img src="docs/taskbar-capsule.png" alt="Capsule in the taskbar">
+
+The capsule lives in the free space of the taskbar and never covers Start or app buttons. From left to right:
+
+- **time** of the chosen zone with its city code (`MSK`, `NYC`; the UTC offset for a zone without a city) and the date. The mouse wheel or a click on the code switches the zone;
+- **Pomodoro**: a click on the ring starts / pauses, the mouse wheel adds or removes minutes;
+- **sensors**: CPU (load, °C, user / kernel / IO micro-bar), GPU (load, °C, VRAM), RAM (used / total, memory-pressure dot), total system power (CPU + GPU, or battery W), network and disk.
+
+Every block has its own card. By default a click opens it (double-click opens the full window); it hides when the cursor leaves the card and the capsule, or on a click elsewhere. "On hover" with a 100–800 ms delay is an option; "Pin" keeps a card open.
+
+- **time** — the primary zone with the date and week, other zones ("Today, +1 h"), a month calendar, today's tasks, Pomodoro status;
+- **processor** — load, °C, clock, W, graph, a heatmap of the logical cores with the busiest one, the user / kernel / IO split and the processes using the CPU;
+- **graphics** — load, Hot Spot, video memory, clocks, power and its limit, fan, FPS of the game;
+- **memory** — used / total and in words whether memory is enough, composition (apps / compressed / cache / free), pressure graph, commit and page file, the processes using memory;
+- **network** — download / upload, graph and peak, processes using the network (per-process traffic needs administrator rights);
+- **power** — total W, the processor and graphics shares, graph and what is not measured;
+- **Pomodoro** — the full timer: start / pause, skip, reset, focus / break, ± minutes, presets.
+
+| Time | Processor | Memory |
+|---|---|---|
+| <img src="docs/taskbar-hover-time.png" alt="Time card" width="260"> | <img src="docs/taskbar-hover-cpu.png" alt="Processor card" width="260"> | <img src="docs/taskbar-hover-ram.png" alt="Memory card" width="260"> |
+
+Full windows on click — calendar with tasks and Pomodoro, the Pomodoro timer with statistics, time zones:
+
+<img src="docs/planner-calendar.png" alt="Calendar and tasks">
+
+| Pomodoro | Time zones |
+|---|---|
+| <img src="docs/planner-pomodoro.png" alt="Pomodoro" width="420"> | <img src="docs/planner-zones.png" alt="Time zones" width="420"> |
+
+Meeting reminders appear in the bottom-right corner with "Join" for Zoom / Meet / Teams links and "Snooze 5 min"; "Do not disturb" is in the calendar window.
+
+<img src="docs/reminder.png" alt="Reminder" width="380">
+
+<img src="docs/settings-taskbar.png" alt="Taskbar settings">
+
+**How the capsule is attached** (`src-tauri/src/taskbar.rs`, thread `taskbar`, 250 ms):
+
+- the `band` window is a transparent top-level window **owned** by `Shell_TrayWnd` (`GWLP_HWNDPARENT`) with `WS_EX_NOACTIVATE`. An owned window always stays above its owner, so clicking the topmost taskbar never hides it, and per-pixel transparency keeps working. A cross-process `SetParent` into the taskbar is avoided: on Windows 11 the taskbar is a XAML island and WebView2 loses transparency and input there;
+- placement: `auto` uses the left edge when the Windows 11 icons are centered (`TaskbarAl`; the weather widget sits there — turn it off in Settings → Personalization → Taskbar → Widgets), otherwise the spot left of the notification area (`TrayNotifyWnd`); manual `left` / `tray` and an offset are available;
+- height = taskbar thickness (40 / 48 px …), DPI from `GetDpiForWindow`; the frontend reports its content width and Rust sizes the window;
+- theme: `SystemUsesLightTheme`, `ColorPrevalence` + `AccentColor` (taskbar light/dark and accent) — the theme mode "Like the taskbar" follows it;
+- hidden while the taskbar auto-hides or a full-screen app or presentation runs (`SHQueryUserNotificationState`);
+- `explorer.exe` restart: the taskbar HWND changes, the next tick finds it and re-owns the band; nothing to restore by hand.
+
+The floating overlay below is still available: **Settings → Taskbar → "Open as a floating widget"**, or the tray menu.
+
+## Connecting Google Calendar and Outlook
+
+Settings → "Clocks, calendar and Pomodoro" → **Add a calendar by link** (step-by-step instructions are in the app):
+
+- **Google Calendar**: calendar.google.com → ⚙ Settings → choose the calendar on the left → "Integrate calendar" → copy **"Secret address in iCal format"**.
+- **Outlook / Microsoft 365**: outlook.com or Outlook on the web → ⚙ Settings → Calendar → Shared calendars → **Publish a calendar** → choose the calendar and "Can view all details" → Publish → copy the **ICS** link.
+- iCloud: Calendar → share icon → "Public calendar" → copy the `webcal://` link. Yandex: calendar settings → "Export" → copy the iCal link.
+
+Subscriptions are read-only and synced every N minutes (and on demand). OAuth sign-in and CalDAV are not supported.
 
 ## Screenshots
 
@@ -96,9 +157,14 @@ The backend keeps only the latest metrics snapshot. Chart history (120 points, a
 | `src/overlay/` | `Overlay.tsx` (window, levels 1–4), `blocks.tsx` (metric blocks) |
 | `src/components/charts.tsx` | Area, Lines, Frametime (canvas), PressureGraph, SegmentedBar, htop CoreMeter/CoreGrid |
 | `src/htop/` | `Htop.tsx`, `Inspector.tsx`, `AffinityDialog.tsx`, `tree.ts` |
-| `src/settings/Settings.tsx` | 4 settings tabs and Live Preview |
+| `src/settings/Settings.tsx` | settings tabs and Live Preview; `TaskbarTabs.tsx` (Taskbar, Mini mode), `PlannerTab.tsx` (clocks, calendars, reminders, Pomodoro) |
+| `src-tauri/src/taskbar.rs` | taskbar band: owner window, placement, DPI, taskbar theme, explorer restart, hover card and reminder placement |
+| `src/band/` | the capsule (`Band.tsx`) and time-zone helpers |
+| `src/preview/Preview.tsx` | hover cards (time / monitor) |
+| `src/planner/` | calendar, tasks, Pomodoro, zones, reminders (`service.ts` runs in the band window: Pomodoro engine, `.ics` / isdayoff sync, reminders) |
+| `src/wc/` | calendar / tasks / Pomodoro logic ported from World Clock Widget (`.ics` parser, production calendar, natural-language task parser) |
 | `src/i18n.ts` | interface language: `L("рус", "eng")`, translation of backend strings |
-| `scripts/` | `collect-release.mjs` (the `release\` folder), `cdp.mjs` and `screenshots.mjs` (DevTools and screenshots), `make-icon.mjs` |
+| `scripts/` | `collect-release.mjs` (the `release\` folder), `cdp.mjs`, `screenshots.mjs` and `screenshots-taskbar.mjs` (DevTools and screenshots), `make-icon.mjs` |
 | `src/theme.ts` | MD3 dynamic color → MUI theme, SteamOS Dark preset |
 | `src/config.ts` | config schema, defaults, deep merge |
 
