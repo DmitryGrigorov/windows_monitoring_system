@@ -2,11 +2,15 @@
 //! (thread `taskbar`, 250 ms tick), the `preview` window is the hover card above it.
 //!
 //! How it is attached:
-//! * The band is a normal top-level transparent window, *owned* by `Shell_TrayWnd`
-//!   (`GWLP_HWNDPARENT`). An owned window always stays above its owner in z-order,
-//!   so clicking the (topmost) taskbar never covers it, and the DWM keeps per-pixel
-//!   transparency. A cross-process `SetParent` into the taskbar breaks WebView2
-//!   transparency and input on Windows 11 (the taskbar is a XAML island there).
+//! * The band is a normal top-level, topmost, non-activating tool window of our own
+//!   process. It is deliberately NOT owned by (or parented to) `Shell_TrayWnd`: a
+//!   cross-process owner/parent attaches the input queues of explorer.exe and this app,
+//!   so a `SetWindowPos` on the band could wait for explorer while explorer waited for
+//!   us; both hung (WER `AppHangXProcB1`, the taskbar froze, Windows closed the app).
+//!   Clicking the (topmost) taskbar may lift it above the band; a fast check (50 ms)
+//!   notices that and raises the band again with an asynchronous `SetWindowPos`.
+//! * Every window call from this thread is asynchronous (`SWP_ASYNCWINDOWPOS`,
+//!   `ShowWindowAsync`), so the thread never waits for the UI thread.
 //! * Geometry: the taskbar rect, the notification area (`TrayNotifyWnd`) and the
 //!   monitor are re-read every tick. Placement `auto` uses the left edge when the
 //!   Windows 11 taskbar is centered (`TaskbarAl`), otherwise the spot left of the tray.
@@ -32,8 +36,8 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_EXSTYLE, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    FindWindowExW, FindWindowW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GW_HWNDPREV, GWL_EXSTYLE,
+    HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 #[derive(Clone, Serialize, PartialEq, Default, Debug)]
@@ -157,17 +161,42 @@ fn autohide() -> bool {
     st & ABS_AUTOHIDE != 0
 }
 
-/// Own the window by the taskbar and make it a non-activating tool window.
-fn attach(win: HWND, taskbar: HWND) {
+/// Make the window a non-activating tool window without any owner (see the module note:
+/// a cross-process owner deadlocks with explorer.exe). Also drops an owner left by older versions.
+fn attach(win: HWND) {
     unsafe {
-        if GetWindowLongPtrW(win, GWLP_HWNDPARENT) != taskbar.0 as isize {
-            SetWindowLongPtrW(win, GWLP_HWNDPARENT, taskbar.0 as isize);
+        if GetWindowLongPtrW(win, GWLP_HWNDPARENT) != 0 {
+            SetWindowLongPtrW(win, GWLP_HWNDPARENT, 0);
         }
         let ex = GetWindowLongPtrW(win, GWL_EXSTYLE);
         let want = ex | (WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0) as isize;
         if ex != want {
             SetWindowLongPtrW(win, GWL_EXSTYLE, want);
         }
+    }
+}
+
+/// The taskbar is above `win` in z-order (it lifts itself when clicked).
+fn covered_by(win: HWND, taskbar: HWND) -> bool {
+    let mut h = win;
+    for _ in 0..256 {
+        match unsafe { GetWindow(h, GW_HWNDPREV) } {
+            Ok(p) if !p.0.is_null() => {
+                if p == taskbar {
+                    return true;
+                }
+                h = p;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Raise to the top of the topmost band without waiting for the window's thread.
+fn raise(win: HWND) {
+    unsafe {
+        let _ = SetWindowPos(win, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_ASYNCWINDOWPOS);
     }
 }
 
@@ -193,8 +222,19 @@ pub fn spawn(app: AppHandle) {
             let mut theme = read_theme();
             let mut last_rect = RECT::default();
             let mut was_shown = false;
+            // Last known band / taskbar for the fast z-order check (raw handle values).
+            let mut watch: Option<(isize, isize)> = None;
             loop {
-                std::thread::sleep(Duration::from_millis(250));
+                // 5 x 50 ms: between full ticks only check that the taskbar has not covered the band.
+                for _ in 0..5 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if let Some((b, t)) = watch {
+                        let (b, t) = (HWND(b as *mut _), HWND(t as *mut _));
+                        if covered_by(b, t) {
+                            raise(b);
+                        }
+                    }
+                }
                 tick += 1;
                 if tick % 8 == 0 {
                     theme = read_theme();
@@ -271,10 +311,13 @@ pub fn spawn(app: AppHandle) {
                         // Keep the hover card and reminder cards above the taskbar as well.
                         for label in ["preview", "notify"] {
                             if let Some(p) = app.get_webview_window(label).and_then(|w| hwnd_of(&w)) {
-                                attach(p, tb);
+                                attach(p);
+                                if unsafe { IsWindowVisible(p) }.as_bool() && covered_by(p, tb) {
+                                    raise(p);
+                                }
                             }
                         }
-                        attach(band, tb);
+                        attach(band);
                     }
                 }
 
@@ -283,22 +326,24 @@ pub fn spawn(app: AppHandle) {
                         st.visible = true;
                         unsafe {
                             if r != last_rect || !was_shown {
-                                let _ = SetWindowPos(band, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                                let _ = SetWindowPos(band, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
                                 last_rect = r;
                             } else if tick % 8 == 0 {
                                 // Re-assert z-order now and then (other topmost windows, Start menu).
-                                let _ = SetWindowPos(band, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                                raise(band);
                             }
                             if !was_shown {
-                                let _ = ShowWindow(band, SW_SHOWNOACTIVATE);
+                                let _ = ShowWindowAsync(band, SW_SHOWNOACTIVATE);
                             }
                         }
                         was_shown = true;
+                        watch = taskbar.map(|t| (band.0 as isize, t.0 as isize));
                     }
                     None => {
+                        watch = None;
                         if was_shown {
                             unsafe {
-                                let _ = ShowWindow(band, SW_HIDE);
+                                let _ = ShowWindowAsync(band, SW_HIDE);
                             }
                             hide_raw(&app, "preview");
                             was_shown = false;
@@ -360,7 +405,7 @@ pub fn place_preview(app: &AppHandle, anchor_x: f64, anchor_w: f64, w: f64, h: f
     x = x.clamp(work.left + gap, (work.right - pw - gap).max(work.left + gap));
     y = y.clamp(work.top + gap, (work.bottom - ph - gap).max(work.top + gap));
     unsafe {
-        let _ = SetWindowPos(p, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { Default::default() });
+        let _ = SetWindowPos(p, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS::default() });
     }
     Ok(())
 }
@@ -381,7 +426,7 @@ pub fn place_notify(app: &AppHandle, w: f64, h: f64, show: bool) -> Result<(), S
     let gap = (8.0 * scale) as i32;
     let (x, y) = (work.right - pw - gap, work.bottom - ph - gap);
     unsafe {
-        let _ = SetWindowPos(p, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { Default::default() });
+        let _ = SetWindowPos(p, Some(HWND_TOPMOST), x, y, pw, ph, SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS | if show { SWP_SHOWWINDOW } else { SET_WINDOW_POS_FLAGS::default() });
     }
     Ok(())
 }
@@ -392,7 +437,7 @@ pub fn place_notify(app: &AppHandle, w: f64, h: f64, show: bool) -> Result<(), S
 pub fn hide_raw(app: &AppHandle, label: &str) {
     if let Some(h) = app.get_webview_window(label).and_then(|w| hwnd_of(&w)) {
         unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
+            let _ = ShowWindowAsync(h, SW_HIDE);
         }
     }
 }

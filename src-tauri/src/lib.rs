@@ -230,7 +230,7 @@ pub fn open_planner(app: &AppHandle, tab: Option<&str>) {
 }
 
 /// The band (capsule on the taskbar) and its hover card. Both are transparent,
-/// frameless, non-activating; the `taskbar` thread owns them by Shell_TrayWnd and places them.
+/// frameless, non-activating; the `taskbar` thread places them and keeps them above the taskbar (no cross-process owner — see taskbar.rs).
 fn build_band_windows(app: &AppHandle) {
     for (label, view) in [("band", "band"), ("preview", "preview"), ("notify", "notify")] {
         if app.get_webview_window(label).is_some() {

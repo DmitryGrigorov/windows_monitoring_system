@@ -58,7 +58,7 @@ Meeting reminders appear in the bottom-right corner with "Join" for Zoom / Meet 
 
 **How the capsule is attached** (`src-tauri/src/taskbar.rs`, thread `taskbar`, 250 ms):
 
-- the `band` window is a transparent top-level window **owned** by `Shell_TrayWnd` (`GWLP_HWNDPARENT`) with `WS_EX_NOACTIVATE`. An owned window always stays above its owner, so clicking the topmost taskbar never hides it, and per-pixel transparency keeps working. A cross-process `SetParent` into the taskbar is avoided: on Windows 11 the taskbar is a XAML island and WebView2 loses transparency and input there;
+- the `band` window is a transparent, topmost, non-activating tool window of the app itself. It is deliberately **not** owned by or parented to the taskbar: a cross-process owner or parent ties the input queues of `explorer.exe` and the app together, and one slow call can freeze both. When a click lifts the taskbar above the band, a 50 ms check raises the band again; every window call is asynchronous. A `SetParent` into the taskbar would also break WebView2 transparency on the Windows 11 XAML taskbar;
 - placement: `auto` uses the left edge when the Windows 11 icons are centered (`TaskbarAl`; the weather widget sits there — turn it off in Settings → Personalization → Taskbar → Widgets), otherwise the spot left of the notification area (`TrayNotifyWnd`); manual `left` / `tray` and an offset are available;
 - height = taskbar thickness (40 / 48 px …), DPI from `GetDpiForWindow`; the frontend reports its content width and Rust sizes the window;
 - theme: `SystemUsesLightTheme`, `ColorPrevalence` + `AccentColor` (taskbar light/dark and accent) — the theme mode "Like the taskbar" follows it;
@@ -311,8 +311,8 @@ npm run release
 
 The finished files are copied to the `release\` folder in the project root:
 
-- `Material HUD_0.2.2_x64-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
-- `Material HUD_0.2.2_x64_en-US.msi` — MSI;
+- `Material HUD_0.2.3_x64-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
+- `Material HUD_0.2.3_x64_en-US.msi` — MSI;
 - `Material HUD (portable).exe` — portable exe, no installation needed.
 
 `npm run tauri build` builds the same thing but leaves the files only in `src-tauri\target\release\` (exe) and `src-tauri\target\release\bundle\` (installers).
