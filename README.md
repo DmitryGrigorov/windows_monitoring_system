@@ -1,6 +1,6 @@
-# Material HUD
+# Material HUD — Windows monitoring system for Windows 11 / 10
 
-Material HUD is a system monitor and time companion for Windows 10/11. It combines:
+**Material HUD is a Windows monitoring system for Windows 11 and Windows 10** that lives right in the taskbar: CPU, GPU, RAM, network and power at a glance, plus time zones, a calendar, tasks and a Pomodoro timer. It combines:
 
 - a **capsule in the Windows taskbar** (the default mode): time with a time-zone tag, a Pomodoro ring and live sensors, with hover cards and full windows on click;
 - **calendar, tasks and Pomodoro**: month view with `.ics` subscriptions (Google, Outlook, iCloud…) and the official holiday calendar, natural-language tasks, meeting reminders, focus timer with statistics;
