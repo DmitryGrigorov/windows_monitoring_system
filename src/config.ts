@@ -134,6 +134,8 @@ export interface Config {
     intervalMs: number;
     adaptiveInterval: boolean;
     autostart: boolean;
+    /** Check GitHub releases for a newer version (notify only, nothing is downloaded); `skipped` — version the user chose to skip. */
+    updates: { check: boolean; skipped: string };
     trayMetric: "cpuTemp" | "gpuTemp" | "fps" | "cpu" | "gpu";
     hotkeys: { cycleLevel: string; toggleClickThrough: string; openSettings: string; openProcesses: string };
   };
@@ -203,6 +205,8 @@ export interface Config {
   htop: {
     keys: HtopKeys;
     refreshMs: number;
+    /** Per-core meters above the process table (off: a one-line summary, more rows fit). */
+    showCores: boolean;
     tree: boolean;
     columns: Record<string, boolean>;
     sort: { key: string; dir: "asc" | "desc" };
@@ -248,6 +252,7 @@ export const DEFAULT_CONFIG: Config = {
     intervalMs: 1000,
     adaptiveInterval: true,
     autostart: false,
+    updates: { check: true, skipped: "" },
     trayMetric: "cpuTemp",
     hotkeys: {
       cycleLevel: "Ctrl+Shift+O",
@@ -337,6 +342,7 @@ export const DEFAULT_CONFIG: Config = {
       environment: "e",
     },
     refreshMs: 1500,
+    showCores: false,
     tree: true,
     columns: {
       pid: true,

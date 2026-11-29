@@ -74,8 +74,30 @@ function Cell({ top, bottom, w, oneLine, spread = false }: { top: ReactNode; bot
   );
 }
 
+/**
+ * Vertical taskbar (left / right, ~48–62 px wide): one centred column per sensor — label, value,
+ * a short secondary value. No micro-graphs or `ch` reservations: the row layout overflowed the strip.
+ */
+function VCell({ label, value, sub, color, subColor }: { label: ReactNode; value: ReactNode; sub?: ReactNode; color?: string; subColor?: string }) {
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1.1, whiteSpace: "nowrap", width: "100%", overflow: "hidden" }}>
+      <Box component="span" sx={{ fontSize: "0.66em", fontWeight: 700, opacity: 0.65, letterSpacing: 0.3 }}>{label}</Box>
+      <Box component="span" sx={{ fontSize: "1em", fontWeight: 600, color }}>{value}</Box>
+      {sub != null && <Box component="span" sx={{ fontSize: "0.8em", opacity: 0.8, color: subColor }}>{sub}</Box>}
+    </Box>
+  );
+}
+
+/** Speed in at most 4–5 characters for the vertical strip: «850K», «1.2M». */
+function shortSpeed(bps: number): string {
+  if (bps >= 1024 ** 3) return `${(bps / 1024 ** 3).toFixed(1)}G`;
+  if (bps >= 1024 ** 2) return `${(bps / 1024 ** 2).toFixed(bps >= 10 * 1024 ** 2 ? 0 : 1)}M`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)}K`;
+  return `${Math.round(bps)}`;
+}
+
 function Label({ children }: { children: ReactNode }) {
-  return <Box component="span" sx={{ fontSize: "0.72em", fontWeight: 700, opacity: 0.65, letterSpacing: 0.4 }}>{children}</Box>;
+  return <Box component="span" sx={{ fontSize: "0.78em", fontWeight: 700, opacity: 0.7, letterSpacing: 0.2 }}>{children}</Box>;
 }
 
 /** CPU micro-bar: user / kernel / io / low (htop colours). */
@@ -135,10 +157,35 @@ function tempColor(cfg: Config, t: Theme, c: number | null | undefined) {
 
 const temp = (c: number | null | undefined) => (c != null && c > 1 ? `${Math.round(c)}°` : "—°");
 
-function Sensor({ id, m, cfg, oneLine }: { id: SensorId; m: Metrics | null; cfg: Config; oneLine: boolean }) {
+function Sensor({ id, m, cfg, oneLine, vertical = false }: { id: SensorId; m: Metrics | null; cfg: Config; oneLine: boolean; vertical?: boolean }) {
   const t = useTheme();
   const pomo = usePomodoro();
   const now = useNow();
+  if (vertical) {
+    switch (id) {
+      case "cpu":
+        return <VCell label="CPU" value={m ? `${Math.round(m.cpu.usage)}%` : "—"} sub={cfg.taskbar.showTemps ? temp(m?.cpu.tempC) : undefined} subColor={tempColor(cfg, t, m?.cpu.tempC)} />;
+      case "gpu":
+        if (m && !m.gpu) return null;
+        return <VCell label="GPU" value={m?.gpu ? `${Math.round(m.gpu.usage)}%` : "—"} sub={cfg.taskbar.showTemps ? temp(m?.gpu?.tempC) : undefined} subColor={tempColor(cfg, t, m?.gpu?.tempC)} />;
+      case "ram": {
+        const lvl = m?.memory.pressureLevel ?? "normal";
+        const pct = m ? (m.memory.inUse / Math.max(1, m.memory.total)) * 100 : 0;
+        return <VCell label="RAM" value={m ? `${Math.round(pct)}%` : "—"} color={lvl === "critical" ? t.md.bad : lvl === "warn" ? t.md.warn : undefined} sub={m ? `${gb(m.memory.inUse)}${L("Г", "G")}` : undefined} />;
+      }
+      case "power": {
+        const total = m?.power.systemW ?? m?.power.batteryW ?? null;
+        return <VCell label="PWR" value={total != null ? `${Math.round(total)}` : "—"} sub={L("Вт", "W")} />;
+      }
+      case "net":
+        return <VCell label={L("СЕТЬ", "NET")} value={`↓${m ? shortSpeed(m.net.rxBps) : "—"}`} sub={`↑${m ? shortSpeed(m.net.txBps) : "—"}`} />;
+      case "disk":
+        return <VCell label={L("ДИСК", "DISK")} value={`R ${m ? shortSpeed(m.disk.readBps) : "—"}`} sub={`W ${m ? shortSpeed(m.disk.writeBps) : "—"}`} />;
+      case "pomodoro":
+        if (!pomo || pomo.phase === "idle") return null;
+        return <VCell label="POMO" value={formatClock(displayMs(pomo, now.getTime()))} color={isBreakPhase(pomo.phase) ? t.md.tertiary : t.md.primary} />;
+    }
+  }
   switch (id) {
     case "cpu":
       return (
@@ -363,6 +410,13 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
   const oneLine = !vertical && thickness < 36;
   // Text follows the real taskbar (also in the Settings preview, which draws a taskbar-coloured strip).
   const fg = tb ? (tb.light ? "#1B1B1F" : "#F3F3F5") : t.md.onSurface;
+  // Auto-hidden taskbar slid away while the cursor is on the band or its card: the band stays and
+  // paints a taskbar-coloured backdrop over the whole window, otherwise it would float over the desktop.
+  const held = !embedded && !!tb?.held;
+  useLayoutEffect(() => {
+    if (embedded) return;
+    document.body.style.background = held ? tb?.accent ?? (tb?.light ? "#F3F3F3" : "#1C1C1E") : "";
+  }, [embedded, held, tb?.accent, tb?.light]);
 
   // Report the content size; the Rust side sizes and places the window.
   useLayoutEffect(() => {
@@ -427,20 +481,9 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
     transition: "opacity .15s",
     "&:hover": { opacity: 1, textDecoration: "underline", textUnderlineOffset: 3 },
   };
-  // With seconds the time line is long: the code moves to the second line as a small tonal badge.
-  const badgeSx = {
-    all: "unset" as const,
-    cursor: "pointer",
-    fontSize: "0.72em",
-    fontWeight: 700,
-    letterSpacing: 0.4,
-    lineHeight: 1.35,
-    px: "5px",
-    borderRadius: "4px",
-    bgcolor: alpha(fg, 0.14),
-    transition: "background-color .15s",
-    "&:hover": { bgcolor: alpha(fg, 0.26) },
-  };
+  // With seconds the time line is long: the code moves to the second line — still quiet text, not a
+  // filled badge (it competed with the time itself). The width is reserved: codes differ in length.
+  const badgeSx = { ...tagSx, fontSize: "0.74em", lineHeight: 1.35, minWidth: "5ch", textAlign: "left" as const };
   const badgeMode = cfg.taskbar.showSeconds && !oneLine && !vertical;
   const tag = (z: (typeof zones)[number], badge = false) => (
     <Box
@@ -510,7 +553,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
             ) : (
               <Box sx={{ display: "flex", flexDirection: oneLine ? "row" : "column", alignItems: vertical ? "center" : "flex-start", gap: oneLine ? 1 : 0, lineHeight: 1.15 }}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-                  <Box sx={{ fontSize: oneLine || vertical ? "1em" : "1.2em", fontWeight: 600, minWidth: timeW }}>{timeText(now, zones[0], cfg.taskbar.hour12, cfg.taskbar.showSeconds)}</Box>
+                  <Box sx={{ fontSize: oneLine || vertical ? "1em" : "1.2em", fontWeight: 600, minWidth: vertical ? undefined : timeW }}>{timeText(now, zones[0], cfg.taskbar.hour12, cfg.taskbar.showSeconds && !vertical)}</Box>
                   {!vertical && !badgeMode && tag(zones[0])}
                 </Box>
                 {badgeMode ? (
@@ -529,7 +572,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
           cfg.pomodoro.enabled && !vertical ? <PomoButton key="pomodoro" cfg={cfg} fg={fg} hover={pomoHover} zoneSx={zoneSx} /> : null
         ) : (
           <SensorZone key={b.id} id={b.id} cfg={cfg} zoneSx={zoneSx}>
-            <Sensor id={b.id} m={m} cfg={cfg} oneLine={oneLine || vertical} />
+            <Sensor id={b.id} m={m} cfg={cfg} oneLine={oneLine || vertical} vertical={vertical} />
           </SensorZone>
         ),
       ])}

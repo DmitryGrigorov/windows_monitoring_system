@@ -12,7 +12,9 @@ mod metrics;
 mod pointer;
 mod procs;
 mod taskbar;
+mod taskbar_layout;
 mod tray;
+mod update;
 
 use parking_lot::{Mutex, RwLock};
 use serde_json::{json, Value};
@@ -98,6 +100,8 @@ fn apply_config(app: &AppHandle) {
         tray::set_language(h, core.en);
     }
     drop(tray);
+    // A skipped version may have changed.
+    update::sync_tray(app, &update::state(app));
 
     if let Some(w) = app.get_webview_window("processes") {
         let _ = w.set_title(processes_title(core.en));
@@ -313,6 +317,7 @@ pub fn on_menu(app: &AppHandle, id: &str) {
         }),
         "clickthrough" => toggle_bool(app, "/window/clickThrough"),
         "autostart" => toggle_bool(app, "/system/autostart"),
+        "update" => update::open_release(app),
         "quit" => app.exit(0),
         other => {
             if let Some(l) = other.strip_prefix("level:").and_then(|l| l.parse::<u64>().ok()) {
@@ -431,6 +436,31 @@ async fn http_get(url: String) -> Result<String, String> {
     .map_err(|e| e.to_string())?
 }
 
+// ---- new-version check (update.rs)
+
+#[tauri::command]
+fn update_status(app: AppHandle) -> update::UpdateState {
+    update::state(&app)
+}
+
+/// "Check now": runs off the main thread, the result arrives as `update-state`.
+#[tauri::command]
+async fn update_check(app: AppHandle) {
+    let _ = tauri::async_runtime::spawn_blocking(move || update::check(&app)).await;
+}
+
+#[tauri::command]
+fn update_dismiss(app: AppHandle) {
+    update::dismiss(&app);
+}
+
+/// Open the release page in the browser and hide the card.
+#[tauri::command]
+fn update_open(app: AppHandle) {
+    update::open_release(&app);
+    update::dismiss(&app);
+}
+
 /// Seconds since the last keyboard/mouse input (Pomodoro AFK pause).
 #[tauri::command]
 fn idle_secs() -> u64 {
@@ -484,6 +514,14 @@ fn place_notify(app: AppHandle, w: f64, h: f64, show: bool) -> Result<(), String
 #[tauri::command]
 fn hide_notify(app: AppHandle) {
     taskbar::hide_raw(&app, "notify");
+}
+
+/// The real cursor is on the band, on the hover card or in the gap between them.
+/// The card asks before hiding: WebView2 sends `mouseleave` also when only the foreground
+/// window changes (the auto-hide hold activates the taskbar), not just when the cursor leaves.
+#[tauri::command]
+fn preview_cursor_inside(app: AppHandle) -> bool {
+    taskbar::cursor_held(&app)
 }
 
 #[tauri::command]
@@ -685,9 +723,15 @@ fn spawn_collector(app: AppHandle) {
                     let warn = cfg.pointer("/thresholds/tempWarn").and_then(Value::as_f64).unwrap_or(75.0) as f32;
                     let crit = cfg.pointer("/thresholds/tempCrit").and_then(Value::as_f64).unwrap_or(90.0) as f32;
                     drop(cfg);
-                    if let Some(h) = state.tray.lock().as_mut() {
-                        tray::update(h, &m, &metric, warn, crit);
-                    }
+                    // Tray calls block until the main thread runs them; doing that while holding the
+                    // `tray` lock deadlocks with the main thread waiting for the same lock (apply_config).
+                    // So the update runs on the main thread itself, posted without waiting.
+                    let (a, m) = (app.clone(), m.clone());
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(h) = a.state::<AppState>().tray.lock().as_mut() {
+                            tray::update(h, &m, &metric, warn, crit);
+                        }
+                    });
                 }
                 let spent = started.elapsed();
                 std::thread::sleep(Duration::from_millis(interval).saturating_sub(spent));
@@ -754,7 +798,9 @@ pub fn run() {
             apply_config(&handle);
             pointer::spawn(handle.clone());
             taskbar::spawn(handle.clone());
+            taskbar_layout::spawn();
             autostart_aida(handle.clone());
+            update::spawn(handle.clone());
             spawn_collector(handle);
             Ok(())
         })
@@ -782,6 +828,7 @@ pub fn run() {
             get_taskbar_state,
             place_preview,
             hide_preview,
+            preview_cursor_inside,
             place_notify,
             hide_notify,
             store_read,
@@ -789,7 +836,11 @@ pub fn run() {
             http_get,
             idle_secs,
             open_url,
-            is_elevated
+            is_elevated,
+            update_status,
+            update_check,
+            update_dismiss,
+            update_open
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

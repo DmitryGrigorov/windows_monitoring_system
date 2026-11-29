@@ -204,6 +204,8 @@ export interface TaskbarState {
   centered: boolean;
   visible: boolean;
   placement: "left" | "tray";
+  /** Auto-hidden taskbar slid away, the band stays under the cursor and paints its own backdrop. */
+  held: boolean;
 }
 
 let tbState: TaskbarState | null = null;

@@ -19,11 +19,12 @@ import ChevronRightRounded from "@mui/icons-material/ChevronRightRounded";
 import AddRounded from "@mui/icons-material/AddRounded";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { showProcessInManager } from "../htop/handoff";
 import { updateConfig, useConfig, useHistory, useInterval, useMetrics, useNow } from "../store";
 import type { Config } from "../config";
 import type { Metrics, ProcessInfo, ProcList } from "../types";
 import { alpha } from "../theme";
-import { bytes, fmt, gb, rate } from "../format";
+import { bytes, fmt, gb, rate, fanText } from "../format";
 import { L, isEn } from "../i18n";
 import { AreaChart, LinesChart, PressureGraph, SegmentedBar } from "../components/charts";
 import { activeZone, resolveZone, timeText, zoneDiff, zoneName } from "../band/zones";
@@ -343,7 +344,7 @@ function MonitorCard({ cfg, m }: { cfg: Config; m: Metrics | null }) {
           <Label>{L("Подробно", "Details")}</Label>
           <KV k={L("CPU: частота · мощность", "CPU: clock · power")} v={`${fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, " GHz")} · ${fmt(m.cpu.powerW, 0, " W")}`} />
           {g && <KV k={L("GPU: частота · мощность", "GPU: clock · power")} v={`${fmt(g.coreClockMhz, 0, " MHz")} · ${fmt(g.powerW, 0, " W")}`} />}
-          {g && <KV k={L("GPU: Hot Spot · вентилятор", "GPU: hot spot · fan")} v={`${fmt(g.hotspotC, 0, "°C")} · ${g.fanRpm != null ? `${g.fanRpm} RPM` : fmt(g.fanPct, 0, "%")}`} color={tempCol(cfg, t, g.hotspotC)} />}
+          {g && <KV k={L("GPU: горячая точка · вентилятор", "GPU: hot spot · fan")} v={`${fmt(g.hotspotC, 0, "°C")} · ${fanText(g.fanRpm, g.fanPct)}`} color={tempCol(cfg, t, g.hotspotC)} />}
           {g && g.vramTotal > 0 && <KV k="VRAM" v={`${gb(g.vramUsed)} / ${gb(g.vramTotal)} ${L("ГБ", "GB")}`} />}
           <KV k="RAM" v={`${gb(m.memory.inUse)} / ${gb(m.memory.total)} ${L("ГБ", "GB")}`} />
           <KV k={L("Диск: чтение · запись", "Disk: read · write")} v={`${rate(m.disk.readBps)} · ${rate(m.disk.writeBps)}`} />
@@ -448,6 +449,20 @@ export function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limi
       // Between full re-sorts (every 5th refresh, ~10 s) rows only move on a clear difference.
       if (++tick.current % 5 === 0) order.current = [];
       const ranked = stableRank(order.current, all, limit, by === "cpu" ? 1 : by === "memory" ? 64 * 1024 ** 2 : 32 * 1024);
+      // The calm order above may leave visible inversions among small values (0.4 → 0.2 → 0.4 %):
+      // the list reads as a ranking, so fix those — comparing the values as displayed, so rows with
+      // equal numbers on screen never swap and nothing jitters.
+      const shown = (v: number) => (by === "cpu" ? Math.round(v * 10) : by === "memory" ? Math.round(v / 1024 ** 2) : Math.round(v / 1024));
+      for (let pass = 0; pass < ranked.length; pass++) {
+        let swapped = false;
+        for (let i = 0; i + 1 < ranked.length; i++) {
+          if (shown(ranked[i].value) < shown(ranked[i + 1].value)) {
+            [ranked[i], ranked[i + 1]] = [ranked[i + 1], ranked[i]];
+            swapped = true;
+          }
+        }
+        if (!swapped) break;
+      }
       order.current = ranked.map((r) => r.key);
       const max = Math.max(1e-9, ...ranked.map((r) => r.value));
       setRows(ranked.map((r) => ({ ...r, v: fmtV(r.value), share: r.value / max })));
@@ -469,10 +484,30 @@ export function TopProcs({ by, limit = 5 }: { by: "cpu" | "memory" | "net"; limi
         <Typography sx={{ fontSize: 12, color: t.md.onSurfaceVariant, minHeight: 24 * limit }}>{note}</Typography>
       ) : (
         slots.map((p, i) => (
-          <Box key={p?.key ?? `empty-${i}`} sx={{ position: "relative", display: "flex", gap: 1, fontSize: 12.5, height: 24, alignItems: "center", px: 0.75, mx: -0.75, borderRadius: 0.75, overflow: "hidden" }}>
+          <Box
+            key={p?.key ?? `empty-${i}`}
+            component={p ? "button" : "div"}
+            title={p ? L("Показать в диспетчере процессов", "Show in the process manager") : undefined}
+            onClick={p ? () => showProcessInManager(p.name) : undefined}
+            sx={{
+              ...(p && { all: "unset", boxSizing: "border-box", width: "calc(100% + 12px)", cursor: "pointer" }),
+              position: "relative",
+              display: "flex",
+              gap: 1,
+              fontSize: 12.5,
+              height: 24,
+              alignItems: "center",
+              px: 0.75,
+              mx: -0.75,
+              borderRadius: 0.75,
+              overflow: "hidden",
+              transition: "background-color .12s",
+              ...(p && { "&:hover": { bgcolor: alpha(t.md.onSurface, 0.08) }, "&:focus-visible": { outline: `2px solid ${t.md.primary}`, outlineOffset: -2 } }),
+            }}
+          >
             {p && (
               <>
-                <Box sx={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${Math.max(2, p.share * 100)}%`, bgcolor: alpha(t.md.primary, 0.1), transition: "width .6s ease" }} />
+                <Box sx={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${Math.max(2, p.share * 100)}%`, bgcolor: alpha(t.md.primary, 0.16), transition: "width .6s ease" }} />
                 <Box sx={{ position: "relative", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                   {p.name}
                   {p.count > 1 && <Box component="span" sx={{ color: t.md.onSurfaceVariant, ml: 0.5 }}>×{p.count}</Box>}
@@ -621,7 +656,7 @@ function SensorCard({ kind, cfg, m }: { kind: PreviewKind; cfg: Config; m: Metri
       const vr = g.vramTotal > 0 ? (g.vramUsed / g.vramTotal) * 100 : 0;
       return (
         <Box>
-          <Hero title={L("Видеокарта", "Graphics")} hw={g.name} value={`${Math.round(g.usage)}`} unit="%" sub={`${temp(g.tempC)} · Hot Spot ${fmt(g.hotspotC, 0, "°C")}`} subColor={tempCol(cfg, t, g.tempC)} />
+          <Hero title={L("Видеокарта", "Graphics")} hw={g.name} value={`${Math.round(g.usage)}`} unit="%" sub={`${temp(g.tempC)} · ${L("горячая точка", "hot spot")} ${fmt(g.hotspotC, 0, "°C")}`} subColor={tempCol(cfg, t, g.tempC)} />
           <AreaChart data={h.gpu} color={t.md.tertiary} height={40} />
           {g.vramTotal > 0 && (
             <>
@@ -638,7 +673,7 @@ function SensorCard({ kind, cfg, m }: { kind: PreviewKind; cfg: Config; m: Metri
           <Label>{L("Подробно", "Details")}</Label>
           <KV k={L("Частота ядра · памяти", "Core · memory clock")} v={`${fmt(g.coreClockMhz, 0, L(" МГц", " MHz"))} · ${fmt(g.memClockMhz, 0, L(" МГц", " MHz"))}`} />
           <KV k={L("Мощность · лимит", "Power · limit")} v={`${fmt(g.powerW, 0, W)} / ${fmt(g.powerLimitW, 0, W)}`} />
-          <KV k={L("Вентилятор", "Fan")} v={g.fanRpm != null ? `${g.fanRpm} RPM` : fmt(g.fanPct, 0, "%")} />
+          <KV k={L("Вентилятор", "Fan")} v={fanText(g.fanRpm, g.fanPct)} />
           {m.fps.fps != null && <KV k={`FPS · ${m.fps.process ?? ""}`} v={`${fmt(m.fps.fps, 0)} · 1% low ${fmt(m.fps.low1, 0)}`} />}
         </Box>
       );
@@ -761,6 +796,10 @@ export default function Preview() {
   const kindRef = useRef<PreviewKind | null>(null);
   kindRef.current = kind;
   const hideTimer = useRef<number>();
+  const cancelHide = () => {
+    window.clearTimeout(hideTimer.current);
+    hideTimer.current = undefined;
+  };
   const cardRef = useRef<HTMLDivElement>(null);
 
   const hideNow = () => {
@@ -769,15 +808,26 @@ export default function Preview() {
     invoke("hide_preview").catch(() => {});
   };
   const scheduleHide = () => {
-    window.clearTimeout(hideTimer.current);
+    // Keep a pending hide: the Rust watchdog repeats `preview-leave` every ~240 ms while the cursor
+    // is away, and restarting the 250 ms timer each time meant the card never closed.
+    if (hideTimer.current) return;
     hideTimer.current = window.setTimeout(() => {
-      if (!hovering.current && !pinnedRef.current) hideNow();
+      hideTimer.current = undefined;
+      if (hovering.current || pinnedRef.current) return;
+      // A `mouseleave` also arrives when only the foreground window changes (the auto-hide hold
+      // activates the taskbar) — ask where the real cursor is. If it really left, the Rust
+      // watchdog keeps sending `preview-leave`, so the card still closes.
+      invoke<boolean>("preview_cursor_inside")
+        .then((inside) => {
+          if (!inside && !hovering.current && !pinnedRef.current) hideNow();
+        })
+        .catch(() => hideNow());
     }, 250);
   };
 
   useEffect(() => {
     const a = listen<{ kind: PreviewKind; x: number; w: number }>("preview-show", (e) => {
-      window.clearTimeout(hideTimer.current);
+      cancelHide();
       if (pinnedRef.current && e.payload.kind !== kindRef.current) return;
       setKind(e.payload.kind);
       setAnchor({ x: e.payload.x, w: e.payload.w });
@@ -790,13 +840,13 @@ export default function Preview() {
     const c = listen("preview-hide", hideNow);
     // Automation (screenshots, checks): show a card pinned, so the cursor watchdog does not close it.
     const f = listen<{ kind: PreviewKind; x: number; w: number }>("preview-pin", (e) => {
-      window.clearTimeout(hideTimer.current);
+      cancelHide();
       setPinned(true);
       setKind(e.payload.kind);
       setAnchor({ x: e.payload.x, w: e.payload.w });
     });
     const d = listen<{ kind: PreviewKind; x: number; w: number }>("preview-toggle", (e) => {
-      window.clearTimeout(hideTimer.current);
+      cancelHide();
       if (kindRef.current === e.payload.kind) return hideNow();
       setPinned(false);
       setKind(e.payload.kind);
@@ -836,7 +886,7 @@ export default function Preview() {
         ref={cardRef}
         onMouseEnter={() => {
           hovering.current = true;
-          window.clearTimeout(hideTimer.current);
+          cancelHide();
         }}
         onMouseLeave={() => {
           hovering.current = false;

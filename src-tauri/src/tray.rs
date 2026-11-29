@@ -20,6 +20,35 @@ pub struct TrayHandles {
     pub plain: Vec<(MenuItem<Wry>, &'static str)>,
     pub en: bool,
     pub last_label: String,
+    pub menu: Menu<Wry>,
+    /// "Version … available" + separator at the top of the menu, present only while offered.
+    pub update_item: MenuItem<Wry>,
+    pub update_sep: PredefinedMenuItem<Wry>,
+    pub update_version: Option<String>,
+}
+
+fn update_text(v: &str, en: bool) -> String {
+    if en { format!("Version {v} available — download") } else { format!("Доступна версия {v} — скачать") }
+}
+
+/// Show (`Some(version)`) or remove the update item.
+pub fn set_update(h: &mut TrayHandles, version: Option<&str>) {
+    if h.update_version.as_deref() == version {
+        return;
+    }
+    match version {
+        Some(v) => {
+            let _ = h.update_item.set_text(update_text(v, h.en));
+            if h.update_version.is_none() {
+                let _ = h.menu.insert_items(&[&h.update_item, &h.update_sep], 0);
+            }
+        }
+        None => {
+            let _ = h.menu.remove(&h.update_item);
+            let _ = h.menu.remove(&h.update_sep);
+        }
+    }
+    h.update_version = version.map(str::to_string);
 }
 
 const LEVEL_NAMES: [(&str, &str); 5] = [
@@ -85,6 +114,9 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
         &[&settings, &planner, &htop, &processes, &sep()?, &taskbar, &floating, &level_menu, &topmost, &lock, &click_through, &sep()?, &autostart, &admin, &sep()?, &quit],
     )?;
 
+    let update_item = MenuItem::with_id(app, "update", "", true, None::<&str>)?;
+    let update_sep = PredefinedMenuItem::separator(app)?;
+
     let tray = TrayIconBuilder::with_id("main")
         .icon(render_icon("--", [0x9E, 0xCA, 0xFF]))
         .tooltip("Material HUD")
@@ -102,7 +134,7 @@ pub fn build(app: &AppHandle, core: &crate::config::Core) -> tauri::Result<TrayH
     if !elevated {
         plain.push((admin.clone(), "admin"));
     }
-    Ok(TrayHandles { tray, levels, topmost, lock, click_through, autostart, taskbar, floating, level_menu, plain, en, last_label: String::new() })
+    Ok(TrayHandles { tray, levels, topmost, lock, click_through, autostart, taskbar, floating, level_menu, plain, en, last_label: String::new(), menu, update_item, update_sep, update_version: None })
 }
 
 pub fn sync_checks(h: &TrayHandles, core: &crate::config::Core) {
@@ -136,6 +168,9 @@ pub fn set_language(h: &mut TrayHandles, en: bool) {
     let _ = h.autostart.set_text(text("autostart", en));
     let _ = h.taskbar.set_text(text("taskbar", en));
     let _ = h.floating.set_text(text("floating", en));
+    if let Some(v) = &h.update_version {
+        let _ = h.update_item.set_text(update_text(v, en));
+    }
 }
 
 /// Update icon + tooltip; the icon is only re-rendered when the label changes.

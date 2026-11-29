@@ -18,6 +18,7 @@ import {
   Menu,
   MenuItem,
   Paper,
+  Popover,
   Snackbar,
   Stack,
   Table,
@@ -53,10 +54,14 @@ import CheckIcon from "@mui/icons-material/Check";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import AdminPanelSettingsIcon from "@mui/icons-material/AdminPanelSettings";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { HANDED_FILTER, takeHandedFilter } from "./handoff";
 import type { PriorityClass, ProcList, ProcRow } from "../types";
 import { updateConfig, useConfig, useInterval, useMetrics } from "../store";
 import { bytes, gb, PRIORITY_LABELS, PRIORITY_ORDER, rate, timePlus, uptime } from "../format";
 import { alpha } from "../theme";
+import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import KeyboardIcon from "@mui/icons-material/Keyboard";
 import { CoreGrid, CoreLegend, CoreMeter, SegmentedBar } from "../components/charts";
 import { project, VisibleRow } from "./tree";
 import Inspector from "./Inspector";
@@ -103,8 +108,51 @@ function Meters() {
   const mem = m.memory;
   const swapPct = mem.pagefileTotal ? (mem.pagefileUsed / mem.pagefileTotal) * 100 : 0;
   const cores = m.cpu.breakdown.length ? m.cpu.breakdown : m.cpu.perCore.map((u) => ({ user: u, kernel: 0, io: 0, low: 0, total: u }));
+  const toggle = (
+    <Tooltip title={cfg.htop.showCores ? L("Скрыть ядра", "Hide cores") : L("Показать ядра", "Show cores")}>
+      <IconButton size="small" aria-expanded={cfg.htop.showCores} onClick={() => updateConfig((c) => (c.htop.showCores = !c.htop.showCores))}>
+        <ExpandMoreIcon sx={{ transform: cfg.htop.showCores ? "rotate(180deg)" : "none", transition: "transform .15s" }} />
+      </IconButton>
+    </Tooltip>
+  );
+  // Compact: one 36 px line instead of ~230 px of meters — the table gets the room (the per-core view
+  // lives in the Processor section anyway). Fixed-width numbers so the line never shifts.
+  if (!cfg.htop.showCores) {
+    const item = (label: string, value: ReactNode) => (
+      <Box component="span" sx={{ whiteSpace: "nowrap" }}>
+        <Box component="span" sx={{ color: "text.secondary", mr: 0.75 }}>{label}</Box>
+        <b>{value}</b>
+      </Box>
+    );
+    return (
+      <Paper variant="outlined" sx={{ pl: 2, pr: 0.5, height: 36, borderRadius: 4, bgcolor: t.md.surfaceContainerLow, display: "flex", alignItems: "center", gap: 2.5, fontSize: 13, fontVariantNumeric: "tabular-nums", overflow: "hidden" }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexShrink: 0 }}>
+          <Box component="span" sx={{ color: "text.secondary" }}>{L("ЦП", "CPU")}</Box>
+          <Box sx={{ width: 90 }}>
+            <SegmentedBar
+              height={6}
+              total={100}
+              segments={[
+                { label: L("программы", "user"), value: m.cpu.totalBreakdown.user, color: t.md.user, hint: "" },
+                { label: L("ядро ОС", "kernel"), value: m.cpu.totalBreakdown.kernel, color: t.md.kernel, hint: "" },
+                { label: "IO/DPC", value: m.cpu.totalBreakdown.io, color: t.md.io, hint: "" },
+                { label: L("фоновые", "low"), value: m.cpu.totalBreakdown.low, color: t.md.low, hint: "" },
+              ]}
+            />
+          </Box>
+          <b style={{ minWidth: "4ch", textAlign: "right", display: "inline-block" }}>{Math.round(m.cpu.usage)}%</b>
+        </Box>
+        {item(L("Память", "Memory"), `${gb(mem.inUse)} / ${gb(mem.total, 0)} ${L("ГБ", "GB")}`)}
+        {item(L("Задачи", "Tasks"), `${m.cpu.processes} · ${m.cpu.threads} ${L("потоков", "threads")}`)}
+        {item(L("Нагрузка", "Load"), m.cpu.loadAvg.map((l) => l.toFixed(2)).join(" "))}
+        {item(L("Работает", "Uptime"), uptime(m.cpu.uptimeSecs))}
+        <Box sx={{ flex: 1 }} />
+        {toggle}
+      </Paper>
+    );
+  }
   return (
-    <Paper variant="outlined" sx={{ p: 1.5, borderRadius: 4, bgcolor: t.md.surfaceContainerLow, display: "grid", gridTemplateColumns: "minmax(0, 3fr) minmax(260px, 1fr)", gap: 2 }}>
+    <Paper variant="outlined" sx={{ position: "relative", p: 1.5, borderRadius: 4, bgcolor: t.md.surfaceContainerLow, display: "grid", gridTemplateColumns: "minmax(0, 3fr) minmax(260px, 1fr)", gap: 2 }}>
       <Box>
         <CoreGrid cores={cores} breakdown={cfg.cpu.coreBreakdown} columns={cores.length > 16 ? 4 : 2} height={8} />
       </Box>
@@ -112,7 +160,7 @@ function Meters() {
         <CoreMeter idx={null} load={m.cpu.totalBreakdown} breakdown={cfg.cpu.coreBreakdown} height={8} />
         <Box>
           <Typography variant="caption" color="text.secondary">
-            Mem {gb(mem.inUse)}G / {gb(mem.total, 0)}G
+            {L("Память", "Memory")} {gb(mem.inUse)} / {gb(mem.total, 0)} {L("ГБ", "GB")}
           </Typography>
           <SegmentedBar
             height={8}
@@ -126,21 +174,22 @@ function Meters() {
         </Box>
         <Box>
           <Typography variant="caption" color="text.secondary">
-            Swp {gb(mem.pagefileUsed)}G / {gb(mem.pagefileTotal, 0)}G
+            {L("Подкачка", "Swap")} {gb(mem.pagefileUsed)} / {gb(mem.pagefileTotal, 0)} {L("ГБ", "GB")}
           </Typography>
           <SegmentedBar height={8} total={100} segments={[{ label: "Pagefile", value: swapPct, color: t.md.kernel, hint: `${swapPct.toFixed(0)}%` }]} />
         </Box>
         <Typography variant="body2">
-          Tasks: <b>{m.cpu.processes}</b>, <b>{m.cpu.threads}</b> thr
+          {L("Задачи", "Tasks")}: <b>{m.cpu.processes}</b> · <b>{m.cpu.threads}</b> {L("потоков", "threads")}
         </Typography>
         <Typography variant="body2">
-          Load average: <b>{m.cpu.loadAvg.map((l) => l.toFixed(2)).join(" ")}</b>
+          {L("Нагрузка", "Load")}: <b>{m.cpu.loadAvg.map((l) => l.toFixed(2)).join(" ")}</b>
         </Typography>
         <Typography variant="body2">
-          Uptime: <b>{uptime(m.cpu.uptimeSecs)}</b>
+          {L("Работает", "Uptime")}: <b>{uptime(m.cpu.uptimeSecs)}</b>
         </Typography>
         {cfg.cpu.coreBreakdown && <CoreLegend />}
       </Stack>
+      <Box sx={{ position: "absolute", top: 4, right: 4 }}>{toggle}</Box>
     </Paper>
   );
 }
@@ -247,8 +296,20 @@ export default function Htop() {
   const [data, setData] = useState<ProcList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paused, setPaused] = useState(false);
-  const [query, setQuery] = useState("");
+  // A capsule card can hand over a process name (click on a "Using the processor" row): shown filtered.
+  const [query, setQuery] = useState(() => takeHandedFilter() ?? "");
   const [mode, setMode] = useState<"filter" | "search">("filter");
+  const [keysAnchor, setKeysAnchor] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const un = listen<string>(HANDED_FILTER, (e) => {
+      localStorage.removeItem(HANDED_FILTER);
+      setMode("filter");
+      setQuery(e.payload);
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
   const [chips, setChips] = useState<Set<FilterChip>>(new Set());
   const [marked, setMarked] = useState<Set<number>>(new Set());
   const [focused, setFocused] = useState<number | null>(null);
@@ -555,11 +616,9 @@ export default function Htop() {
         </Tooltip>
       </Stack>
 
-      {/* Selection action bar */}
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ minHeight: 36 }}>
-        <Typography variant="body2" color="text.secondary" sx={{ mr: 1, fontVariantNumeric: "tabular-nums" }}>
-          {marked.size ? L(`Отмечено: ${marked.size}`, `Marked: ${marked.size}`) : focusRow ? `${focusRow.name} · PID ${focusRow.pid}` : ""} · {L(`показано ${visible.length} из ${rows.length}`, `showing ${visible.length} of ${rows.length}`)}
-        </Typography>
+      {/* Selection action bar: buttons first and always in place; the status (its length changes with the
+          selection) sits on the right in a fixed-width slot, so nothing jumps. */}
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ minHeight: 36, "& > .MuiButton-root": { flexShrink: 0, whiteSpace: "nowrap" } }}>
         <Button size="small" startIcon={<SpeedIcon />} disabled={!t0.length} onClick={(e) => setPrioAnchor(e.currentTarget)} sx={{ bgcolor: t.md.secondaryContainer, color: t.md.onSecondaryContainer }}>
           {L("Приоритет", "Priority")}
         </Button>
@@ -569,20 +628,27 @@ export default function Htop() {
         <Button size="small" startIcon={<InfoOutlinedIcon />} disabled={focused == null} onClick={() => focused != null && setInspect({ pid: focused, tab: 0 })} sx={{ bgcolor: t.md.secondaryContainer, color: t.md.onSecondaryContainer }}>
           {L("Инспектор", "Inspector")}
         </Button>
-        <Button ref={killBtn} size="small" color="error" variant="contained" startIcon={<DeleteForeverIcon />} disabled={!t0.length} onClick={(e) => setKillAnchor(e.currentTarget)}>
+        {/* Tonal, not filled red: a destructive action should not be the loudest thing on screen while idle. */}
+        <Button ref={killBtn} size="small" startIcon={<DeleteForeverIcon />} disabled={!t0.length} onClick={(e) => setKillAnchor(e.currentTarget)} sx={{ bgcolor: alpha(t.md.error, 0.12), color: t.md.error, "&:hover": { bgcolor: alpha(t.md.error, 0.2) } }}>
           {L("Завершить…", "Kill…")}
         </Button>
-        {marked.size > 0 && (
-          <Button size="small" onClick={() => setMarked(new Set())}>
-            {L("Снять отметки", "Clear marks")}
-          </Button>
-        )}
+        <Button size="small" onClick={() => setMarked(new Set())} sx={{ visibility: marked.size ? "visible" : "hidden" }}>
+          {L("Снять отметки", "Clear marks")}
+        </Button>
         <Box sx={{ flex: 1 }} />
         {data && !data.netTracking && (
-          <Tooltip title={tb(data.netStatus)}>
-            <Chip size="small" icon={<AdminPanelSettingsIcon />} label={L("Сеть по процессам: нужен администратор", "Per-process network: Administrator required")} onClick={() => invoke("relaunch_as_admin").catch((e) => report("", e))} />
+          <Tooltip title={`${L("Сеть по процессам: нужен администратор. Нажмите, чтобы перезапустить.", "Per-process network needs administrator rights. Click to restart.")} ${tb(data.netStatus)}`}>
+            <IconButton size="small" aria-label={L("Сеть по процессам: нужен администратор", "Per-process network: Administrator required")} onClick={() => invoke("relaunch_as_admin").catch((e) => report("", e))}>
+              <AdminPanelSettingsIcon fontSize="small" />
+            </IconButton>
           </Tooltip>
         )}
+        <Button size="small" startIcon={<KeyboardIcon />} onClick={(e) => setKeysAnchor(e.currentTarget)} sx={{ color: "text.secondary" }}>
+          {L("Клавиши", "Keys")}
+        </Button>
+        <Typography variant="body2" color="text.secondary" noWrap sx={{ flex: "0 1 320px", minWidth: 0, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+          {marked.size ? L(`Отмечено: ${marked.size}`, `Marked: ${marked.size}`) : focusRow ? `${focusRow.name} · PID ${focusRow.pid}` : ""} · {L(`показано ${visible.length} из ${rows.length}`, `showing ${visible.length} of ${rows.length}`)}
+        </Typography>
       </Stack>
 
       {error && <Alert severity="error">{tb(error)}</Alert>}
@@ -665,22 +731,25 @@ export default function Htop() {
         </Box>
       </Paper>
 
-      {/* htop function-key bar */}
-      <Stack direction="row" spacing={0.5} sx={{ flexWrap: "wrap", rowGap: 0.5 }}>
-        {fkeys.map(([k, label, fn]) => (
-          <Chip
-            key={label}
-            size="small"
-            onClick={fn}
-            label={
-              <span>
-                <b style={{ color: t.md.primary }}>{k}</b> {label}
-              </span>
-            }
-            sx={{ bgcolor: t.md.surfaceContainerHigh, borderRadius: 1.5 }}
-          />
-        ))}
-      </Stack>
+      {/* Keys: behind one button (the two rows of chips took table space and looked like filters). */}
+      <Popover open={!!keysAnchor} anchorEl={keysAnchor} onClose={() => setKeysAnchor(null)} anchorOrigin={{ vertical: "top", horizontal: "right" }} transformOrigin={{ vertical: "bottom", horizontal: "right" }}>
+        <Box sx={{ p: 1, display: "grid", gridTemplateColumns: "auto 1fr", minWidth: 220 }}>
+          {fkeys.map(([k, label, fn]) => (
+            <Box
+              key={label}
+              component="button"
+              onClick={() => {
+                setKeysAnchor(null);
+                fn();
+              }}
+              sx={{ all: "unset", display: "contents", cursor: "pointer", "&:hover > *": { bgcolor: alpha(t.md.onSurface, 0.08) } }}
+            >
+              <Box sx={{ px: 1, py: 0.5, borderRadius: "8px 0 0 8px", fontWeight: 700, color: t.md.primary, fontFamily: "monospace" }}>{k}</Box>
+              <Box sx={{ px: 1, py: 0.5, borderRadius: "0 8px 8px 0" }}>{label}</Box>
+            </Box>
+          ))}
+        </Box>
+      </Popover>
 
       {/* Context menu */}
       <Menu open={ctx != null} onClose={() => setCtx(null)} anchorReference="anchorPosition" anchorPosition={ctx ? { top: ctx.y, left: ctx.x } : undefined}>

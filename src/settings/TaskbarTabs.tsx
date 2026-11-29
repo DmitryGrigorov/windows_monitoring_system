@@ -1,7 +1,8 @@
-// Settings tabs "Taskbar" and "Mini mode (Tooltip)" + the taskbar preview strip.
-import { Alert, Box, Button, FormControl, InputLabel, MenuItem, Select, Stack, ToggleButton, ToggleButtonGroup, Typography, useTheme } from "@mui/material";
+// Settings tabs "Taskbar" and "Cards" + the taskbar preview strip.
+import { Alert, Box, Button, Collapse, FormControl, InputLabel, MenuItem, Select, Stack, ToggleButton, ToggleButtonGroup, Typography, useTheme } from "@mui/material";
 import DragIndicatorRounded from "@mui/icons-material/DragIndicatorRounded";
 import AdminPanelSettingsRounded from "@mui/icons-material/AdminPanelSettingsRounded";
+import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 import { useState } from "react";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
@@ -52,6 +53,7 @@ function AdminCard() {
   const t = useTheme();
   const m = useMetrics();
   const [err, setErr] = useState("");
+  const [open, setOpen] = useState(false);
   const elevated = m?.sensors.elevated ?? null;
   if (elevated === null) return null;
   if (elevated)
@@ -61,33 +63,48 @@ function AdminCard() {
       </Alert>
     );
   return (
-    <Card
-      title={L("Права администратора", "Administrator rights")}
-      subtitle={L("Сейчас Material HUD работает с обычными правами, и Windows скрывает от него часть данных.", "Material HUD runs with normal rights now, and Windows hides some data from it.")}
-      action={
-        <Button variant="contained" disableElevation startIcon={<AdminPanelSettingsRounded />} onClick={() => invoke("relaunch_as_admin").catch((e) => setErr(String(e)))}>
-          {L("Перезапустить от администратора", "Restart as administrator")}
-        </Button>
-      }
-    >
-      <Box component="ul" sx={{ m: 0, pl: 2.5, color: t.md.onSurfaceVariant, fontSize: 13.5, lineHeight: 1.7 }}>
-        <li>{L("FPS, frametime и 1% low в играх — счётчик кадров DirectX (ETW) доступен только администратору;", "FPS, frametime and 1% low in games — the DirectX frame counter (ETW) is admin-only;")}</li>
-        <li>{L("кто использует сеть — трафик по процессам в карточке «Сеть» и в диспетчере процессов;", "who uses the network — per-process traffic in the Network card and the process manager;")}</li>
-        <li>{L("сжатая память — сегмент «Сжатая» в карточке памяти (защищённый процесс Memory Compression);", "compressed memory — the “Compressed” segment of the memory card (protected Memory Compression process);")}</li>
-        <li>{L("открытые файлы, модули и переменные окружения системных процессов в инспекторе htop.", "open files, modules and environment of system processes in the htop inspector.")}</li>
-      </Box>
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
-        {L(
-          "Windows спросит подтверждение (UAC). Ваши настройки и данные не меняются. Чтобы запускаться от администратора при входе в Windows, нужна задача в Планировщике заданий — см. README.",
-          "Windows will ask for confirmation (UAC). Your settings and data stay the same. To start as administrator at sign-in, use a Task Scheduler task — see the README.",
-        )}
-      </Typography>
+    <Box>
+      {/* The column can be ~360 px wide: the buttons wrap under the text instead of overflowing. */}
+      <Alert severity="info" icon={<AdminPanelSettingsRounded />} sx={{ borderRadius: "12px", "& .MuiAlert-message": { flex: 1, minWidth: 0 } }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1, rowGap: 0.5 }}>
+          <Box sx={{ flex: "1 1 200px" }}>{L("Обычные права: Windows скрывает часть данных.", "Normal rights: Windows hides some data.")}</Box>
+          <Button
+            color="inherit"
+            size="small"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            endIcon={<ExpandMoreRounded sx={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />}
+            sx={{ whiteSpace: "nowrap" }}
+          >
+            {L("Что это даёт", "What it gives")}
+          </Button>
+          <Button variant="contained" disableElevation size="small" onClick={() => invoke("relaunch_as_admin").catch((e) => setErr(String(e)))} sx={{ whiteSpace: "nowrap" }}>
+            {L("Перезапустить от администратора", "Restart as administrator")}
+          </Button>
+        </Box>
+      </Alert>
+      <Collapse in={open}>
+        <Box sx={{ px: 2, pt: 1.5 }}>
+          <Box component="ul" sx={{ m: 0, pl: 2.5, color: t.md.onSurfaceVariant, fontSize: 13.5, lineHeight: 1.7 }}>
+            <li>{L("FPS, frametime и 1% low в играх — счётчик кадров DirectX (ETW) доступен только администратору;", "FPS, frametime and 1% low in games — the DirectX frame counter (ETW) is admin-only;")}</li>
+            <li>{L("кто использует сеть — трафик по процессам в карточке «Сеть» и в диспетчере процессов;", "who uses the network — per-process traffic in the Network card and the process manager;")}</li>
+            <li>{L("сжатая память — сегмент «Сжатая» в карточке памяти (защищённый процесс Memory Compression);", "compressed memory — the “Compressed” segment of the memory card (protected Memory Compression process);")}</li>
+            <li>{L("открытые файлы, модули и переменные окружения системных процессов в инспекторе htop.", "open files, modules and environment of system processes in the htop inspector.")}</li>
+          </Box>
+          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+            {L(
+              "Windows спросит подтверждение (UAC). Ваши настройки и данные не меняются. Чтобы запускаться от администратора при входе в Windows, нужна задача в Планировщике заданий — см. README.",
+              "Windows will ask for confirmation (UAC). Your settings and data stay the same. To start as administrator at sign-in, use a Task Scheduler task — see the README.",
+            )}
+          </Typography>
+        </Box>
+      </Collapse>
       {err && (
         <Alert severity="warning" sx={{ mt: 1 }}>
           {L("Перезапуск отменён.", "The restart was cancelled.")}
         </Alert>
       )}
-    </Card>
+    </Box>
   );
 }
 
@@ -98,7 +115,7 @@ const SHORT: Record<SensorId, () => string> = {
   cpu: () => "CPU",
   gpu: () => "GPU",
   ram: () => "RAM",
-  power: () => L("Ватты", "Watts"),
+  power: () => L("Потребление", "Power draw"),
   net: () => L("Сеть", "Network"),
   disk: () => L("Диск", "Disk"),
   pomodoro: () => "Pomodoro",
@@ -142,11 +159,9 @@ function RibbonChip({ id, visible, onToggle }: { id: SensorId; visible: boolean;
 
 /**
  * «Ribbon» card: the order of the capsule blocks as chips in one line, exactly as they appear
- * on the taskbar, and a live preview right below — the user sees the result while dragging.
+ * on the taskbar; the live capsule preview is in the right column of the Settings window.
  */
 function RibbonEditor({ cfg }: { cfg: Config }) {
-  const t = useTheme();
-  const tb = useTaskbarState();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const list = cfg.taskbar.sensors;
   const onDragEnd = (e: DragEndEvent) => {
@@ -180,14 +195,6 @@ function RibbonEditor({ cfg }: { cfg: Config }) {
           </SortableContext>
         </DndContext>
       </Box>
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2, mb: 0.75 }}>
-        {L("Так капсула выглядит на панели задач:", "This is how the capsule looks on the taskbar:")}
-      </Typography>
-      <Box sx={{ borderRadius: "10px", overflow: "hidden", border: `1px solid ${t.md.outlineVariant}`, height: 48, display: "flex", alignItems: "center", px: 1, bgcolor: tb?.light ? "#F3F3F3" : "#1C1C1E" }}>
-        <FitWidth>
-          <Band embedded height={48} />
-        </FitWidth>
-      </Box>
     </Card>
   );
 }
@@ -208,7 +215,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
         <SwitchRow label={L("Показывать капсулу на панели задач", "Show the capsule on the taskbar")} checked={tbc.enabled} onChange={(v) => updateConfig((c) => (c.taskbar.enabled = v))} />
         <SwitchRow
           label={L("Открепить как плавающий виджет", "Open as a floating widget")}
-          hint={L("Дополнительно показывает плавающий оверлей (уровни 1–4) — его настройки на вкладке «Мониторинг».", "Also shows the floating overlay (levels 1–4) — configure it on the “Monitoring” tab.")}
+          hint={L("Дополнительно показывает плавающий оверлей (уровни 1–4) — его настройки в разделе «Оверлей».", "Also shows the floating overlay (levels 1–4) — configure it in the “Overlay” section.")}
           checked={tbc.floating}
           onChange={(v) =>
             updateConfig((c) => {
@@ -232,8 +239,8 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
         </Box>
         <Alert severity="info" sx={{ mt: 1.5 }}>
           {L(
-            "В Windows 11 со значками по центру слева живёт виджет погоды. Чтобы капсула встала на его место, выключите его: Параметры → Персонализация → Панель задач → «Мини-приложения».",
-            "On Windows 11 with centered icons the weather widget sits on the left. To put the capsule in its place, turn it off: Settings → Personalization → Taskbar → “Widgets”.",
+            "Капсула сама находит свободное место: при значках по центру встаёт слева (правее виджета погоды, если он включён), при «Пуске» слева — перед треем.",
+            "The capsule finds free space itself: with centered icons it sits on the left (to the right of the weather widget, if enabled); with Start on the left — before the tray.",
           )}
         </Alert>
       </Card>

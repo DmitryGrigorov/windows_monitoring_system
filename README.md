@@ -157,6 +157,7 @@ The backend keeps only the latest metrics snapshot. Chart history (120 points, a
 | `src-tauri/src/lib.rs` | windows, IPC commands, collector loop, hotkeys, autostart, Acrylic |
 | `src-tauri/src/config.rs` | `config.json` (atomic write), typed view of the fields the backend needs |
 | `src-tauri/src/tray.rs` | tray menu and dynamic icon (3×5 bitmap digits, colour by threshold) |
+| `src-tauri/src/update.rs` | new-version check against GitHub releases (notify only) |
 | `src-tauri/src/metrics/` | `pdh.rs`, `gpu.rs`, `lhm.rs`, `aida.rs` (AIDA64 shared memory, launching AIDA64), `fps.rs`, `model.rs`, `mod.rs` (collector) |
 | `src-tauri/src/pointer.rs` | cursor over the overlay ("Ghost", click pass-through, Ctrl) and automatic level switching by the foreground window |
 | `src-tauri/src/procs/` | `mod.rs` (ProcessManager), `win.rs` (Win32), `net.rs` (ETW traffic) |
@@ -251,6 +252,7 @@ Limitations:
 | No console | `windows_subsystem = "windows"` in release |
 | Tray | `TrayIconBuilder`. The icon is redrawn only when the value changes. The tooltip shows CPU / RAM / GPU / FPS |
 | Single instance | `tauri-plugin-single-instance`: launching again opens the settings |
+| New-version check | one minute after start and then every 6 hours the app asks the GitHub API for the latest published release (`releases/latest`) and compares it with its own version. A newer one shows a card in the bottom-right corner ("Download" opens the release page, "Later", "Skip this version") and a "Version … available" item at the top of the tray menu. Nothing is downloaded or installed automatically, and only api.github.com is contacted. Turn it off or check by hand in Settings → System and hotkeys → Updates |
 
 Default hotkeys:
 

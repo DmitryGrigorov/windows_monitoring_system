@@ -278,6 +278,7 @@ export const EN: Record<string, string> = {
   'до {t}': 'until {t}',
   'Закрыть': 'Close',
   'Через 5 мин': 'In 5 min',
+  'Отложить на 5 мин': 'Snooze 5 min',
   'Закрыть все': 'Close all',
   'Быстрое событие / напоминание': 'Quick event / reminder',
   'Что запланировать': 'What to schedule',

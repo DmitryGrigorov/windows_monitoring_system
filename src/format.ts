@@ -55,3 +55,9 @@ export const PRIORITY_LABELS: Record<string, string> = {
 };
 
 export const PRIORITY_ORDER = ["idle", "belowNormal", "normal", "aboveNormal", "high", "realtime"] as const;
+
+/** Fan speed: «1350 об/мин»; 0 is the quiet mode of modern cards, not a failure. */
+export function fanText(rpm: number | null | undefined, pct: number | null | undefined): string {
+  if (rpm != null) return rpm > 0 ? `${rpm} ${L("об/мин", "RPM")}` : L("стоит (тихий режим)", "stopped (quiet mode)");
+  return pct != null ? `${Math.round(pct)}%` : "—";
+}

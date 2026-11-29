@@ -20,6 +20,11 @@
 //!   one and re-owns the band. While there is no taskbar the band is hidden.
 //! * Hidden while the taskbar auto-hides or a full-screen app / presentation runs
 //!   (`SHQueryUserNotificationState`).
+//! * Auto-hide + open hover card: Explorer slides the taskbar away as soon as the cursor
+//!   leaves it (also onto the card above it), and an owner window does not stop that.
+//!   Explorer does keep the taskbar shown while it is the foreground window (as after
+//!   Win+T), so while a card is open the taskbar is made foreground; when the card closes
+//!   the previous foreground window gets the focus back (`TaskbarFocusHold`).
 //! * Theme: `SystemUsesLightTheme` (taskbar theme), `ColorPrevalence` + `AccentColor`
 //!   (accent colour on the taskbar) — sent to the frontend as `taskbar-state`.
 
@@ -33,10 +38,10 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::System::Registry::{RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GW_HWNDPREV, GWL_EXSTYLE,
+    FindWindowExW, FindWindowW, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, GetWindow, IsWindow, SetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GW_HWNDPREV, GWL_EXSTYLE,
     HWND_TOPMOST, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -61,6 +66,9 @@ pub struct TaskbarState {
     pub visible: bool,
     /// Resolved placement: "left" | "tray".
     pub placement: String,
+    /// The auto-hidden taskbar slid away, but the band stays because the cursor is on it or on
+    /// its hover card; the band then paints its own backdrop.
+    pub held: bool,
 }
 
 #[derive(Default)]
@@ -200,6 +208,108 @@ fn raise(win: HWND) {
     }
 }
 
+/// The cursor is on the band, on the visible hover card or in the gap between them (the strip
+/// under/over the card that leads to the band), each with a margin of 8 CSS px. Not the whole
+/// bounding box: the band is wide, and the empty space beside the card must not keep it open.
+fn cursor_in_hold_area(app: &AppHandle, band: RECT, scale: f64) -> bool {
+    if band.right <= band.left {
+        return false;
+    }
+    let m = (8.0 * scale) as i32;
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return false;
+    }
+    let inside = |r: RECT| pt.x >= r.left - m && pt.x < r.right + m && pt.y >= r.top - m && pt.y < r.bottom + m;
+    if inside(band) {
+        return true;
+    }
+    let Some(card) = app.get_webview_window("preview").and_then(|w| hwnd_of(&w)).filter(|p| unsafe { IsWindowVisible(*p) }.as_bool()).and_then(rect_of) else {
+        return false;
+    };
+    // Gap: the strip between the card and the band, as wide (or tall) as the card.
+    let gap = if card.bottom <= band.top {
+        RECT { left: card.left, top: card.bottom, right: card.right, bottom: band.top } // card above (bottom taskbar)
+    } else if card.top >= band.bottom {
+        RECT { left: card.left, top: band.bottom, right: card.right, bottom: card.top } // card below (top taskbar)
+    } else if card.left >= band.right {
+        RECT { left: band.right, top: card.top, right: card.left, bottom: card.bottom } // card right of a left taskbar
+    } else {
+        RECT { left: card.right, top: card.top, right: band.left, bottom: card.bottom } // card left of a right taskbar
+    };
+    inside(card) || (gap.right > gap.left && gap.bottom > gap.top && inside(gap))
+}
+
+/// Keeps an auto-hidden taskbar shown while the hover card is open by making the taskbar
+/// the foreground window, and gives the focus back when the card closes.
+#[derive(Default)]
+struct TaskbarFocusHold {
+    /// Foreground window before the hold (raw HWND); `Some(0)` — nothing to give back.
+    prev: Option<isize>,
+    /// Last foreground window that was a real one: not the taskbar and not our band / card. A click on
+    /// the band can make the band itself foreground (when our own window was active); giving the focus
+    /// "back" to it left the taskbar foreground, so it never auto-hid again.
+    last_real: isize,
+}
+
+/// Our own non-activating tool windows (band, card, reminders).
+fn is_own_tool_window(h: HWND) -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        pid == std::process::id() && GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize != 0
+    }
+}
+
+/// `SetForegroundWindow` with the foreground lock lifted: an empty mouse input from this
+/// process (as PowerToys does) makes it the last input source, which Windows requires.
+fn set_foreground(h: HWND) -> bool {
+    unsafe {
+        if SetForegroundWindow(h).as_bool() {
+            return true;
+        }
+        let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        SetForegroundWindow(h).as_bool()
+    }
+}
+
+impl TaskbarFocusHold {
+    fn update(&mut self, want: bool, taskbar: HWND) {
+        unsafe {
+            if self.prev.is_none() {
+                let fg = GetForegroundWindow();
+                if !fg.0.is_null() && fg != taskbar && !is_own_tool_window(fg) {
+                    self.last_real = fg.0 as isize;
+                }
+            }
+            match (want, self.prev) {
+                (true, None) => {
+                    let fg = GetForegroundWindow();
+                    let back = if fg == taskbar || is_own_tool_window(fg) { self.last_real } else { fg.0 as isize };
+                    if fg == taskbar {
+                        self.prev = Some(back);
+                    } else if set_foreground(taskbar) {
+                        self.prev = Some(back);
+                    } else {
+                        // Do not retry every 50 ms; the band's own hold still applies.
+                        self.prev = Some(0);
+                    }
+                }
+                (false, Some(prev)) => {
+                    self.prev = None;
+                    let prev = HWND(prev as *mut _);
+                    // Only if the user has not moved the focus elsewhere meanwhile.
+                    if !prev.0.is_null() && GetForegroundWindow() == taskbar && IsWindow(Some(prev)).as_bool() {
+                        set_foreground(prev);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 struct Opts {
     enabled: bool,
     position: String,
@@ -224,15 +334,36 @@ pub fn spawn(app: AppHandle) {
             let mut was_shown = false;
             // Last known band / taskbar for the fast z-order check (raw handle values).
             let mut watch: Option<(isize, isize)> = None;
+            // Auto-hide hold while the hover card is open; checked every 50 ms (the taskbar starts
+            // sliding away ~0.5 s after the cursor leaves it).
+            let mut focus_hold = TaskbarFocusHold::default();
+            let mut hold_ctx: Option<(isize, isize)> = None; // (preview, taskbar) when auto-hide is on
+            // Auto-hide: the taskbar rect at the last full tick. When it moves (slides in or out) the
+            // next full tick runs at once, so the band follows within 50 ms instead of up to 250 ms
+            // (the lag showed as flicker: an empty taskbar, then the band popping in, and the reverse).
+            let mut slide_watch: Option<(isize, RECT)> = None;
             loop {
                 // 5 x 50 ms: between full ticks only check that the taskbar has not covered the band.
-                for _ in 0..5 {
-                    std::thread::sleep(Duration::from_millis(50));
+                // With auto-hide the slide is watched every 16 ms (one frame), otherwise every 50 ms.
+                let (steps, step_ms) = if slide_watch.is_some() { (15, 16) } else { (5, 50) };
+                for _ in 0..steps {
+                    std::thread::sleep(Duration::from_millis(step_ms));
+                    if let Some((t, r)) = slide_watch {
+                        if rect_of(HWND(t as *mut _)).is_some_and(|now| now != r) {
+                            break;
+                        }
+                    }
                     if let Some((b, t)) = watch {
                         let (b, t) = (HWND(b as *mut _), HWND(t as *mut _));
                         if covered_by(b, t) {
                             raise(b);
                         }
+                    }
+                    if let Some((p, t)) = hold_ctx {
+                        let open = unsafe { IsWindowVisible(HWND(p as *mut _)) }.as_bool();
+                        focus_hold.update(open, HWND(t as *mut _));
+                    } else {
+                        focus_hold.update(false, HWND::default());
                     }
                 }
                 tick += 1;
@@ -254,6 +385,9 @@ pub fn spawn(app: AppHandle) {
                     ..Default::default()
                 };
                 let mut target: Option<RECT> = None;
+                let mut held = false;
+                hold_ctx = None;
+                slide_watch = None;
 
                 if let (true, Some(tb)) = (o.enabled, taskbar) {
                     if let Some(r) = rect_of(tb) {
@@ -276,24 +410,58 @@ pub fn spawn(app: AppHandle) {
                         st.thickness = thick as f64 / scale;
                         // Visible part of the taskbar inside the monitor (auto-hidden ≈ 2 px).
                         let inside = if horizontal { r.bottom.min(m.bottom) - r.top.max(m.top) } else { r.right.min(m.right) - r.left.max(m.left) };
-                        let hidden = !unsafe { IsWindowVisible(tb) }.as_bool() || (autohide() && inside < thick * 3 / 4) || fullscreen_app();
+                        let auto = autohide();
+                        // Hide at the first pixel of the slide: the band sits above the taskbar (it is not part of
+                        // it), so riding a half-hidden taskbar looked like a widget floating over the desktop.
+                        let slid_away = auto && inside < thick - 1;
+                        let hard_hidden = !unsafe { IsWindowVisible(tb) }.as_bool() || fullscreen_app();
+                        // Auto-hide: Explorer hides the taskbar as soon as the cursor leaves it, also when it
+                        // moves up onto the hover card. While the cursor is on the band, on the card or in the
+                        // gap between them, keep both where they were (the band draws its own backdrop).
+                        // Only with an open card (normally the focus hold keeps the taskbar up then). Without one,
+                        // holding the band near the cursor left it hanging over the desktop as the taskbar slid away.
+                        let card_open = app.get_webview_window("preview").and_then(|w| hwnd_of(&w)).is_some_and(|p| unsafe { IsWindowVisible(p) }.as_bool());
+                        // Explorer treats the cursor on our band as "left the taskbar" and slides it away; while the
+                        // cursor is exactly on the band (no margin) the band stays so its values remain readable.
+                        let on_band = was_shown && cursor_on(last_rect);
+                        held = slid_away && !hard_hidden && was_shown && (on_band || (card_open && cursor_in_hold_area(&app, last_rect, scale)));
+                        let hidden = hard_hidden || (slid_away && !held);
+                        // Real alignment from the Start button's position when known.
+                        let lay = crate::taskbar_layout::current();
+                        if let (true, Some(sx)) = (horizontal, lay.start) {
+                            st.centered = sx - r.left > (200.0 * scale) as i32;
+                        }
+                        let centered = st.centered;
                         st.placement = match o.position.as_str() {
                             "left" => "left",
                             "tray" => "tray",
-                            _ if theme.centered => "left",
+                            _ if centered => "left",
                             _ => "tray",
                         }
                         .into();
+                        // Place the band where the taskbar is when fully shown, so it does not ride the
+                        // auto-hide slide (the taskbar rect moves off-screen while it hides).
+                        let (dx, dy) = if horizontal {
+                            (0, if st.edge == "top" { (m.top - r.top).max(0) } else { (m.bottom - r.bottom).min(0) })
+                        } else if st.edge == "left" {
+                            ((m.left - r.left).max(0), 0)
+                        } else {
+                            ((m.right - r.right).min(0), 0)
+                        };
+                        let r = RECT { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
                         let tray = unsafe { FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), PCWSTR::null()) }.ok().and_then(rect_of);
                         let (cw, ch) = with(|s| s.content);
                         let off = (o.offset * scale).round() as i32;
                         let rect = if horizontal {
                             let w = ((cw.max(40.0)) * scale).ceil() as i32;
-                            let x = if st.placement == "left" {
+                            let fallback = if st.placement == "left" {
                                 r.left + off
                             } else {
                                 tray.map(|t| t.left).unwrap_or(r.right) - w - off
                             };
+                            // Real free space from UI Automation (taskbar_layout): never over Start, Search,
+                            // Task View, Widgets, app buttons or the tray, whatever the alignment.
+                            let x = crate::taskbar_layout::place(&lay, r.left, r.right, w, off, st.placement == "left").unwrap_or(fallback);
                             RECT { left: x, top: r.top, right: x + w, bottom: r.bottom }
                         } else {
                             let h = ((ch.max(40.0)) * scale).ceil() as i32;
@@ -318,12 +486,21 @@ pub fn spawn(app: AppHandle) {
                             }
                         }
                         attach(band);
+                        if auto {
+                            slide_watch = rect_of(tb).map(|r| (tb.0 as isize, r));
+                        }
+                        hold_ctx = if auto && !hard_hidden {
+                            app.get_webview_window("preview").and_then(|w| hwnd_of(&w)).map(|p| (p.0 as isize, tb.0 as isize))
+                        } else {
+                            None
+                        };
                     }
                 }
 
                 match target {
                     Some(r) => {
                         st.visible = true;
+                        st.held = held;
                         unsafe {
                             if r != last_rect || !was_shown {
                                 let _ = SetWindowPos(band, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
@@ -434,6 +611,18 @@ pub fn place_notify(app: &AppHandle, w: f64, h: f64, show: bool) -> Result<(), S
 /// Hide a window shown with raw `SetWindowPos(SWP_SHOWWINDOW)`. Tauri's `hide()` is not enough here:
 /// tao keeps its own "visible" flag, which never became true, so it skips `ShowWindow(SW_HIDE)` and the
 /// empty transparent window stays on screen catching clicks.
+/// The cursor is inside `r` (no margin).
+fn cursor_on(r: RECT) -> bool {
+    let mut pt = POINT::default();
+    unsafe { GetCursorPos(&mut pt) }.is_ok() && r.right > r.left && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+}
+
+/// The cursor is on the band, the visible hover card or the gap between them.
+pub fn cursor_held(app: &AppHandle) -> bool {
+    let (band, scale) = with(|s| (s.band, s.state.scale));
+    cursor_in_hold_area(app, band, scale.max(1.0))
+}
+
 pub fn hide_raw(app: &AppHandle, label: &str) {
     if let Some(h) = app.get_webview_window(label).and_then(|w| hwnd_of(&w)) {
         unsafe {

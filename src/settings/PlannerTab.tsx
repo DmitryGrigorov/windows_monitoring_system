@@ -136,7 +136,7 @@ function connectGuides(): { title: string; steps: string[]; note?: string }[] {
         L("Слева в «Мои календари» наведите на календарь → ⋮ → «Настройки и общий доступ».", "In “My calendars” on the left, hover the calendar → ⋮ → “Settings and sharing”."),
         L("Прокрутите до раздела «Интеграция календаря».", "Scroll down to “Integrate calendar”."),
         L("Скопируйте «Секретный адрес в формате iCal» (оканчивается на basic.ics).", "Copy “Secret address in iCal format” (it ends with basic.ics)."),
-        L("Вставьте ссылку в поле ниже и нажмите «Подключить».", "Paste the link into the field below and press “Connect”."),
+        L("Вставьте ссылку в поле выше и нажмите «Подключить».", "Paste the link into the field above and press “Connect”."),
       ],
       note: L(
         "Секретную ссылку никому не показывайте: по ней видны все события. Если она утекла — нажмите «Сбросить» там же.",
@@ -150,7 +150,7 @@ function connectGuides(): { title: string; steps: string[]; note?: string }[] {
         L("⚙ Параметры → Календарь → «Общие календари».", "⚙ Settings → Calendar → “Shared calendars”."),
         L("В блоке «Опубликовать календарь» выберите календарь и «Может просматривать все сведения» → «Опубликовать».", "Under “Publish a calendar”, pick the calendar and “Can view all details” → “Publish”."),
         L("Скопируйте ссылку ICS (не HTML).", "Copy the ICS link (not the HTML one)."),
-        L("Вставьте ссылку в поле ниже и нажмите «Подключить».", "Paste the link into the field below and press “Connect”."),
+        L("Вставьте ссылку в поле выше и нажмите «Подключить».", "Paste the link into the field above and press “Connect”."),
       ],
       note: L("В рабочем аккаунте публикацию может запретить администратор.", "In a work account the administrator may have disabled publishing."),
     },
@@ -159,7 +159,7 @@ function connectGuides(): { title: string; steps: string[]; note?: string }[] {
       steps: [
         L("Откройте icloud.com/calendar (или «Календарь» на Mac).", "Open icloud.com/calendar (or Calendar on a Mac)."),
         L("Нажмите значок «Поделиться» рядом с календарём и включите «Публичный календарь».", "Click the share icon next to the calendar and turn on “Public Calendar”."),
-        L("Скопируйте ссылку webcal:// и вставьте её ниже.", "Copy the webcal:// link and paste it below."),
+        L("Скопируйте ссылку webcal:// и вставьте её в поле выше.", "Copy the webcal:// link and paste it into the field above."),
       ],
     },
     {
@@ -167,7 +167,7 @@ function connectGuides(): { title: string; steps: string[]; note?: string }[] {
       steps: [
         L("Откройте calendar.yandex.ru, наведите на календарь слева → ⚙.", "Open calendar.yandex.com, hover the calendar on the left → ⚙."),
         L("Перейдите в «Экспорт» и скопируйте ссылку в формате iCal.", "Go to “Export” and copy the iCal link."),
-        L("Вставьте ссылку ниже и нажмите «Подключить».", "Paste the link below and press “Connect”."),
+        L("Вставьте ссылку в поле выше и нажмите «Подключить».", "Paste the link into the field above and press “Connect”."),
       ],
     },
   ];
@@ -325,7 +325,7 @@ function CalendarSettings({ cfg }: { cfg: Config }) {
 
       <Card
         title={L("Напоминания о встречах", "Meeting reminders")}
-        subtitle={L("Карточки в правом нижнем углу экрана перед событиями со временем: «Подключиться», «Через 5 мин», «Закрыть».", "Cards in the bottom-right corner before timed events: “Join”, “In 5 min”, “Close”.")}
+        subtitle={L("Карточки в правом нижнем углу экрана перед событиями со временем: «Подключиться», «Отложить на 5 мин», «Закрыть».", "Cards in the bottom-right corner before timed events: “Join”, “Snooze 5 min”, “Close”.")}
         action={
           <Button variant="outlined" startIcon={<NotificationsActiveRounded />} onClick={() => void emit("notify-test", { title: L("Пример напоминания", "Sample reminder") })}>
             {L("Показать пример", "Show a sample")}

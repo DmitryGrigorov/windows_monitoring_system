@@ -13,7 +13,7 @@ import { updateConfig, useConfig, useHistory, useMetrics } from "../store";
 import type { Config } from "../config";
 import type { Metrics } from "../types";
 import { alpha } from "../theme";
-import { fmt, gb, rate, uptime } from "../format";
+import { fmt, gb, rate, uptime, fanText } from "../format";
 import { L } from "../i18n";
 import { AreaChart, CoreGrid, CoreLegend, FrametimeGraph, LinesChart, PressureGraph, SegmentedBar } from "../components/charts";
 import { Bar, Legend, shortHw, tempCol, TopProcs } from "../preview/Preview";
@@ -206,8 +206,8 @@ function GpuPage({ cfg, m }: PageProps) {
           </Panel>
           <Panel title={L("Сейчас", "Now")}>
             <Stats>
-              <Stat label="Hot Spot" value={fmt(g.hotspotC, 0, "°C")} color={tempCol(cfg, t, g.hotspotC)} />
-              <Stat label={L("Вентилятор", "Fan")} value={g.fanRpm != null ? `${g.fanRpm} RPM` : fmt(g.fanPct, 0, "%")} />
+              <Stat label={L("Горячая точка", "Hot spot")} value={fmt(g.hotspotC, 0, "°C")} color={tempCol(cfg, t, g.hotspotC)} />
+              <Stat label={L("Вентилятор", "Fan")} value={fanText(g.fanRpm, g.fanPct)} />
               <Stat label={L("Мощность", "Power")} value={`${fmt(g.powerW, 0)} / ${fmt(g.powerLimitW, 0, L(" Вт", " W"))}`} />
               <Stat label={L("Частота ядра", "Core clock")} value={fmt(g.coreClockMhz, 0, L(" МГц", " MHz"))} />
               <Stat label={L("Частота памяти", "Memory clock")} value={fmt(g.memClockMhz, 0, L(" МГц", " MHz"))} />
@@ -250,7 +250,7 @@ function RamPage({ m, go }: PageProps) {
   const G = L("ГБ", "GB");
   const segs = [
     { label: L("Приложения", "Apps"), value: mem.apps, color: t.md.primary, hint: `${gb(mem.apps)} ${G}` },
-    { label: L("Сжатая", "Compressed"), value: mem.compressed, color: t.md.tertiary, hint: `${gb(mem.compressed, 2)} ${G}` },
+    { label: L("Сжатая", "Compressed"), value: mem.compressed, color: t.md.tertiary, hint: mem.compressed > 0 ? `${gb(mem.compressed, 2)} ${G}` : L("— (нужны права администратора)", "— (needs administrator rights)") },
     { label: L("Кэш", "Cache"), value: mem.cached, color: t.md.io, hint: `${gb(mem.cached)} ${G}` },
     { label: L("Свободно", "Free"), value: mem.free, color: alpha(t.md.onSurface, 0.18), hint: `${gb(mem.free)} ${G}` },
   ];
@@ -285,8 +285,8 @@ function RamPage({ m, go }: PageProps) {
             <Stat label={L("Выделено", "Committed")} value={`${gb(mem.commitUsed)} / ${gb(mem.commitLimit, 0)} ${G}`} />
             <Stat label={L("Файл подкачки", "Page file")} value={`${gb(mem.pagefileUsed)} / ${gb(mem.pagefileTotal, 0)} ${G}`} />
             <Stat label={L("Ошибки страниц", "Hard faults")} value={`${Math.round(mem.hardFaultsPerSec)}${L("/с", "/s")}`} />
-            <Stat label="Standby" value={`${gb(mem.standby)} ${G}`} />
-            <Stat label="Modified" value={`${gb(mem.modified, 2)} ${G}`} />
+            <Stat label={L("Резерв (standby)", "Standby")} value={`${gb(mem.standby)} ${G}`} />
+            <Stat label={L("Изменённая", "Modified")} value={`${gb(mem.modified, 2)} ${G}`} />
           </Stats>
         </Panel>
         <ProcPanel by="memory" action={<AllProcesses sort="mem" go={go} />} sx={{ gridColumn: "1 / -1" }} />

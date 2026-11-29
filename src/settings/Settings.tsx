@@ -1,10 +1,9 @@
-import { ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Alert,
   Box,
   Button,
   Chip,
-  Divider,
   FormControl,
   IconButton,
   InputLabel,
@@ -14,13 +13,12 @@ import {
   Slider,
   Stack,
   Switch,
-  Tab,
-  Tabs,
   TextField,
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
   Typography,
+  alpha,
   useTheme,
 } from "@mui/material";
 import DragIndicatorIcon from "@mui/icons-material/DragIndicator";
@@ -40,6 +38,7 @@ import ChatBubbleOutlineIcon from "@mui/icons-material/ChatBubbleOutline";
 import EventIcon from "@mui/icons-material/Event";
 import { TaskbarPreview, TaskbarTab, TooltipTab } from "./TaskbarTabs";
 import PlannerTab from "./PlannerTab";
+import { useUpdateState } from "../planner/Notify";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy, arrayMove } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -326,7 +325,7 @@ function ThemeTab({ cfg }: { cfg: Config }) {
           <ToggleButton value="steamos">SteamOS Dark</ToggleButton>
         </ToggleButtonGroup>
       </Card>
-      <Card title="Dynamic Color" subtitle={L("Тональная палитра MD3 генерируется из исходного цвета (HCT).", "The MD3 tonal palette is generated from the source color (HCT).")}>
+      <Card title={L("Цвет акцента", "Accent colour")} subtitle={L("Тональная палитра MD3 генерируется из исходного цвета (HCT).", "The MD3 tonal palette is generated from the source color (HCT).")}>
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1, mb: 2 }} alignItems="center">
           {PALETTES.map((p) => (
             <Chip
@@ -353,13 +352,6 @@ function ThemeTab({ cfg }: { cfg: Config }) {
             </Tooltip>
           ))}
         </Box>
-        <Stack direction="row" spacing={1} sx={{ mt: 1.5 }}>
-          {(["primary", "secondary", "tertiary", "primaryContainer", "surfaceContainerHigh"] as const).map((k) => (
-            <Box key={k} sx={{ flex: 1, p: 1, borderRadius: 2, bgcolor: t.md[k], color: k.includes("Container") ? t.md.onSurface : t.md.onPrimary, fontSize: 11 }}>
-              {k}
-            </Box>
-          ))}
-        </Stack>
       </Card>
       <Card title={L("Прозрачность и стекло", "Transparency and glass")}>
         <Stack spacing={1}>
@@ -497,6 +489,46 @@ function AidaCard({ cfg }: { cfg: Config }) {
   );
 }
 
+function UpdatesCard({ cfg }: { cfg: Config }) {
+  const st = useUpdateState();
+  const u = cfg.system.updates;
+  const when = st?.checkedAt ? new Date(st.checkedAt).toLocaleString(L("ru-RU", "en-US"), { dateStyle: "short", timeStyle: "short" }) : null;
+  let status: string;
+  if (!st) status = "";
+  else if (st.checking) status = L("Проверяю…", "Checking…");
+  else if (st.error && !st.latest) status = `${L("Не удалось проверить", "Check failed")}: ${st.error}`;
+  else if (!st.latest) status = L("Ещё не проверялось", "Not checked yet");
+  else if (st.newer) status = `${L("Доступна версия", "Version available")} ${st.latest}${st.latest === u.skipped ? ` (${L("пропущена", "skipped")})` : ""}`;
+  else status = L("Установлена последняя версия", "You have the latest version");
+  return (
+    <Card
+      title={L("Обновления", "Updates")}
+      subtitle={L(
+        "Material HUD только сообщает о новой версии на GitHub: ничего не скачивает и не устанавливает сам. Обращается лишь к api.github.com.",
+        "Material HUD only tells you about a new version on GitHub: it never downloads or installs anything itself. It only contacts api.github.com.",
+      )}
+    >
+      <SwitchRow label={L("Проверять новые версии (при запуске и раз в 6 часов)", "Check for new versions (at start and every 6 hours)")} checked={u.check} onChange={(v) => updateConfig((c) => (c.system.updates.check = v))} />
+      <Stack direction="row" spacing={1} alignItems="center" sx={{ mt: 1, flexWrap: "wrap" }}>
+        <Button variant="outlined" disabled={!!st?.checking} onClick={() => invoke("update_check")}>
+          {L("Проверить сейчас", "Check now")}
+        </Button>
+        {st?.newer && (
+          <Button variant="contained" disableElevation onClick={() => invoke("update_open")}>
+            {L("Открыть страницу релиза", "Open the release page")}
+          </Button>
+        )}
+        {st?.newer && st.latest === u.skipped && <Button onClick={() => updateConfig((c) => (c.system.updates.skipped = ""))}>{L("Снова напоминать", "Remind me again")}</Button>}
+      </Stack>
+      <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+        {L("У вас", "You have")} v{st?.current ?? "…"}
+        {status && ` · ${status}`}
+        {when && ` · ${L("проверено", "checked")} ${when}`}
+      </Typography>
+    </Card>
+  );
+}
+
 function SystemTab({ cfg }: { cfg: Config }) {
   const [info, setInfo] = useState<{ configPath: string; hotkeyErrors: string[]; version: string } | null>(null);
   const [msg, setMsg] = useState<{ text: string; error?: boolean } | null>(null);
@@ -547,7 +579,7 @@ function SystemTab({ cfg }: { cfg: Config }) {
         )}
       </Card>
 
-      <Card title={L("Клавиши диспетчера процессов (htop Mode)", "Process manager keys (htop Mode)")} subtitle={L("Работают внутри окна диспетчера процессов.", "Active inside the process manager window.")}>
+      <Card title={L("Клавиши диспетчера процессов", "Process manager keys")} subtitle={L("Работают внутри окна диспетчера процессов.", "Active inside the process manager window.")}>
         <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1.5 }}>
           {htopKeyLabels().map(([k, label]) => (
             <HotkeyField key={k} single label={label} value={cfg.htop.keys[k]} onChange={(v) => updateConfig((c) => (c.htop.keys[k] = v || DEFAULT_CONFIG.htop.keys[k]))} />
@@ -627,6 +659,8 @@ function SystemTab({ cfg }: { cfg: Config }) {
 
       <AidaCard cfg={cfg} />
 
+      <UpdatesCard cfg={cfg} />
+
       <Card title={L("Конфигурация", "Configuration")} subtitle={info ? `${L("Автосохранение", "Autosave")}: ${info.configPath}` : undefined}>
         <Stack direction="row" spacing={1}>
           <Button startIcon={<FileDownloadIcon />} variant="outlined" onClick={exportCfg}>
@@ -702,7 +736,7 @@ function Preview({ cfg }: { cfg: Config }) {
     <Box sx={{ position: "sticky", top: 16 }}>
       <Stack direction="row" alignItems="center" sx={{ mb: 1 }}>
         <Typography variant="subtitle2" sx={{ flex: 1 }}>
-          Live Preview
+          {L("Предпросмотр оверлея", "Overlay preview")}
         </Typography>
         <ToggleButtonGroup size="small" exclusive value={level} onChange={(_, v) => setLvl(v)}>
           {[1, 2, 3, 4].map((l) => (
@@ -740,23 +774,79 @@ function Preview({ cfg }: { cfg: Config }) {
 
 // ---------------------------------------------------------------- window
 
+/** One item of the side rail (same look as RailItem in the system monitor). */
+function NavItem({ active, onClick, icon, label }: { active: boolean; onClick: () => void; icon: ReactNode; label: string }) {
+  const t = useTheme();
+  return (
+    <Box
+      component="button"
+      type="button"
+      aria-current={active ? "page" : undefined}
+      onClick={onClick}
+      sx={{
+        all: "unset",
+        boxSizing: "border-box",
+        cursor: "pointer",
+        display: "flex",
+        alignItems: "center",
+        gap: 1.5,
+        width: "100%",
+        height: 44,
+        flexShrink: 0,
+        px: 1.5,
+        borderRadius: "12px",
+        bgcolor: active ? t.md.secondaryContainer : "transparent",
+        color: active ? t.md.onSecondaryContainer : t.md.onSurface,
+        "&:hover": { bgcolor: active ? t.md.secondaryContainer : alpha(t.md.onSurface, 0.08) },
+        "&:focus-visible": { outline: `2px solid ${t.md.primary}`, outlineOffset: -2 },
+        "& .MuiSvgIcon-root": { fontSize: 20, flexShrink: 0 },
+      }}
+    >
+      {icon}
+      <Typography noWrap sx={{ fontSize: 14, fontWeight: 500, minWidth: 0 }}>
+        {label}
+      </Typography>
+    </Box>
+  );
+}
+
 export default function Settings() {
   const [cfg, loaded] = useConfig();
   const [tab, setTab] = useState(0);
   const t = useTheme();
   if (!loaded) return null;
+  // Tab indexes are stable (0–6); the rail only groups them.
+  const item = (i: number, icon: ReactNode, label: string) => <NavItem key={i} active={tab === i} onClick={() => setTab(i)} icon={icon} label={label} />;
+  // Up / Down move the focus along the rail.
+  const onRailKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("button"));
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (i < 0) return;
+    e.preventDefault();
+    items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  };
+  // The System tab has nothing to preview: one column.
+  const single = tab === 6;
   return (
-    <Box sx={{ height: "100vh", display: "flex", flexDirection: "column", bgcolor: t.md.surface, color: t.md.onSurface }}>
-      <Tabs value={tab} onChange={(_, v) => setTab(v)} sx={{ px: 2, borderBottom: `1px solid ${t.md.outlineVariant}` }} variant="scrollable">
-        <Tab icon={<ViewDayIcon />} iconPosition="start" label={L("Панель задач", "Taskbar")} />
-        <Tab icon={<ChatBubbleOutlineIcon />} iconPosition="start" label={L("Мини-режим (Tooltip)", "Mini mode (Tooltip)")} />
-        <Tab icon={<EventIcon />} iconPosition="start" label={L("Часы, календарь и Pomodoro", "Clocks, calendar and Pomodoro")} />
-        <Tab icon={<TuneIcon />} iconPosition="start" label={L("Мониторинг, оверлей и htop", "Monitoring, overlay and htop")} />
-        <Tab icon={<PaletteIcon />} iconPosition="start" label={L("Тема и прозрачность", "Theme and transparency")} />
-        <Tab icon={<TextFieldsIcon />} iconPosition="start" label={L("Шрифты и компоновка", "Fonts and layout")} />
-        <Tab icon={<KeyboardIcon />} iconPosition="start" label={L("Система и горячие клавиши", "System and hotkeys")} />
-      </Tabs>
-      <Box sx={{ flex: 1, overflow: "auto", p: 2, display: "grid", gridTemplateColumns: "minmax(0, 1fr) 400px", gap: 2, alignItems: "start", userSelect: "text" }}>
+    <Box sx={{ height: "100vh", display: "flex", bgcolor: t.md.surface, color: t.md.onSurface }}>
+      <Box
+        component="nav"
+        aria-label={L("Разделы настроек", "Settings sections")}
+        onKeyDown={onRailKey}
+        sx={{ width: 220, flexShrink: 0, display: "flex", flexDirection: "column", gap: 0.5, p: 1, overflowY: "auto", borderRight: `1px solid ${t.md.outlineVariant}` }}
+      >
+        {item(0, <ViewDayIcon />, L("Панель задач", "Taskbar"))}
+        {item(1, <ChatBubbleOutlineIcon />, L("Карточки", "Cards"))}
+        {item(2, <EventIcon />, L("Планировщик", "Planner"))}
+        <Typography sx={{ fontSize: 12, color: t.md.onSurfaceVariant, px: 1.5, pt: 1.5, pb: 0.25, flexShrink: 0 }}>{L("Оверлей", "Overlay")}</Typography>
+        {item(3, <TuneIcon />, L("Профиль и метрики", "Profile and metrics"))}
+        {item(4, <PaletteIcon />, L("Тема и цвета", "Theme and colours"))}
+        {item(5, <TextFieldsIcon />, L("Шрифт и макет", "Font and layout"))}
+        <Box sx={{ height: 12, flexShrink: 0 }} />
+        {item(6, <KeyboardIcon />, L("Система и клавиши", "System and hotkeys"))}
+      </Box>
+      <Box sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 2, display: "grid", gridTemplateColumns: single ? "minmax(0, 1fr)" : "minmax(0, 1fr) 400px", gap: 2, alignItems: "start", userSelect: "text" }}>
         <Box>
           {tab === 0 && <TaskbarTab cfg={cfg} />}
           {tab === 1 && <TooltipTab cfg={cfg} />}
@@ -766,9 +856,8 @@ export default function Settings() {
           {tab === 5 && <LayoutTab cfg={cfg} />}
           {tab === 6 && <SystemTab cfg={cfg} />}
         </Box>
-        {tab <= 2 ? <TaskbarPreview cfg={cfg} /> : <Preview cfg={cfg} />}
+        {!single && (tab <= 2 ? <TaskbarPreview cfg={cfg} /> : <Preview cfg={cfg} />)}
       </Box>
-      <Divider />
     </Box>
   );
 }
