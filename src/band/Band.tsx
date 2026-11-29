@@ -10,7 +10,7 @@ import type { Theme } from "@mui/material/styles";
 import { Box, useTheme } from "@mui/material";
 import { invoke } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
-import { updateConfig, useConfig, useMetrics, useNow, useTaskbarState } from "../store";
+import { updateConfig, useConfig, useHistory, useMetrics, useNow, useTaskbarState } from "../store";
 import type { Config, SensorId } from "../config";
 import type { Metrics } from "../types";
 import { alpha } from "../theme";
@@ -63,10 +63,11 @@ function speed(bps: number): string {
 }
 
 /** Two-line (or one-line) cell; `w` reserves the width of the value lines in ch. */
-function Cell({ top, bottom, w, oneLine }: { top: ReactNode; bottom?: ReactNode; w: number; oneLine: boolean }) {
+/** `spread` — the top line stretches to the cell width (label left, value right). */
+function Cell({ top, bottom, w, oneLine, spread = false }: { top: ReactNode; bottom?: ReactNode; w: number; oneLine: boolean; spread?: boolean }) {
   return (
     <Box sx={{ display: "flex", flexDirection: oneLine ? "row" : "column", justifyContent: "center", gap: oneLine ? 0.75 : 0, minWidth: `${w}ch`, lineHeight: 1.15, whiteSpace: "nowrap" }}>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "1.08em", fontWeight: 600 }}>{top}</Box>
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: spread && !oneLine ? "space-between" : "flex-start", gap: 0.5, fontSize: "1.08em", fontWeight: 600 }}>{top}</Box>
       {bottom != null && <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "0.9em", opacity: 0.8 }}>{bottom}</Box>}
     </Box>
   );
@@ -106,6 +107,22 @@ function Spark({ m }: { m: Metrics | null }) {
   return (
     <svg width={34} height={10} style={{ display: "block" }}>
       <polyline points={pts} fill="none" stroke={t.md.primary} strokeWidth={1.4} strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** Power over the last minute as a tiny sparkline: shows the trend the single number can't. */
+function PowerSpark() {
+  const t = useTheme();
+  const { h } = useHistory();
+  const vals = h.power.slice(-60).map((v) => v ?? 0);
+  const max = Math.max(1, ...vals) * 1.1;
+  const W = 52;
+  const H = 10;
+  const pts = vals.map((v, i) => `${((i / Math.max(1, vals.length - 1)) * W).toFixed(1)},${(H - (v / max) * H).toFixed(1)}`).join(" ");
+  return (
+    <svg width={W} height={H} style={{ display: "block" }}>
+      {vals.length > 1 && <polyline points={pts} fill="none" stroke={t.md.warn} strokeWidth={1.4} strokeLinejoin="round" />}
     </svg>
   );
 }
@@ -163,31 +180,26 @@ function Sensor({ id, m, cfg, oneLine }: { id: SensorId; m: Metrics | null; cfg:
         />
       );
     case "ram": {
+      // Two balanced lines like CPU: «RAM … 41%» over «13.1/32 ГБ». Memory pressure colours the
+      // percentage (green stays plain), so no separate dot or bar is needed.
       const lvl = m?.memory.pressureLevel ?? "normal";
-      const dot = lvl === "critical" ? t.md.bad : lvl === "warn" ? t.md.warn : t.md.good;
+      const pressure = lvl === "critical" ? t.md.bad : lvl === "warn" ? t.md.warn : "inherit";
       const pct = m ? (m.memory.inUse / Math.max(1, m.memory.total)) * 100 : 0;
       return (
-        <Cell
-          oneLine={oneLine}
-          w={11}
-          top={
-            <>
-              <Label>RAM</Label>
-              <span style={{ minWidth: "4ch", textAlign: "right", display: "inline-block" }}>{m ? `${Math.round(pct)}%` : "—"}</span>
-              <Box component="span" title={L("Давление памяти", "Memory pressure")} sx={{ width: 7, height: 7, borderRadius: "50%", bgcolor: dot, flexShrink: 0 }} />
-            </>
-          }
-          bottom={
-            <>
-              <span style={{ minWidth: "11ch", display: "inline-block" }}>{m ? `${gb(m.memory.inUse)}/${gb(m.memory.total, 0)} ${L("ГБ", "GB")}` : "—"}</span>
-              {oneLine ? null : (
-                <Box sx={{ width: 22, height: 5, borderRadius: 3, bgcolor: alpha(t.md.onSurface, 0.15), overflow: "hidden" }}>
-                  <Box sx={{ width: `${pct}%`, height: "100%", bgcolor: dot }} />
-                </Box>
-              )}
-            </>
-          }
-        />
+        <Box title={L("Цвет процента — давление памяти: жёлтый — растёт, красный — не хватает", "The percentage colour is memory pressure: yellow — rising, red — short of memory")} sx={{ display: "contents" }}>
+          <Cell
+            oneLine={oneLine}
+            w={10}
+            spread
+            top={
+              <>
+                <Label>RAM</Label>
+                <span style={{ minWidth: "4ch", textAlign: "right", display: "inline-block", color: pressure }}>{m ? `${Math.round(pct)}%` : "—"}</span>
+              </>
+            }
+            bottom={<span style={{ whiteSpace: "nowrap" }}>{m ? `${gb(m.memory.inUse)}/${gb(m.memory.total, 0)} ${L("ГБ", "GB")}` : "—"}</span>}
+          />
+        </Box>
       );
     }
     case "power": {
@@ -204,8 +216,14 @@ function Sensor({ id, m, cfg, oneLine }: { id: SensorId; m: Metrics | null; cfg:
           <Cell
             oneLine={oneLine}
             w={6}
-            top={<span style={{ minWidth: "6ch", display: "inline-block" }}>{total != null ? `${Math.round(total)} ${L("Вт", "W")}` : `— ${L("Вт", "W")}`}</span>}
-            bottom={<span>{m?.power.systemW == null && m?.power.batteryW != null ? L("батарея", "battery") : L("система", "system")}</span>}
+            top={
+              <>
+                <Label>PWR</Label>
+                <span style={{ minWidth: "6ch", textAlign: "right", display: "inline-block" }}>{total != null ? `${Math.round(total)} ${L("Вт", "W")}` : `— ${L("Вт", "W")}`}</span>
+              </>
+            }
+            spread
+            bottom={<PowerSpark />}
           />
         </Box>
       );
@@ -317,9 +335,9 @@ function PomoButton({ cfg, fg, hover, zoneSx }: { cfg: Config; fg: string; hover
         {!idle && <circle cx={11} cy={11} r={R} fill="none" stroke={c} strokeWidth={2.2} strokeLinecap="round" strokeDasharray={`${len * p} ${len}`} transform="rotate(-90 11 11)" style={{ opacity: running ? 1 : 0.55 }} />}
         <g className="pomo-glyph">{glyph}</g>
       </svg>
-      <Box sx={{ display: "flex", flexDirection: "column", lineHeight: 1.15 }}>
-        <span style={{ minWidth: "5ch", fontWeight: 600, opacity: idle || !running ? 0.75 : 1 }}>{formatClock(ms)}</span>
-        <span style={{ fontSize: "0.85em", opacity: 0.7 }}>{idle ? L("фокус", "focus") : !running ? L("пауза", "paused") : isBreakPhase(pomo!.phase) ? L("перерыв", "break") : L("фокус", "focus")}</span>
+      {/* No caption: the ring glyph (▶ / ‖) shows the state, the colour shows focus or break */}
+      <Box component="span" sx={{ minWidth: "5ch", fontSize: "1.08em", fontWeight: 600, color: !idle && running ? c : "inherit", opacity: idle || !running ? 0.7 : 1 }}>
+        {formatClock(ms)}
       </Box>
     </Box>
   );
@@ -339,7 +357,8 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
   const vertical = !embedded && (tb?.edge === "left" || tb?.edge === "right");
   const thickness = embedded ? height : tb?.thickness ?? 48;
   const oneLine = !vertical && thickness < 36;
-  const fg = embedded ? t.md.onSurface : tb ? (tb.light ? "#1B1B1F" : "#F3F3F5") : t.md.onSurface;
+  // Text follows the real taskbar (also in the Settings preview, which draws a taskbar-coloured strip).
+  const fg = tb ? (tb.light ? "#1B1B1F" : "#F3F3F5") : t.md.onSurface;
 
   // Report the content size; the Rust side sizes and places the window.
   useLayoutEffect(() => {

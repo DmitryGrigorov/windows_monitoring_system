@@ -43,7 +43,7 @@ export function metricLabels(): Record<MetricId, string> {
 export const metricLabel = (id: MetricId): string => metricLabels()[id];
 
 export type SensorId = "cpu" | "gpu" | "ram" | "power" | "net" | "disk" | "pomodoro";
-export const SENSOR_IDS: SensorId[] = ["cpu", "gpu", "ram", "power", "net", "disk", "pomodoro"];
+export const SENSOR_IDS: SensorId[] = ["cpu", "gpu", "ram", "power", "disk", "net", "pomodoro"];
 export function sensorLabels(): Record<SensorId, string> {
   return {
     cpu: L("CPU: загрузка, °C, микро-график", "CPU: load, °C, micro graph"),

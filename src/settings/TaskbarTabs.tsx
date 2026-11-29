@@ -1,10 +1,14 @@
 // Settings tabs "Taskbar" and "Mini mode (Tooltip)" + the taskbar preview strip.
-import { Alert, Box, Button, FormControl, IconButton, InputLabel, MenuItem, Select, Stack, Switch, ToggleButton, ToggleButtonGroup, Typography, useTheme } from "@mui/material";
-import ArrowUpwardRounded from "@mui/icons-material/ArrowUpwardRounded";
-import ArrowDownwardRounded from "@mui/icons-material/ArrowDownwardRounded";
+import { Alert, Box, Button, FormControl, InputLabel, MenuItem, Select, Stack, ToggleButton, ToggleButtonGroup, Typography, useTheme } from "@mui/material";
+import DragIndicatorRounded from "@mui/icons-material/DragIndicatorRounded";
+import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
+import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
+import LockRounded from "@mui/icons-material/LockRounded";
+import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { SortableContext, useSortable, horizontalListSortingStrategy, arrayMove } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { invoke } from "@tauri-apps/api/core";
-import type { Config } from "../config";
-import { sensorLabels } from "../config";
+import type { Config, SensorId } from "../config";
 import { L } from "../i18n";
 import { updateConfig, useTaskbarState } from "../store";
 import Band from "../band/Band";
@@ -39,18 +43,141 @@ export function TaskbarPreview({ cfg }: { cfg: Config }) {
   );
 }
 
+// ---------------------------------------------------------------- ribbon editor
+
+const SHORT: Record<SensorId, () => string> = {
+  cpu: () => "CPU",
+  gpu: () => "GPU",
+  ram: () => "RAM",
+  power: () => L("Ватты", "Watts"),
+  net: () => L("Сеть", "Network"),
+  disk: () => L("Диск", "Disk"),
+  pomodoro: () => "Pomodoro",
+};
+
+/** One block of the ribbon: drag by the handle, click to show / hide. */
+function RibbonChip({ id, visible, onToggle }: { id: SensorId; visible: boolean; onToggle: () => void }) {
+  const t = useTheme();
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  return (
+    <Box
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 0.25,
+        pl: 0.25,
+        pr: 1.25,
+        height: 36,
+        borderRadius: "10px",
+        border: `1px solid ${visible ? t.md.outline : t.md.outlineVariant}`,
+        bgcolor: isDragging ? t.md.secondaryContainer : visible ? t.md.surfaceContainerHigh : "transparent",
+        color: visible ? t.md.onSurface : t.md.onSurfaceVariant,
+        opacity: visible ? 1 : 0.6,
+        zIndex: isDragging ? 2 : 0,
+        position: "relative",
+        userSelect: "none",
+      }}
+    >
+      <Box {...attributes} {...listeners} title={L("Перетащите, чтобы изменить порядок", "Drag to reorder")} sx={{ display: "grid", placeItems: "center", width: 24, height: 32, cursor: "grab", color: t.md.onSurfaceVariant }}>
+        <DragIndicatorRounded sx={{ fontSize: 18 }} />
+      </Box>
+      <Box component="button" onClick={onToggle} title={visible ? L("Скрыть блок", "Hide block") : L("Показать блок", "Show block")} sx={{ all: "unset", cursor: "pointer", display: "flex", alignItems: "center", gap: 0.75, fontSize: 13, fontWeight: 600 }}>
+        {SHORT[id]()}
+        {visible ? <VisibilityRounded sx={{ fontSize: 16, opacity: 0.6 }} /> : <VisibilityOffRounded sx={{ fontSize: 16 }} />}
+      </Box>
+    </Box>
+  );
+}
+
+/**
+ * «Ribbon» card: the order of the capsule blocks as chips in one line, exactly as they appear
+ * on the taskbar, and a live preview right below — the user sees the result while dragging.
+ */
+function RibbonEditor({ cfg }: { cfg: Config }) {
+  const t = useTheme();
+  const tb = useTaskbarState();
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
+  const list = cfg.taskbar.sensors.filter((s) => s.id !== "pomodoro");
+  const pomo = cfg.taskbar.sensors.find((s) => s.id === "pomodoro");
+  const onDragEnd = (e: DragEndEvent) => {
+    if (!e.over || e.active.id === e.over.id) return;
+    updateConfig((c) => {
+      const ids = c.taskbar.sensors.map((x) => x.id);
+      const from = ids.indexOf(e.active.id as SensorId);
+      const to = ids.indexOf(e.over!.id as SensorId);
+      c.taskbar.sensors = arrayMove(c.taskbar.sensors, from, to);
+    });
+  };
+  const toggle = (id: SensorId) =>
+    updateConfig((c) => {
+      const s = c.taskbar.sensors.find((x) => x.id === id);
+      if (s) s.visible = !s.visible;
+    });
+  const fixed = (label: string, on: boolean, onClick?: () => void, hint?: string) => (
+    <Box
+      component={onClick ? "button" : "div"}
+      onClick={onClick}
+      title={hint}
+      sx={{
+        all: "unset",
+        display: "flex",
+        alignItems: "center",
+        gap: 0.75,
+        px: 1.25,
+        height: 36,
+        borderRadius: "10px",
+        cursor: onClick ? "pointer" : "default",
+        fontSize: 13,
+        fontWeight: 600,
+        bgcolor: on ? t.md.secondaryContainer : "transparent",
+        color: on ? t.md.onSecondaryContainer : t.md.onSurfaceVariant,
+        border: `1px solid ${on ? "transparent" : t.md.outlineVariant}`,
+        opacity: on ? 1 : 0.6,
+      }}
+    >
+      {label}
+      {onClick ? on ? <VisibilityRounded sx={{ fontSize: 16, opacity: 0.6 }} /> : <VisibilityOffRounded sx={{ fontSize: 16 }} /> : <LockRounded sx={{ fontSize: 14, opacity: 0.6 }} />}
+    </Box>
+  );
+  return (
+    <Card
+      title={L("Лента капсулы", "Capsule ribbon")}
+      subtitle={L(
+        "Блоки в том порядке, в каком они стоят на панели задач. Перетащите за ⠿, чтобы поменять местами; клик по названию — скрыть или показать. Время всегда первое, Pomodoro — рядом с ним.",
+        "Blocks in the order they appear on the taskbar. Drag by ⠿ to reorder; click a name to hide or show it. The time is always first, Pomodoro sits next to it.",
+      )}
+    >
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>
+        {fixed(L("Время", "Time"), true, undefined, L("Время всегда первое", "The time is always first"))}
+        {pomo && fixed("Pomodoro", pomo.visible, () => toggle("pomodoro"), pomo.visible ? L("Скрыть блок", "Hide block") : L("Показать блок", "Show block"))}
+        <Box sx={{ width: "1px", height: 24, bgcolor: t.md.outlineVariant, mx: 0.5 }} />
+        <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+          <SortableContext items={list.map((s) => s.id)} strategy={horizontalListSortingStrategy}>
+            {list.map((s) => (
+              <RibbonChip key={s.id} id={s.id} visible={s.visible} onToggle={() => toggle(s.id)} />
+            ))}
+          </SortableContext>
+        </DndContext>
+      </Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 2, mb: 0.75 }}>
+        {L("Так капсула выглядит на панели задач:", "This is how the capsule looks on the taskbar:")}
+      </Typography>
+      <Box sx={{ borderRadius: "10px", overflow: "hidden", border: `1px solid ${t.md.outlineVariant}`, height: 48, display: "flex", alignItems: "center", px: 1, bgcolor: tb?.light ? "#F3F3F3" : "#1C1C1E" }}>
+        <FitWidth>
+          <Band embedded height={48} />
+        </FitWidth>
+      </Box>
+    </Card>
+  );
+}
+
 export function TaskbarTab({ cfg }: { cfg: Config }) {
   const tbc = cfg.taskbar;
-  const labels = sensorLabels();
-  const move = (i: number, d: number) =>
-    updateConfig((c) => {
-      const a = c.taskbar.sensors;
-      const j = i + d;
-      if (j < 0 || j >= a.length) return;
-      [a[i], a[j]] = [a[j], a[i]];
-    });
   return (
     <Stack spacing={2}>
+      <RibbonEditor cfg={cfg} />
       <Card
         title={L("Встраивание в панель задач", "Taskbar integration")}
         subtitle={L(
@@ -91,22 +218,8 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
         </Alert>
       </Card>
 
-      <Card title={L("Датчики в капсуле", "Sensors in the capsule")} subtitle={L("Порядок — стрелками. Клик по датчикам открывает диспетчер процессов (htop).", "Reorder with the arrows. A click on the sensors opens the process manager (htop).")}>
-        {tbc.sensors.map((s, i) => (
-          <Stack key={s.id} direction="row" alignItems="center" spacing={1} sx={{ py: 0.25 }}>
-            <Typography variant="body2" sx={{ flex: 1 }}>
-              {labels[s.id]}
-            </Typography>
-            <IconButton size="small" disabled={i === 0} onClick={() => move(i, -1)}>
-              <ArrowUpwardRounded fontSize="small" />
-            </IconButton>
-            <IconButton size="small" disabled={i === tbc.sensors.length - 1} onClick={() => move(i, 1)}>
-              <ArrowDownwardRounded fontSize="small" />
-            </IconButton>
-            <Switch checked={s.visible} onChange={(e) => updateConfig((c) => (c.taskbar.sensors[i].visible = e.target.checked))} />
-          </Stack>
-        ))}
-        <Stack direction="row" spacing={2} sx={{ mt: 1.5 }} alignItems="center">
+      <Card title={L("Вид датчиков", "Sensor look")}>
+        <Stack direction="row" spacing={2} alignItems="center">
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Микро-график CPU", "CPU micro graph")}
           </Typography>
