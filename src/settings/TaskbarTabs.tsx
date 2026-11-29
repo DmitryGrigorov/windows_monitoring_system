@@ -273,6 +273,11 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
       <Card title={L("Вид", "Look")}>
         <SliderRow label={L("Размер шрифта", "Font size")} value={tbc.fontSize} min={9} max={16} unit=" px" onChange={(v) => updateConfig((c) => (c.taskbar.fontSize = v))} />
         <SliderRow label={L("Промежуток между датчиками", "Gap between sensors")} value={tbc.gap} min={4} max={28} unit=" px" onChange={(v) => updateConfig((c) => (c.taskbar.gap = v))} />
+        <SwitchRow
+          label={L("Разделители между блоками", "Dividers between blocks")}
+          checked={tbc.dividers}
+          onChange={(v) => updateConfig((c) => (c.taskbar.dividers = v))}
+        />
         <Stack direction="row" spacing={2} alignItems="center" sx={{ mt: 1 }}>
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Подложка", "Background")}

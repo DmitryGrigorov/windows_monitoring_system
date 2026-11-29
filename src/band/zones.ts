@@ -42,8 +42,9 @@ export function zoneDiff(now: Date, z: ClockZone): { diff: string; day: string; 
   };
 }
 
-export function dateText(now: Date, z: ClockZone, locale: string): string {
-  return new Intl.DateTimeFormat(locale, { timeZone: resolveZone(z.timeZone), weekday: "short", day: "numeric", month: "short" }).format(now);
+/** «вс, 29 нояб.»; `short` — «вс, 29» (when the date line also carries the zone badge). */
+export function dateText(now: Date, z: ClockZone, locale: string, short = false): string {
+  return new Intl.DateTimeFormat(locale, { timeZone: resolveZone(z.timeZone), weekday: "short", day: "numeric", ...(short ? {} : { month: "short" as const }) }).format(now);
 }
 
 /** Well-known city codes (RU / EN); others — the first three letters of the city name. */

@@ -159,6 +159,8 @@ export interface Config {
     gap: number;
     /** Background under the capsule: none — transparent like the taskbar, tonal — MD3 pill. */
     background: "none" | "tonal";
+    /** Thin vertical lines between the capsule blocks. */
+    dividers: boolean;
   };
   /** Hover cards above the capsule. */
   tooltip: {
@@ -269,6 +271,7 @@ export const DEFAULT_CONFIG: Config = {
     fontSize: 13,
     gap: 16,
     background: "none",
+    dividers: false,
   },
   tooltip: {
     enabled: true,

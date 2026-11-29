@@ -538,12 +538,18 @@ export function CoreHeatmap({ cores: rawCores }: { cores: number[] }) {
 
 export function Legend({ items }: { items: [string, string, string][] }) {
   const t = useTheme();
+  // Fixed grid (2 columns from 3 items up): name on the left, value right-aligned — nothing is clipped
+  // and the columns don't shift when numbers change.
+  const cols = items.length > 2 ? 2 : items.length;
   return (
-    <Box sx={{ display: "flex", flexWrap: "nowrap", overflow: "hidden", whiteSpace: "nowrap", gap: 1.25, mt: 0.75, fontSize: 11.5, color: t.md.onSurfaceVariant }}>
+    <Box sx={{ display: "grid", gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, columnGap: 2, rowGap: 0.25, mt: 0.75, fontSize: 11.5, color: t.md.onSurfaceVariant }}>
       {items.map(([c, n, v]) => (
-        <Box key={n} sx={{ display: "flex", alignItems: "center", gap: 0.5 }}>
-          <Box sx={{ width: 8, height: 8, borderRadius: "2px", bgcolor: c }} />
-          {n} {v}
+        <Box key={n} sx={{ display: "flex", alignItems: "center", gap: 0.75, minWidth: 0 }}>
+          <Box sx={{ width: 8, height: 8, borderRadius: "2px", bgcolor: c, flexShrink: 0 }} />
+          <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{n}</Box>
+          {v && (
+            <Box component="span" sx={{ ml: "auto", pl: 1, whiteSpace: "nowrap", color: t.md.onSurface, fontVariantNumeric: "tabular-nums" }}>{v}</Box>
+          )}
         </Box>
       ))}
     </Box>

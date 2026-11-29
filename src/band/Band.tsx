@@ -63,12 +63,13 @@ function speed(bps: number): string {
 }
 
 /** Two-line (or one-line) cell; `w` reserves the width of the value lines in ch. */
-/** `spread` — the top line stretches to the cell width (label left, value right). */
+/** `spread` — two columns: the first item of each line on the left, the last one pinned to the right edge. */
 function Cell({ top, bottom, w, oneLine, spread = false }: { top: ReactNode; bottom?: ReactNode; w: number; oneLine: boolean; spread?: boolean }) {
+  const cols = spread && !oneLine ? { "& > :last-child": { ml: "auto", textAlign: "right" } } : {};
   return (
     <Box sx={{ display: "flex", flexDirection: oneLine ? "row" : "column", justifyContent: "center", gap: oneLine ? 0.75 : 0, minWidth: `${w}ch`, lineHeight: 1.15, whiteSpace: "nowrap" }}>
-      <Box sx={{ display: "flex", alignItems: "center", justifyContent: spread && !oneLine ? "space-between" : "flex-start", gap: 0.5, fontSize: "1.08em", fontWeight: 600 }}>{top}</Box>
-      {bottom != null && <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "0.9em", opacity: 0.8 }}>{bottom}</Box>}
+      <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "1.08em", fontWeight: 600, ...cols }}>{top}</Box>
+      {bottom != null && <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "0.9em", opacity: 0.8, ...cols }}>{bottom}</Box>}
     </Box>
   );
 }
@@ -144,6 +145,7 @@ function Sensor({ id, m, cfg, oneLine }: { id: SensorId; m: Metrics | null; cfg:
         <Cell
           oneLine={oneLine}
           w={9}
+          spread
           top={
             <>
               <Label>CPU</Label>
@@ -165,6 +167,7 @@ function Sensor({ id, m, cfg, oneLine }: { id: SensorId; m: Metrics | null; cfg:
         <Cell
           oneLine={oneLine}
           w={9}
+          spread
           top={
             <>
               <Label>GPU</Label>
@@ -174,7 +177,7 @@ function Sensor({ id, m, cfg, oneLine }: { id: SensorId; m: Metrics | null; cfg:
           bottom={
             <>
               {cfg.taskbar.showTemps && <span style={{ color: tempColor(cfg, t, m?.gpu?.tempC), minWidth: "3.5ch", display: "inline-block" }}>{temp(m?.gpu?.tempC)}</span>}
-              <span style={{ minWidth: "6.5ch", display: "inline-block" }}>{m?.gpu && m.gpu.vramTotal > 0 ? `${gb(m.gpu.vramUsed)} ${L("ГБ", "GB")}` : ""}</span>
+              <span style={{ minWidth: "6.5ch", textAlign: "right", display: "inline-block" }}>{m?.gpu && m.gpu.vramTotal > 0 ? `${gb(m.gpu.vramUsed)} ${L("ГБ", "GB")}` : ""}</span>
             </>
           }
         />
@@ -385,7 +388,15 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
 
   const zones = capsuleZones(cfg);
   const locale = isEn() ? "en-US" : "ru-RU";
-  const blocks = cfg.taskbar.sensors.filter((s) => s.visible);
+  // Only blocks that actually render (Pomodoro hides when disabled / in a vertical taskbar) — so dividers never double up.
+  const blocks = cfg.taskbar.sensors.filter((s) => s.visible && (s.id !== "pomodoro" || (cfg.pomodoro.enabled && !vertical)));
+  const divider = (key: string) => (
+    <Box
+      key={key}
+      aria-hidden
+      sx={vertical ? { width: "50%", height: "1px", flexShrink: 0, bgcolor: alpha(fg, 0.22) } : { width: "1px", height: "50%", flexShrink: 0, bgcolor: alpha(fg, 0.22) }}
+    />
+  );
   const fs = cfg.taskbar.fontSize;
   const zoneStep = (dir: 1 | -1) => updateConfig((c) => (c.clocks.activeId = nextZoneId(c, dir)));
 
@@ -397,7 +408,8 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
     gap: `${cfg.taskbar.gap}px`,
     px: vertical ? 0.5 : 1,
     py: vertical ? 1 : 0,
-    borderRadius: 1.5,
+    // Square hover, like the taskbar's own buttons area between dividers.
+    borderRadius: 0,
     height: vertical ? "auto" : "100%",
     cursor: "default",
     transition: "background-color .15s",
@@ -415,7 +427,22 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
     transition: "opacity .15s",
     "&:hover": { opacity: 1, textDecoration: "underline", textUnderlineOffset: 3 },
   };
-  const tag = (z: (typeof zones)[number]) => (
+  // With seconds the time line is long: the code moves to the second line as a small tonal badge.
+  const badgeSx = {
+    all: "unset" as const,
+    cursor: "pointer",
+    fontSize: "0.72em",
+    fontWeight: 700,
+    letterSpacing: 0.4,
+    lineHeight: 1.35,
+    px: "5px",
+    borderRadius: "4px",
+    bgcolor: alpha(fg, 0.14),
+    transition: "background-color .15s",
+    "&:hover": { bgcolor: alpha(fg, 0.26) },
+  };
+  const badgeMode = cfg.taskbar.showSeconds && !oneLine && !vertical;
+  const tag = (z: (typeof zones)[number], badge = false) => (
     <Box
       component="button"
       title={`${zoneName(z)} — ${L("колесо мыши или клик: следующий пояс", "mouse wheel or click: next time zone")}`}
@@ -423,7 +450,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
         e.stopPropagation();
         zoneStep(1);
       }}
-      sx={tagSx}
+      sx={badge ? badgeSx : tagSx}
     >
       {zoneCode(z, isEn(), now)}
     </Box>
@@ -451,7 +478,8 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
       }}
     >
       {/* Blocks in the order of Settings → Taskbar → Capsule ribbon */}
-      {blocks.map((b) =>
+      {blocks.map((b, i) => [
+        cfg.taskbar.dividers && i > 0 ? divider(`div-${b.id}`) : null,
         b.id === "time" ? (
           <Fragment key="time">
           <Box
@@ -483,9 +511,16 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
               <Box sx={{ display: "flex", flexDirection: oneLine ? "row" : "column", alignItems: vertical ? "center" : "flex-start", gap: oneLine ? 1 : 0, lineHeight: 1.15 }}>
                 <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
                   <Box sx={{ fontSize: oneLine || vertical ? "1em" : "1.2em", fontWeight: 600, minWidth: timeW }}>{timeText(now, zones[0], cfg.taskbar.hour12, cfg.taskbar.showSeconds)}</Box>
-                  {!vertical && tag(zones[0])}
+                  {!vertical && !badgeMode && tag(zones[0])}
                 </Box>
-                {cfg.taskbar.showDate && !vertical && <Box sx={{ opacity: 0.8, whiteSpace: "nowrap", fontSize: "0.92em" }}>{dateText(now, zones[0], locale)}</Box>}
+                {badgeMode ? (
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 0.75, whiteSpace: "nowrap", fontSize: "0.92em" }}>
+                    {cfg.taskbar.showDate && <Box sx={{ opacity: 0.8 }}>{dateText(now, zones[0], locale, true)}</Box>}
+                    {tag(zones[0], true)}
+                  </Box>
+                ) : (
+                  cfg.taskbar.showDate && !vertical && <Box sx={{ opacity: 0.8, whiteSpace: "nowrap", fontSize: "0.92em" }}>{dateText(now, zones[0], locale)}</Box>
+                )}
               </Box>
             )}
           </Box>
@@ -497,7 +532,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
             <Sensor id={b.id} m={m} cfg={cfg} oneLine={oneLine || vertical} />
           </SensorZone>
         ),
-      )}
+      ])}
     </Box>
   );
 }
