@@ -313,9 +313,11 @@ npm run release
 
 The finished files are copied to the `release\` folder in the project root:
 
-- `Material HUD_0.2.3_x64-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
-- `Material HUD_0.2.3_x64_en-US.msi` — MSI;
-- `Material HUD (portable).exe` — portable exe, no installation needed.
+- `MaterialHUD-<version>-setup.exe` — installer (per-user, with the WebView2 bootstrapper embedded);
+- `MaterialHUD-<version>-x64.msi` — MSI;
+- `MaterialHUD-<version>-portable.exe` — portable exe, no installation needed.
+
+Only the current version is kept there: the script removes older installers from `release\` and from the Tauri bundle folders.
 
 `npm run tauri build` builds the same thing but leaves the files only in `src-tauri\target\release\` (exe) and `src-tauri\target\release\bundle\` (installers).
 

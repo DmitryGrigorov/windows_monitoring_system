@@ -17,7 +17,7 @@ The user writes in Russian. Answer in Russian.
 | Release | `npm run release`. This runs `tauri build` and then `scripts/collect-release.mjs`, which copies the portable exe, the NSIS and the MSI into `./release` |
 
 - **Before `npm run release`, Material HUD must not be running.** The running `target/release/material-hud.exe` or `release/*.exe` is locked, and the build or the copy fails with EPERM. Ask the user to close it via tray → "Выход"/"Quit". Killing the process yourself is blocked by the permission settings.
-- `collect-release.mjs` deletes the *files* inside `release/`, not the folder itself, because the folder is often open in Explorer.
+- `collect-release.mjs` deletes the *files* inside `release/`, not the folder itself, because the folder is often open in Explorer. It keeps **only the current version** (the user asked for this), named like the GitHub assets — `MaterialHUD-<version>-setup.exe`, `-x64.msi`, `-portable.exe` — and also deletes older installers from `target/release/bundle/{nsis,msi}` (`tauri build` never cleans them). So `gh release create vX.Y.Z release/*.exe release/*.msi` uploads exactly the right three files.
 - Git: `https://github.com/DmitryGrigorov/windows_monitoring_system`, branch `main`. **The repository is public:** never commit `release/`, `aida/`, personal paths or anything from `%APPDATA%`. Releases go to GitHub Releases (`gh release create vX.Y.Z release/*`), and only when the user asks.
 
 ## Checking in the running application (CDP)
