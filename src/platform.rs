@@ -1,0 +1,174 @@
+//! Windows-специфика: трей, автозапуск, единственный экземпляр, часовой пояс системы.
+use crate::i18n::t;
+use std::sync::mpsc::{channel, Receiver};
+use tray_icon::menu::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+/* ───────────────────────────── трей ───────────────────────────── */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    Settings,
+    Autostart,
+    Quit,
+}
+
+pub struct Tray {
+    icon: TrayIcon,
+    menu: Menu,
+    settings: MenuItem,
+    autostart: CheckMenuItem,
+    quit: MenuItem,
+    pub rx: Receiver<TrayAction>,
+    lang_en: Option<bool>,
+}
+
+pub fn icon_rgba(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
+    let img = image::load_from_memory(bytes).expect("icon").into_rgba8();
+    let (w, h) = img.dimensions();
+    (img.into_raw(), w, h)
+}
+
+impl Tray {
+    /// Создаётся после старта цикла событий (на главном потоке).
+    pub fn new(ctx: egui::Context) -> Option<Self> {
+        let settings = MenuItem::with_id("settings", t("Настройки…"), true, None);
+        let autostart = CheckMenuItem::with_id("autostart", t("Автозапуск с Windows"), true, autostart_enabled(), None);
+        let quit = MenuItem::with_id("quit", t("Выход"), true, None);
+        let menu = Menu::new();
+        menu.append_items(&[&settings, &PredefinedMenuItem::separator(), &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        let (rgba, w, h) = icon_rgba(include_bytes!("../assets/tray.png"));
+        let icon = TrayIconBuilder::new()
+            .with_menu(Box::new(menu.clone()))
+            .with_menu_on_left_click(false)
+            .with_tooltip(t("Material HUD — системный монитор"))
+            .with_icon(tray_icon::Icon::from_rgba(rgba, w, h).ok()?)
+            .build()
+            .ok()?;
+
+        // События трея приходят в обработчики на главном потоке — пересылаем в канал и будим UI.
+        let (tx, rx) = channel();
+        let tx_menu = std::sync::Mutex::new(tx.clone());
+        let c1 = ctx.clone();
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
+            let a = match e.id().as_ref() {
+                "settings" => TrayAction::Settings,
+                "autostart" => TrayAction::Autostart,
+                "quit" => TrayAction::Quit,
+                _ => return,
+            };
+            let _ = tx_menu.lock().unwrap().send(a);
+            c1.request_repaint();
+        })));
+        let tx_icon = std::sync::Mutex::new(tx);
+        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                let _ = tx_icon.lock().unwrap().send(TrayAction::Settings);
+                ctx.request_repaint();
+            }
+        }));
+        Some(Self { icon, menu, settings, autostart, quit, rx, lang_en: None })
+    }
+
+    pub fn set_autostart(&self, v: bool) {
+        self.autostart.set_checked(v);
+    }
+
+    /// Переводит подписи, если язык поменялся.
+    pub fn set_lang(&mut self, en: bool) {
+        if self.lang_en == Some(en) {
+            return;
+        }
+        self.lang_en = Some(en);
+        self.settings.set_text(t("Настройки…"));
+        self.autostart.set_text(t("Автозапуск с Windows"));
+        self.quit.set_text(t("Выход"));
+        let _ = self.icon.set_tooltip(Some(t("Material HUD — системный монитор")));
+    }
+
+    /// Меню трея у курсора — по правому щелчку на капсуле. Вызывать на главном потоке;
+    /// выбранный пункт приходит тем же обработчиком `MenuEvent`.
+    pub fn popup(&self, hwnd: isize) {
+        if hwnd != 0 {
+            unsafe {
+                self.menu.show_context_menu_for_hwnd(hwnd, None);
+            }
+        }
+    }
+}
+
+/* ───────────────────────────── автозапуск ───────────────────────────── */
+
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Своё имя: запись версии на Tauri («Material HUD») не затрагивается.
+const RUN_NAME: &str = "MaterialHudNative";
+
+pub fn autostart_enabled() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|k| k.get_value::<String, _>(RUN_NAME)).is_ok()
+}
+
+/// Запись в HKCU\…\Run: старт тихо, сразу в трей (`--autostart`).
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    let key = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE).map_err(|e| e.to_string())?;
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        key.set_value(RUN_NAME, &format!("\"{}\" --autostart", exe.display())).map_err(|e| e.to_string())
+    } else {
+        match key.delete_value(RUN_NAME) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+/* ───────────────────────────── единственный экземпляр ───────────────────────────── */
+
+use windows::core::w;
+use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE};
+
+/// true — мы первый экземпляр. Иначе просим первый открыть настройки и выходим.
+pub fn claim_single_instance() -> bool {
+    unsafe {
+        // мьютекс живёт до конца процесса
+        let _m = CreateMutexW(None, false, w!("Local\\MaterialHudNative.SingleInstance"));
+        if GetLastError() != ERROR_ALREADY_EXISTS {
+            return true;
+        }
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\MaterialHudNative.ShowSettings")) {
+            let _ = SetEvent(ev);
+        }
+        false
+    }
+}
+
+/// Поток ждёт сигнала от повторного запуска и вызывает `on_signal`.
+pub fn listen_second_instance(on_signal: impl Fn() + Send + 'static) {
+    let Ok(ev) = (unsafe { CreateEventW(None, false, false, w!("Local\\MaterialHudNative.ShowSettings")) }) else { return };
+    let ev = ev.0 as usize;
+    std::thread::spawn(move || loop {
+        unsafe { WaitForSingleObject(windows::Win32::Foundation::HANDLE(ev as *mut _), INFINITE) };
+        on_signal();
+    });
+}
+
+/* ───────────────────────────── окно и система ───────────────────────────── */
+
+pub fn hwnd_of(h: &impl raw_window_handle::HasWindowHandle) -> isize {
+    match h.window_handle().map(|w| w.as_raw()) {
+        Ok(raw_window_handle::RawWindowHandle::Win32(w)) => w.hwnd.get(),
+        _ => 0,
+    }
+}
+
+/// Имя часового пояса Windows («Russian Standard Time»).
+pub fn time_zone_key() -> String {
+    use winreg::enums::HKEY_LOCAL_MACHINE;
+    winreg::RegKey::predef(HKEY_LOCAL_MACHINE)
+        .open_subkey(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation")
+        .and_then(|k| k.get_value::<String, _>("TimeZoneKeyName"))
+        .unwrap_or_default()
+}

@@ -1,0 +1,205 @@
+//! Настройки: `%APPDATA%\com.materialhud.native\config.json` (camelCase, `#[serde(default)]` везде).
+//! Папка своя — конфиг версии на Tauri (`com.materialhud.desktop`) не затрагивается.
+//! Новое поле: добавь в структуру с дефолтом — старые файлы читаются.
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const APP_ID: &str = "com.materialhud.native";
+
+/// Блоки ленты капсулы; порядок и видимость — в `taskbar.sensors`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SensorId {
+    Time,
+    Cpu,
+    Gpu,
+    Ram,
+    Power,
+    Net,
+    Disk,
+}
+
+pub const SENSOR_IDS: [SensorId; 7] = [SensorId::Time, SensorId::Cpu, SensorId::Gpu, SensorId::Ram, SensorId::Power, SensorId::Disk, SensorId::Net];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SensorSlot {
+    pub id: SensorId,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct System {
+    /// "ru" | "en"
+    pub language: String,
+    /// Период опроса метрик.
+    pub interval_ms: u64,
+}
+
+impl Default for System {
+    fn default() -> Self {
+        // По умолчанию русский, как в версии на Tauri; язык Windows не используется (так просил автор).
+        Self { language: "ru".into(), interval_ms: 1000 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Thresholds {
+    pub temp_warn: f32,
+    pub temp_crit: f32,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Self { temp_warn: 75.0, temp_crit: 90.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Theme {
+    /// Seed-цвет Material You.
+    pub seed: String,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self { seed: "#3F51B5".into() }
+    }
+}
+
+/// Капсула в панели задач Windows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Taskbar {
+    pub enabled: bool,
+    /// auto — левый край, когда панель Windows 11 по центру, иначе слева от трея.
+    pub position: String,
+    /// Отступ от края / трея, логические пиксели.
+    pub offset: f32,
+    pub sensors: Vec<SensorSlot>,
+    /// Микро-график CPU рядом с числом: "breakdown" | "spark" | "none".
+    pub cpu_graph: String,
+    pub show_temps: bool,
+    pub show_date: bool,
+    pub show_seconds: bool,
+    pub hour12: bool,
+    pub font: String,
+    pub font_size: f32,
+    /// Тонкие вертикальные линии между блоками капсулы.
+    pub dividers: bool,
+    /// Линии и по внешним краям капсулы (отделяют её от значков самой панели задач).
+    pub edge_dividers: bool,
+    /// Вид разделителя: прозрачность в % (10–60) и длина в % толщины панели (30–100).
+    pub divider_opacity: f32,
+    pub divider_length: f32,
+}
+
+impl Default for Taskbar {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: "auto".into(),
+            offset: 8.0,
+            sensors: SENSOR_IDS.iter().map(|id| SensorSlot { id: *id, visible: *id != SensorId::Disk }).collect(),
+            cpu_graph: "breakdown".into(),
+            show_temps: true,
+            show_date: true,
+            show_seconds: false,
+            hour12: false,
+            font: "Segoe UI".into(),
+            font_size: 13.0,
+            dividers: false,
+            edge_dividers: true,
+            divider_opacity: 22.0,
+            divider_length: 50.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppConfig {
+    pub system: System,
+    pub thresholds: Thresholds,
+    pub theme: Theme,
+    pub taskbar: Taskbar,
+}
+
+impl AppConfig {
+    /// Разбор JSON с подстановкой значений по умолчанию.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        let mut cfg: AppConfig = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        // блоки, появившиеся в новой версии, дописываются в конец ленты
+        for id in SENSOR_IDS {
+            if !cfg.taskbar.sensors.iter().any(|s| s.id == id) {
+                cfg.taskbar.sensors.push(SensorSlot { id, visible: false });
+            }
+        }
+        if cfg.taskbar.font.trim().is_empty() {
+            cfg.taskbar.font = Taskbar::default().font;
+        }
+        cfg.system.interval_ms = cfg.system.interval_ms.clamp(250, 10_000);
+        Ok(cfg)
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+}
+
+pub fn data_dir() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let dir = base.join(APP_ID);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn config_path() -> PathBuf {
+    data_dir().join("config.json")
+}
+
+/// Загрузка: при первом запуске создаём файл с настройками по умолчанию.
+pub fn load() -> AppConfig {
+    let path = config_path();
+    match std::fs::read_to_string(&path) {
+        Ok(text) => AppConfig::from_json(&text).unwrap_or_default(),
+        Err(_) => {
+            let cfg = AppConfig::default();
+            save(&cfg);
+            cfg
+        }
+    }
+}
+
+/// Атомарная запись: во временный файл, затем переименование.
+pub fn save(cfg: &AppConfig) {
+    let path = config_path();
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, cfg.to_json()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_file_gets_defaults_and_missing_blocks() {
+        let cfg = AppConfig::from_json(r#"{"taskbar":{"dividers":true,"sensors":[{"id":"cpu","visible":true}]}}"#).unwrap();
+        assert!(cfg.taskbar.dividers);
+        assert_eq!(cfg.taskbar.font_size, 13.0);
+        assert_eq!(cfg.taskbar.sensors.len(), SENSOR_IDS.len());
+        assert_eq!(cfg.taskbar.sensors[0], SensorSlot { id: SensorId::Cpu, visible: true });
+        assert!(!cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Time).unwrap().visible);
+    }
+
+    #[test]
+    fn round_trip() {
+        let cfg = AppConfig::default();
+        assert_eq!(AppConfig::from_json(&cfg.to_json()).unwrap(), cfg);
+    }
+}

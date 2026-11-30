@@ -1,0 +1,128 @@
+//! Форматирование значений капсулы: скорости, гигабайты, время, дата, код часового пояса.
+use crate::i18n::{is_en, t};
+use chrono::{DateTime, Datelike, Local, Offset, Timelike};
+
+pub const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+pub const MB: f64 = 1024.0 * 1024.0;
+
+/// Неразрывный пробел между числом и единицей: строка не переносится и не «прыгает».
+const NBSP: char = '\u{00A0}';
+
+pub fn gb(bytes: u64, digits: usize) -> String {
+    format!("{:.*}", digits, bytes as f64 / GB)
+}
+
+/// Полные единицы («25 КБ/с»): одиночные буквы («25К») читались плохо.
+pub fn speed(bps: f64) -> String {
+    if bps >= MB {
+        format!("{:.1}{NBSP}{}", bps / MB, t("МБ/с"))
+    } else if bps >= 1024.0 {
+        format!("{:.0}{NBSP}{}", bps / 1024.0, t("КБ/с"))
+    } else {
+        format!("{:.0}{NBSP}{}", bps.max(0.0), t("Б/с"))
+    }
+}
+
+/// «55°»; без показания — «—°».
+pub fn temp(c: Option<f32>) -> String {
+    match c {
+        Some(c) if c > 1.0 => format!("{:.0}°", c),
+        _ => "—°".into(),
+    }
+}
+
+pub fn time_text(now: &DateTime<Local>, hour12: bool, seconds: bool) -> String {
+    let (h, m, s) = (now.hour(), now.minute(), now.second());
+    let sec = if seconds { format!(":{s:02}") } else { String::new() };
+    if hour12 {
+        let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+        format!("{h12}:{m:02}{sec}{NBSP}{}", if h < 12 { "AM" } else { "PM" })
+    } else {
+        format!("{h:02}:{m:02}{sec}")
+    }
+}
+
+const WD_RU: [&str; 7] = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+const WD_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MON_RU: [&str; 12] = ["янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.", "дек."];
+const MON_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// «вс, 29 нояб.» / «Sun, Nov 29»; `short` — «вс, 29» (когда в строке даты ещё и код пояса).
+pub fn date_text(now: &DateTime<Local>, short: bool) -> String {
+    let wd = now.weekday().num_days_from_monday() as usize;
+    let mon = now.month0() as usize;
+    let day = now.day();
+    match (is_en(), short) {
+        (true, true) => format!("{}, {day}", WD_EN[wd]),
+        (true, false) => format!("{}, {} {day}", WD_EN[wd], MON_EN[mon]),
+        (false, true) => format!("{}, {day}", WD_RU[wd]),
+        (false, false) => format!("{}, {day}{NBSP}{}", WD_RU[wd], MON_RU[mon]),
+    }
+}
+
+/// Коды для поясов Windows, которые однозначно называют один город (RU / EN). Сборные пояса
+/// («FLE Standard Time» — Хельсинки, Киев, Рига, София…) кода не получают: честного кода
+/// для них нет, показывается смещение от UTC.
+const CODES: &[(&str, &str, &str)] = &[
+    ("Russian Standard Time", "МСК", "MSK"),
+    ("Belarus Standard Time", "МИН", "MSQ"),
+    ("Turkey Standard Time", "СТМ", "IST"),
+    ("Ekaterinburg Standard Time", "ЕКБ", "YEK"),
+    ("Novosibirsk Standard Time", "НСК", "NSK"),
+    ("Vladivostok Standard Time", "ВЛД", "VVO"),
+    ("Tokyo Standard Time", "ТОК", "TYO"),
+    ("UTC", "UTC", "UTC"),
+];
+
+/// «UTC+2», «UTC−3:30» — честный код для пояса без известного города.
+pub fn utc_offset_code(offset_min: i32) -> String {
+    let a = offset_min.abs();
+    let frac = if a % 60 != 0 { format!(":{:02}", a % 60) } else { String::new() };
+    format!("UTC{}{}{frac}", if offset_min >= 0 { '+' } else { '−' }, a / 60)
+}
+
+/// Короткий код часового пояса Windows для капсулы: «МСК», «NYC», иначе смещение от UTC.
+/// Тихий текст рядом со временем — без названий городов и без плашек.
+pub fn zone_code(now: &DateTime<Local>) -> String {
+    let key = crate::platform::time_zone_key();
+    match CODES.iter().find(|(k, _, _)| k.eq_ignore_ascii_case(&key)) {
+        Some((_, ru, en)) => (if is_en() { en } else { ru }).to_string(),
+        None => utc_offset_code(now.offset().fix().local_minus_utc() / 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn speeds() {
+        crate::i18n::set_lang("en");
+        assert_eq!(speed(0.0), "0\u{a0}B/s");
+        assert_eq!(speed(25.0 * 1024.0), "25\u{a0}KB/s");
+        assert_eq!(speed(3.25 * MB), "3.2\u{a0}MB/s");
+    }
+
+    #[test]
+    fn offsets() {
+        assert_eq!(utc_offset_code(120), "UTC+2");
+        assert_eq!(utc_offset_code(-210), "UTC−3:30");
+        assert_eq!(utc_offset_code(0), "UTC+0");
+    }
+
+    #[test]
+    fn clock() {
+        let d = Local.with_ymd_and_hms(2026, 11, 29, 0, 5, 9).unwrap();
+        assert_eq!(time_text(&d, false, false), "00:05");
+        assert_eq!(time_text(&d, false, true), "00:05:09");
+        assert_eq!(time_text(&d, true, false), "12:05\u{a0}AM");
+    }
+
+    #[test]
+    fn temps_and_gb() {
+        assert_eq!(temp(Some(54.6)), "55°");
+        assert_eq!(temp(None), "—°");
+        assert_eq!(gb(14_066_253_824, 1), "13.1");
+    }
+}
