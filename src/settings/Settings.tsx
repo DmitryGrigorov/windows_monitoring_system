@@ -810,6 +810,26 @@ function NavItem({ active, onClick, icon, label }: { active: boolean; onClick: (
   );
 }
 
+/** App version at the bottom of the rail, always visible; a newer release shows as a link to the Updates card. */
+function RailVersion({ skipped, onOpen }: { skipped: string; onOpen: () => void }) {
+  const t = useTheme();
+  const st = useUpdateState();
+  if (!st) return null;
+  const newer = st.newer && !!st.latest && st.latest !== skipped;
+  return (
+    <Box sx={{ px: 1.5, pb: 0.5, fontSize: 12, lineHeight: 1.4, color: t.md.onSurfaceVariant, flexShrink: 0, userSelect: "text" }}>
+      <Box>
+        Material HUD <b style={{ color: t.md.onSurface, fontVariantNumeric: "tabular-nums" }}>{st.current}</b>
+      </Box>
+      {newer && (
+        <Box component="button" onClick={onOpen} sx={{ all: "unset", cursor: "pointer", color: t.md.primary, "&:hover": { textDecoration: "underline" }, "&:focus-visible": { outline: `2px solid ${t.md.primary}`, outlineOffset: 2, borderRadius: 4 } }}>
+          {L(`Доступна версия ${st.latest}`, `Version ${st.latest} is available`)}
+        </Box>
+      )}
+    </Box>
+  );
+}
+
 export default function Settings() {
   const [cfg, loaded] = useConfig();
   const [tab, setTab] = useState(0);
@@ -845,6 +865,8 @@ export default function Settings() {
         {item(5, <TextFieldsIcon />, L("Шрифт и макет", "Font and layout"))}
         <Box sx={{ height: 12, flexShrink: 0 }} />
         {item(6, <KeyboardIcon />, L("Система и клавиши", "System and hotkeys"))}
+        <Box sx={{ flex: 1, minHeight: 8 }} />
+        <RailVersion skipped={cfg.system.updates.skipped} onOpen={() => setTab(6)} />
       </Box>
       <Box sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 2, display: "grid", gridTemplateColumns: single ? "minmax(0, 1fr)" : "minmax(0, 1fr) 400px", gap: 2, alignItems: "start", userSelect: "text" }}>
         <Box>
