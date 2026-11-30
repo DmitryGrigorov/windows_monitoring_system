@@ -507,12 +507,15 @@ export default function Monitor() {
   return (
     <Box sx={{ height: "100vh", display: "flex", bgcolor: t.md.surface, color: t.md.onSurface }}>
       <Box sx={{ width: 232, flexShrink: 0, p: 1, display: "flex", flexDirection: "column", gap: 0.25, borderRight: `1px solid ${t.md.outlineVariant}`, bgcolor: t.md.surfaceContainerLow, overflowY: "auto" }}>
-        <RailItem active={tab === "cpu"} onClick={() => setTab("cpu")} title={L("Процессор", "Processor")} value={m ? `${Math.round(m.cpu.usage)}% · ${temp(m.cpu.tempC)}` : "—"} data={h.cpu} color={t.md.primary} />
+        <RailItem active={tab === "cpu"} onClick={() => setTab("cpu")} title={L("Процессор", "Processor")} value={m ? (m.cpu.tempC != null || m.sensors.lhm ? `${Math.round(m.cpu.usage)}% · ${temp(m.cpu.tempC)}` : `${Math.round(m.cpu.usage)}%`) : "—"} data={h.cpu} color={t.md.primary} />
         {(!m || g) && <RailItem active={tab === "gpu"} onClick={() => setTab("gpu")} title={L("Видеокарта", "Graphics")} value={g ? `${Math.round(g.usage)}% · ${temp(g.tempC)}` : "—"} data={h.gpu} color={t.md.tertiary} />}
         <RailItem active={tab === "ram"} onClick={() => setTab("ram")} title={L("Память", "Memory")} value={m ? `${gb(m.memory.inUse)} / ${gb(m.memory.total, 0)} ${L("ГБ", "GB")}` : "—"} data={h.pressure} color={t.md.good} />
         <RailItem active={tab === "net"} onClick={() => setTab("net")} title={L("Сеть", "Network")} value={m ? `↓ ${rate(m.net.rxBps)}` : "—"} data={h.rx} color={t.md.primary} max={netMax} />
         <RailItem active={tab === "disk"} onClick={() => setTab("disk")} title={L("Диск", "Disk")} value={m ? `${rate(m.disk.readBps + m.disk.writeBps)}` : "—"} data={h.diskW.map((v, i) => v + (h.diskR[i] ?? 0))} color={t.md.io} max={diskMax} />
-        <RailItem active={tab === "power"} onClick={() => setTab("power")} title={L("Потребление", "Power")} value={total != null ? `${Math.round(total)} ${L("Вт", "W")}` : "—"} data={powerHist} color={t.md.warn} max={Math.max(1, ...powerHist) * 1.15} />
+        {/* No power sensors (no AIDA64 / LibreHardwareMonitor, no battery): nothing to show — hidden unless already open. */}
+        {(total != null || m?.sensors.lhm || tab === "power") && (
+          <RailItem active={tab === "power"} onClick={() => setTab("power")} title={L("Потребление", "Power")} value={total != null ? `${Math.round(total)} ${L("Вт", "W")}` : "—"} data={powerHist} color={t.md.warn} max={Math.max(1, ...powerHist) * 1.15} />
+        )}
         <Box sx={{ height: "1px", bgcolor: t.md.outlineVariant, my: 0.75, mx: 1 }} />
         <RailItem active={tab === "processes"} onClick={() => setTab("processes")} title={L("Процессы", "Processes")} value={m ? L(`${m.cpu.processes} процессов`, `${m.cpu.processes} processes`) : "—"} />
         {m && (
