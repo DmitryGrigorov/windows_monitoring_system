@@ -334,7 +334,7 @@ function MonitorCard({ cfg, m }: { cfg: Config; m: Metrics | null }) {
         {g && <Box title={g.name}>{shortHw(g.name)}</Box>}
       </Box>
       <Box sx={{ display: "grid", gridTemplateColumns: g ? "1fr 1fr 1fr" : "1fr 1fr", gap: 0.75 }}>
-        <Tile label="CPU" value={`${Math.round(m.cpu.usage)}%`} sub={temp(m.cpu.tempC)} subColor={tempCol(cfg, t, m.cpu.tempC)} data={h.cpu} color={t.md.primary} />
+        <Tile label="CPU" value={`${Math.round(m.cpu.usage)}%`} sub={m.cpu.tempC != null || m.sensors.lhm ? temp(m.cpu.tempC) : ""} subColor={tempCol(cfg, t, m.cpu.tempC)} data={h.cpu} color={t.md.primary} />
         {g && <Tile label="GPU" value={`${Math.round(g.usage)}%`} sub={temp(g.tempC)} subColor={tempCol(cfg, t, g.tempC)} data={h.gpu} color={t.md.tertiary} />}
         <Tile label="RAM" value={`${Math.round(memPct)}%`} sub={pressureText} subColor={pressureCol} data={h.pressure} color={pressureCol} />
       </Box>
@@ -342,7 +342,11 @@ function MonitorCard({ cfg, m }: { cfg: Config; m: Metrics | null }) {
       {mc.details && (
         <>
           <Label>{L("Подробно", "Details")}</Label>
-          <KV k={L("CPU: частота · мощность", "CPU: clock · power")} v={`${fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, " GHz")} · ${fmt(m.cpu.powerW, 0, " W")}`} />
+          {m.cpu.powerW != null || m.sensors.lhm ? (
+            <KV k={L("CPU: частота · мощность", "CPU: clock · power")} v={`${fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, " GHz")} · ${fmt(m.cpu.powerW, 0, " W")}`} />
+          ) : (
+            <KV k={L("CPU: частота", "CPU: clock")} v={fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, " GHz")} />
+          )}
           {g && <KV k={L("GPU: частота · мощность", "GPU: clock · power")} v={`${fmt(g.coreClockMhz, 0, " MHz")} · ${fmt(g.powerW, 0, " W")}`} />}
           {g && <KV k={L("GPU: горячая точка · вентилятор", "GPU: hot spot · fan")} v={`${fmt(g.hotspotC, 0, "°C")} · ${fanText(g.fanRpm, g.fanPct)}`} color={tempCol(cfg, t, g.hotspotC)} />}
           {g && g.vramTotal > 0 && <KV k="VRAM" v={`${gb(g.vramUsed)} / ${gb(g.vramTotal)} ${L("ГБ", "GB")}`} />}
@@ -630,7 +634,13 @@ function SensorCard({ kind, cfg, m }: { kind: PreviewKind; cfg: Config; m: Metri
             hw={m.cpu.name}
             value={`${Math.round(m.cpu.usage)}`}
             unit="%"
-            sub={`${temp(m.cpu.tempC)} · ${fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, L(" ГГц", " GHz"))} · ${fmt(m.cpu.powerW, 0, W)}`}
+            sub={[
+              m.cpu.tempC != null || m.sensors.lhm ? temp(m.cpu.tempC) : null,
+              fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, L(" ГГц", " GHz")),
+              m.cpu.powerW != null || m.sensors.lhm ? fmt(m.cpu.powerW, 0, W) : null,
+            ]
+              .filter(Boolean)
+              .join(" · ")}
             subColor={tempCol(cfg, t, m.cpu.tempC)}
           />
           <AreaChart data={h.cpu} color={t.md.primary} height={40} />

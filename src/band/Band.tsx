@@ -161,10 +161,13 @@ function Sensor({ id, m, cfg, oneLine, vertical = false }: { id: SensorId; m: Me
   const t = useTheme();
   const pomo = usePomodoro();
   const now = useNow();
+  // CPU temperature / power come only from AIDA64 or LibreHardwareMonitor: without a source the
+  // labels are hidden instead of showing dashes. (Before the first sample: assume present, no jump.)
+  const cpuSensors = m ? m.sensors.lhm || m.cpu.tempC != null : true;
   if (vertical) {
     switch (id) {
       case "cpu":
-        return <VCell label="CPU" value={m ? `${Math.round(m.cpu.usage)}%` : "—"} sub={cfg.taskbar.showTemps ? temp(m?.cpu.tempC) : undefined} subColor={tempColor(cfg, t, m?.cpu.tempC)} />;
+        return <VCell label="CPU" value={m ? `${Math.round(m.cpu.usage)}%` : "—"} sub={cfg.taskbar.showTemps && cpuSensors ? temp(m?.cpu.tempC) : undefined} subColor={tempColor(cfg, t, m?.cpu.tempC)} />;
       case "gpu":
         if (m && !m.gpu) return null;
         return <VCell label="GPU" value={m?.gpu ? `${Math.round(m.gpu.usage)}%` : "—"} sub={cfg.taskbar.showTemps ? temp(m?.gpu?.tempC) : undefined} subColor={tempColor(cfg, t, m?.gpu?.tempC)} />;
@@ -201,7 +204,7 @@ function Sensor({ id, m, cfg, oneLine, vertical = false }: { id: SensorId; m: Me
           }
           bottom={
             <>
-              {cfg.taskbar.showTemps && <span style={{ color: tempColor(cfg, t, m?.cpu.tempC), minWidth: "3.5ch", display: "inline-block" }}>{temp(m?.cpu.tempC)}</span>}
+              {cfg.taskbar.showTemps && cpuSensors && <span style={{ color: tempColor(cfg, t, m?.cpu.tempC), minWidth: "3.5ch", display: "inline-block" }}>{temp(m?.cpu.tempC)}</span>}
               {cfg.taskbar.cpuGraph === "breakdown" && <CpuBar m={m} />}
               {cfg.taskbar.cpuGraph === "spark" && <Spark m={m} />}
             </>
@@ -455,14 +458,19 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
   const zones = capsuleZones(cfg);
   const locale = isEn() ? "en-US" : "ru-RU";
   // Only blocks that actually render (Pomodoro hides when disabled / in a vertical taskbar) — so dividers never double up.
-  const blocks = cfg.taskbar.sensors.filter((s) => s.visible && (s.id !== "pomodoro" || (cfg.pomodoro.enabled && !vertical)));
+  // The power block needs CPU power (AIDA64 / LibreHardwareMonitor) or a battery: without them it is hidden.
+  const hasPower = !m || m.sensors.lhm || m.power.systemW != null || m.power.batteryW != null;
+  const blocks = cfg.taskbar.sensors.filter((s) => s.visible && (s.id !== "pomodoro" || (cfg.pomodoro.enabled && !vertical)) && (s.id !== "power" || embedded || hasPower));
+  const divLen = `${Math.min(100, Math.max(30, cfg.taskbar.dividerLength ?? 50))}%`;
+  const divColor = alpha(fg, Math.min(60, Math.max(10, cfg.taskbar.dividerOpacity ?? 22)) / 100);
   const divider = (key: string) => (
     <Box
       key={key}
       aria-hidden
-      sx={vertical ? { width: "50%", height: "1px", flexShrink: 0, bgcolor: alpha(fg, 0.22) } : { width: "1px", height: "50%", flexShrink: 0, bgcolor: alpha(fg, 0.22) }}
+      sx={vertical ? { width: divLen, height: "1px", flexShrink: 0, bgcolor: divColor } : { width: "1px", height: divLen, flexShrink: 0, bgcolor: divColor }}
     />
   );
+  const edges = cfg.taskbar.dividers && cfg.taskbar.edgeDividers && blocks.length > 0;
   const fs = cfg.taskbar.fontSize;
   const zoneStep = (dir: 1 | -1) => updateConfig((c) => (c.clocks.activeId = nextZoneId(c, dir)));
 
@@ -532,6 +540,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
         ...(cfg.taskbar.background === "tonal" && { bgcolor: alpha(t.md.surfaceContainerHigh, 0.85), borderRadius: 2, my: "4px", height: vertical ? "auto" : embedded ? height - 8 : "calc(100vh - 8px)" }),
       }}
     >
+      {edges && divider("div-start")}
       {/* Blocks in the order of Settings → Taskbar → Capsule ribbon */}
       {blocks.map((b, i) => [
         cfg.taskbar.dividers && i > 0 ? divider(`div-${b.id}`) : null,
@@ -588,6 +597,7 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
           </SensorZone>
         ),
       ])}
+      {edges && divider("div-end")}
     </Box>
   );
 }

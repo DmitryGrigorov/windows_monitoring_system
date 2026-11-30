@@ -163,6 +163,11 @@ export interface Config {
     background: "none" | "tonal";
     /** Thin vertical lines between the capsule blocks. */
     dividers: boolean;
+    /** Lines at the outer edges of the capsule too (they separate it from the taskbar's own icons). */
+    edgeDividers: boolean;
+    /** Divider look: opacity in % (10–60) and length in % of the taskbar thickness (30–100). */
+    dividerOpacity: number;
+    dividerLength: number;
   };
   /** Hover cards above the capsule. */
   tooltip: {
@@ -277,6 +282,9 @@ export const DEFAULT_CONFIG: Config = {
     gap: 16,
     background: "none",
     dividers: false,
+    edgeDividers: true,
+    dividerOpacity: 22,
+    dividerLength: 50,
   },
   tooltip: {
     enabled: true,

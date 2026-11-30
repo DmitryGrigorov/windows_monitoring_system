@@ -3,7 +3,8 @@ import { Alert, Box, Button, Collapse, FormControl, InputLabel, MenuItem, Select
 import DragIndicatorRounded from "@mui/icons-material/DragIndicatorRounded";
 import AdminPanelSettingsRounded from "@mui/icons-material/AdminPanelSettingsRounded";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import SensorsRounded from "@mui/icons-material/SensorsRounded";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
 import { DndContext, closestCenter, PointerSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
@@ -11,7 +12,7 @@ import { SortableContext, useSortable, horizontalListSortingStrategy, arrayMove 
 import { CSS } from "@dnd-kit/utilities";
 import { invoke } from "@tauri-apps/api/core";
 import type { Config, SensorId } from "../config";
-import { L } from "../i18n";
+import { L, tb } from "../i18n";
 import { updateConfig, useMetrics, useTaskbarState } from "../store";
 import Band from "../band/Band";
 import { Card, FitWidth, SliderRow, SwitchRow } from "./Settings";
@@ -103,6 +104,101 @@ function AdminCard() {
         <Alert severity="warning" sx={{ mt: 1 }}>
           {L("Перезапуск отменён.", "The restart was cancelled.")}
         </Alert>
+      )}
+    </Box>
+  );
+}
+
+/**
+ * CPU sensors: temperature and power of the processor come only from AIDA64 (shared memory) or
+ * LibreHardwareMonitor. Without a source the capsule hides those labels; this notice says what to
+ * turn on. Same shape as the administrator notice above.
+ */
+function SensorsNotice() {
+  const m = useMetrics();
+  const [open, setOpen] = useState(false);
+  const [running, setRunning] = useState<boolean | null>(null);
+  const [msg, setMsg] = useState("");
+  const ok = m?.sensors.lhm ?? null;
+  useEffect(() => {
+    if (ok !== false) return;
+    const check = () => invoke<boolean>("aida_running").then(setRunning).catch(() => setRunning(null));
+    check();
+    const id = window.setInterval(check, 3000);
+    return () => window.clearInterval(id);
+  }, [ok]);
+  if (ok === null) return null;
+  if (ok)
+    return (
+      <Alert severity="success" icon={<SensorsRounded />} sx={{ borderRadius: "12px", mt: 1 }}>
+        {L("Датчики процессора подключены: температура и мощность CPU, общее потребление.", "Processor sensors are connected: CPU temperature and power, total power draw.")}
+      </Alert>
+    );
+  return (
+    <Box sx={{ mt: 1 }}>
+      <Alert severity="info" icon={<SensorsRounded />} sx={{ borderRadius: "12px", "& .MuiAlert-message": { flex: 1, minWidth: 0 } }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1, rowGap: 0.5 }}>
+          <Box sx={{ flex: "1 1 200px" }}>
+            {running
+              ? L("AIDA64 запущена, но не передаёт датчики: температура и мощность процессора скрыты.", "AIDA64 is running but shares no sensors: processor temperature and power are hidden.")
+              : L("Нет датчиков процессора: температура, мощность CPU и блок «Потребление» скрыты.", "No processor sensors: CPU temperature, power and the “Power draw” block are hidden.")}
+          </Box>
+          <Button
+            color="inherit"
+            size="small"
+            aria-expanded={open}
+            onClick={() => setOpen((v) => !v)}
+            endIcon={<ExpandMoreRounded sx={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />}
+            sx={{ whiteSpace: "nowrap" }}
+          >
+            {L("Что включить", "What to turn on")}
+          </Button>
+          {!running && (
+            <Button
+              variant="contained"
+              disableElevation
+              size="small"
+              onClick={() =>
+                invoke("launch_aida")
+                  .then(() => setMsg(L("AIDA64 запускается…", "AIDA64 is starting…")))
+                  .catch((e) => setMsg(tb(String(e))))
+              }
+              sx={{ whiteSpace: "nowrap" }}
+            >
+              {L("Запустить AIDA64", "Start AIDA64")}
+            </Button>
+          )}
+        </Box>
+      </Alert>
+      <Collapse in={open}>
+        <Box sx={{ px: 2, pt: 1, fontSize: 13.5, lineHeight: 1.5 }}>
+          <Box component="ol" sx={{ m: 0, pl: 2.5 }}>
+            <li>{L("Запустите AIDA64 (Extreme, Engineer или Business).", "Start AIDA64 (Extreme, Engineer or Business).")}</li>
+            <li>
+              {L("В AIDA64 откройте", "In AIDA64 open")} <b>File → Preferences → Hardware Monitoring → External Applications</b>.
+            </li>
+            <li>
+              {L("Включите", "Tick")} <b>Enable shared memory</b>.
+            </li>
+            <li>
+              {L("В списке ниже отметьте датчики:", "In the list below tick the sensors:")} <b>CPU Package</b> ({L("температура", "temperature")}), <b>CPU Package</b> ({L("мощность", "power")}), <b>GPU</b> ({L("мощность", "power")}){L("; для FPS без прав администратора —", "; for FPS without administrator rights —")} <b>RTSS FPS</b>.
+            </li>
+            <li>
+              {L("Нажмите", "Press")} <b>Apply</b>. {L("Значения появятся через несколько секунд.", "The values appear within a few seconds.")}
+            </li>
+          </Box>
+          <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.75 }}>
+            {L(
+              "Путь к AIDA64 и автозапуск вместе с Material HUD — в разделе «Система и клавиши». Бесплатная замена — LibreHardwareMonitor: достаточно держать его запущенным.",
+              "The AIDA64 path and starting it with Material HUD are in “System and hotkeys”. A free alternative is LibreHardwareMonitor: just keep it running.",
+            )}
+          </Typography>
+        </Box>
+      </Collapse>
+      {msg && (
+        <Typography variant="caption" color="text.secondary" component="div" sx={{ px: 2, mt: 0.5 }}>
+          {msg}
+        </Typography>
       )}
     </Box>
   );
@@ -204,6 +300,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
   return (
     <Stack spacing={2}>
       <AdminCard />
+      <SensorsNotice />
       <RibbonEditor cfg={cfg} />
       <Card
         title={L("Встраивание в панель задач", "Taskbar integration")}
@@ -285,6 +382,18 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
           checked={tbc.dividers}
           onChange={(v) => updateConfig((c) => (c.taskbar.dividers = v))}
         />
+        {tbc.dividers && (
+          <>
+            <SwitchRow
+              label={L("Разделители по краям капсулы", "Dividers at the capsule edges")}
+              hint={L("Отделяют капсулу от значков панели задач слева и справа.", "Separate the capsule from the taskbar's own icons on the left and right.")}
+              checked={tbc.edgeDividers}
+              onChange={(v) => updateConfig((c) => (c.taskbar.edgeDividers = v))}
+            />
+            <SliderRow label={L("Яркость разделителей", "Divider opacity")} value={tbc.dividerOpacity} min={10} max={60} unit=" %" onChange={(v) => updateConfig((c) => (c.taskbar.dividerOpacity = v))} />
+            <SliderRow label={L("Высота разделителей", "Divider length")} value={tbc.dividerLength} min={30} max={100} step={5} unit=" %" onChange={(v) => updateConfig((c) => (c.taskbar.dividerLength = v))} />
+          </>
+        )}
         <Stack direction="row" spacing={2} alignItems="center" sx={{ mt: 1 }}>
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Подложка", "Background")}

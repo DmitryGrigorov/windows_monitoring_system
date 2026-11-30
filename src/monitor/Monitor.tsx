@@ -141,16 +141,18 @@ function CpuPage({ cfg, m, go }: PageProps) {
           <Chart caption={`${L("Загрузка", "Load")}, ${TWO_MIN()}`} scale="0–100%">
             <AreaChart data={h.cpu} color={t.md.primary} height={150} />
           </Chart>
-          <Box sx={{ mt: 2 }}>
-            <Chart caption={`${L("Температура", "Temperature")}, ${TWO_MIN()}`} scale="20–100°C">
-              <LinesChart series={[{ data: h.cpuTemp, color: t.md.warn }]} min={20} max={100} height={70} guides={[{ value: cfg.thresholds.tempWarn, color: t.md.warn }, { value: cfg.thresholds.tempCrit, color: t.md.bad }]} />
-            </Chart>
-          </Box>
+          {(m.cpu.tempC != null || m.sensors.lhm) && (
+            <Box sx={{ mt: 2 }}>
+              <Chart caption={`${L("Температура", "Temperature")}, ${TWO_MIN()}`} scale="20–100°C">
+                <LinesChart series={[{ data: h.cpuTemp, color: t.md.warn }]} min={20} max={100} height={70} guides={[{ value: cfg.thresholds.tempWarn, color: t.md.warn }, { value: cfg.thresholds.tempCrit, color: t.md.bad }]} />
+              </Chart>
+            </Box>
+          )}
         </Panel>
         <Panel title={L("Сейчас", "Now")}>
           <Stats>
             <Stat label={L("Частота", "Clock")} value={fmt(m.cpu.freqMhz != null ? m.cpu.freqMhz / 1000 : null, 2, L(" ГГц", " GHz"))} />
-            <Stat label={L("Мощность", "Power")} value={fmt(m.cpu.powerW, 0, L(" Вт", " W"))} />
+            {(m.cpu.powerW != null || m.sensors.lhm) && <Stat label={L("Мощность", "Power")} value={fmt(m.cpu.powerW, 0, L(" Вт", " W"))} />}
             <Stat label={L("Процессы", "Processes")} value={m.cpu.processes} />
             <Stat label={L("Потоки", "Threads")} value={m.cpu.threads} />
             <Stat label={L("Средняя нагрузка", "Load average")} value={m.cpu.loadAvg.map((x) => x.toFixed(1)).join(" / ")} />
