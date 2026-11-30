@@ -16,6 +16,7 @@ import type { Config, SensorId } from "../config";
 import { L, tb } from "../i18n";
 import { updateConfig, useMetrics, useTaskbarState } from "../store";
 import Band from "../band/Band";
+import { MainZonePicker } from "./MainZone";
 import { Card, FitWidth, SliderRow, SwitchRow } from "./Settings";
 
 /** A strip that looks like the Windows taskbar with the real capsule inside. */
@@ -471,6 +472,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
       </Card>
 
       <Card title={L("Время в капсуле", "Time in the capsule")} subtitle={L("Колесо мыши над временем или клик по чипу города переключают пояс. Клик по времени открывает календарь, задачи и Pomodoro.", "The mouse wheel over the time or a click on the city chip switches the zone. A click on the time opens the calendar, tasks and Pomodoro.")}>
+        <MainZonePicker cfg={cfg} />
         <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} rowGap={0.75} alignItems="center">
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Поясов в капсуле", "Zones in the capsule")}

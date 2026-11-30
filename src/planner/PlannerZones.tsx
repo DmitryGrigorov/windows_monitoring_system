@@ -35,8 +35,9 @@ function ZoneRow({ z, i, count, cfg, now }: { z: ClockZone; i: number; count: nu
   const [editing, setEditing] = useState(false);
   const active = z.id === cfg.clocks.activeId;
   const local = z.timeZone === "local";
-  const d = zoneDiff(now, z);
-  const sub = local ? L("Это устройство", "This device") : [d.day, d.local ? "" : d.diff].filter(Boolean).join(", ");
+  // Differences are counted from the widget's main zone (which may differ from Windows).
+  const d = zoneDiff(now, z, cfg.clocks.zones.find((q) => q.id === cfg.clocks.activeId));
+  const sub = [local ? L("Время Windows", "Windows time") : "", d.local ? "" : d.day, d.local ? "" : d.diff].filter(Boolean).join(", ");
   const move = (dir: -1 | 1) =>
     updateConfig((x) => {
       const j = i + dir;

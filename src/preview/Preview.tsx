@@ -166,7 +166,7 @@ function TimeCard({ cfg }: { cfg: Config }) {
         <>
           <Label>{L("Другие часовые пояса", "Other time zones")}</Label>
           {others.map((z) => {
-            const d = zoneDiff(now, z);
+            const d = zoneDiff(now, z, az);
             return (
               <Box
                 key={z.id}
@@ -178,7 +178,7 @@ function TimeCard({ cfg }: { cfg: Config }) {
                   <Typography noWrap sx={{ fontSize: 13, fontWeight: 500 }}>
                     {zoneName(z)}
                   </Typography>
-                  <Typography sx={{ fontSize: 11.5, color: t.md.onSurfaceVariant }}>{d.local ? L("Это устройство", "This device") : `${d.day}, ${d.diff}`}</Typography>
+                  <Typography sx={{ fontSize: 11.5, color: t.md.onSurfaceVariant }}>{[z.timeZone === "local" ? L("Время Windows", "Windows time") : "", d.local ? "" : d.day, d.local ? "" : d.diff].filter(Boolean).join(", ")}</Typography>
                 </Box>
                 <Typography sx={{ fontSize: 16, fontWeight: 500 }}>{timeText(now, z, cfg.taskbar.hour12, false)}</Typography>
               </Box>

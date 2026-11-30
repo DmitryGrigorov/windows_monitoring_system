@@ -31,13 +31,17 @@ export function timeText(now: Date, z: ClockZone, hour12: boolean, seconds: bool
   return `${t.hm}${t.seconds ? ":" + t.seconds : ""}${t.period ? " " + t.period : ""}`;
 }
 
-/** «+3 ч», «Завтра» relative to the system zone. */
-export function zoneDiff(now: Date, z: ClockZone): { diff: string; day: string; local: boolean } {
+/**
+ * «+3 ч», «Завтра» relative to the widget's main zone (`base`; the system zone when omitted).
+ * `local` — the row is the base itself, nothing to compare.
+ */
+export function zoneDiff(now: Date, z: ClockZone, base?: ClockZone): { diff: string; day: string; local: boolean } {
   const tz = resolveZone(z.timeZone);
-  const local = z.timeZone === "local" || tz === LOCAL_TZ;
+  const baseTz = base ? resolveZone(base.timeZone) : LOCAL_TZ;
+  const local = base ? z.id === base.id || tz === baseTz : z.timeZone === "local" || tz === LOCAL_TZ;
   return {
-    diff: local ? "" : formatDiff(offsetMinutes(now, tz) - offsetMinutes(now, LOCAL_TZ)),
-    day: dayRelationLabel(dayRelation(now, tz)),
+    diff: local ? "" : formatDiff(offsetMinutes(now, tz) - offsetMinutes(now, baseTz)),
+    day: dayRelationLabel(dayRelation(now, tz, baseTz)),
     local,
   };
 }
