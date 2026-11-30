@@ -16,6 +16,11 @@
 //! * Перезапуск explorer.exe: HWND панели меняется, следующий такт находит новый.
 //! * Капсула скрыта, когда панель задач автоскрыта (с первого пикселя сдвига) и при
 //!   полноэкранном приложении / презентации (`SHQueryUserNotificationState`).
+//! * Автоскрытие + открытая карточка: Проводник убирает панель, как только курсор уходит с неё
+//!   (в том числе на карточку над ней), и окно-владелец этому не мешает. Но панель остаётся на
+//!   месте, пока она — окно переднего плана (как после Win+T): пока карточка открыта, панель
+//!   делается окном переднего плана, а когда карточка закрывается, фокус возвращается прежнему
+//!   окну (`TaskbarFocusHold`).
 //! * Тема: `SystemUsesLightTheme`, `ColorPrevalence` + `AccentColor`.
 
 use crate::taskbar_layout;
@@ -25,9 +30,10 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GW_HWNDPREV, HWND_TOPMOST,
+    FindWindowExW, FindWindowW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOZORDER, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -82,13 +88,18 @@ struct Shared {
     content: (f32, f32),
     state: TaskbarState,
     opts: Opts,
+    /// HWND открытой карточки (0 — карточки нет); сообщает интерфейс.
+    card: isize,
+    /// Прямоугольники капсулы и рабочей области монитора в физических пикселях — для карточки.
+    band: RECT,
+    work: RECT,
 }
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
 fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     let mut g = SHARED.lock().unwrap();
-    f(g.get_or_insert_with(|| Shared { content: (0.0, 0.0), state: TaskbarState::default(), opts: Opts { enabled: true, position: "auto".into(), offset: 8.0 } }))
+    f(g.get_or_insert_with(|| Shared { content: (0.0, 0.0), state: TaskbarState::default(), opts: Opts { enabled: true, position: "auto".into(), offset: 8.0 }, card: 0, band: RECT::default(), work: RECT::default() }))
 }
 
 pub fn state() -> TaskbarState {
@@ -101,6 +112,32 @@ pub fn set_content_size(w: f32, h: f32) {
 
 pub fn set_opts(o: Opts) {
     with(|s| s.opts = o);
+}
+
+/// Окно карточки открыто (HWND) или закрыто (0). Карточка сразу получает те же стили, что и
+/// капсула: без активации и без владельца.
+pub fn set_card(hwnd: isize) {
+    if hwnd != 0 {
+        attach(HWND(hwnd as *mut _));
+    }
+    with(|s| s.card = hwnd);
+}
+
+/// (капсула, рабочая область монитора) в физических пикселях: `[left, top, right, bottom]`.
+pub fn geometry() -> ([i32; 4], [i32; 4]) {
+    let a = |r: RECT| [r.left, r.top, r.right, r.bottom];
+    with(|s| (a(s.band), a(s.work)))
+}
+
+/// Курсор на капсуле, на карточке или в полосе между ними (с полем 8 логических пикселей).
+pub fn cursor_held() -> bool {
+    let (band, card, scale) = with(|s| (s.band, s.card, s.state.scale));
+    cursor_in_hold_area(band, card, scale.max(1.0))
+}
+
+/// Нажата левая или правая кнопка мыши (для закрытия карточки щелчком в стороне).
+pub fn mouse_pressed() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
 // ---------------------------------------------------------------- реестр
@@ -166,6 +203,15 @@ fn attach(win: HWND) {
         if ex != want {
             SetWindowLongPtrW(win, GWL_EXSTYLE, want);
         }
+        // winit оставляет окну без рамки стиль с заголовком и системным меню (рамку он прячет через
+        // WM_NCCALCSIZE). У tool window это маленькая кнопка «x», и в прозрачном окне она
+        // просвечивает в правом верхнем углу. Без системного меню кнопок заголовка нет.
+        let style = GetWindowLongPtrW(win, GWL_STYLE);
+        let plain = style & !((WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize);
+        if style != plain {
+            SetWindowLongPtrW(win, GWL_STYLE, plain);
+            let _ = SetWindowPos(win, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+        }
     }
 }
 
@@ -199,6 +245,104 @@ fn cursor_on(r: RECT) -> bool {
     unsafe { GetCursorPos(&mut pt) }.is_ok() && r.right > r.left && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
 }
 
+/// Курсор на капсуле, на видимой карточке или в промежутке между ними — каждый с полем 8
+/// логических пикселей. Не весь охватывающий прямоугольник: капсула широкая, и пустое место
+/// рядом с карточкой не должно держать её открытой.
+fn cursor_in_hold_area(band: RECT, card: isize, scale: f32) -> bool {
+    if band.right <= band.left {
+        return false;
+    }
+    let m = (8.0 * scale) as i32;
+    let mut pt = POINT::default();
+    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+        return false;
+    }
+    let inside = |r: RECT| pt.x >= r.left - m && pt.x < r.right + m && pt.y >= r.top - m && pt.y < r.bottom + m;
+    if inside(band) {
+        return true;
+    }
+    let card = HWND(card as *mut _);
+    if card.0.is_null() || !unsafe { IsWindowVisible(card) }.as_bool() {
+        return false;
+    }
+    let Some(card) = rect_of(card) else { return false };
+    // Промежуток: полоса между карточкой и капсулой шириной с карточку.
+    let gap = if card.bottom <= band.top {
+        RECT { left: card.left, top: card.bottom, right: card.right, bottom: band.top } // карточка над нижней панелью
+    } else {
+        RECT { left: card.left, top: band.bottom, right: card.right, bottom: card.top } // карточка под верхней панелью
+    };
+    inside(card) || (gap.right > gap.left && gap.bottom > gap.top && inside(gap))
+}
+
+/// Держит автоскрытую панель задач показанной, пока открыта карточка: делает панель окном
+/// переднего плана, а при закрытии карточки возвращает фокус.
+#[derive(Default)]
+struct TaskbarFocusHold {
+    /// Окно переднего плана до удержания; `Some(0)` — возвращать нечего.
+    prev: Option<isize>,
+    /// Последнее «настоящее» окно переднего плана: не панель и не наши капсула / карточка.
+    /// Щелчок по капсуле может сделать передним планом её саму; вернуть фокус «ей» значило
+    /// оставить передним планом панель — и она больше не скрывалась.
+    last_real: isize,
+}
+
+/// Наши собственные неактивируемые окна (капсула, карточка).
+fn is_own_tool_window(h: HWND) -> bool {
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        pid == std::process::id() && GetWindowLongPtrW(h, GWL_EXSTYLE) & WS_EX_NOACTIVATE.0 as isize != 0
+    }
+}
+
+/// `SetForegroundWindow` со снятой блокировкой переднего плана: пустой ввод мыши от нашего
+/// процесса (как делает PowerToys) делает его последним источником ввода — этого требует Windows.
+fn set_foreground(h: HWND) -> bool {
+    unsafe {
+        if SetForegroundWindow(h).as_bool() {
+            return true;
+        }
+        let input = INPUT { r#type: INPUT_MOUSE, ..Default::default() };
+        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+        SetForegroundWindow(h).as_bool()
+    }
+}
+
+impl TaskbarFocusHold {
+    fn update(&mut self, want: bool, taskbar: HWND) {
+        unsafe {
+            if self.prev.is_none() {
+                let fg = GetForegroundWindow();
+                if !fg.0.is_null() && fg != taskbar && !is_own_tool_window(fg) {
+                    self.last_real = fg.0 as isize;
+                }
+            }
+            match (want, self.prev) {
+                (true, None) => {
+                    let fg = GetForegroundWindow();
+                    let back = if fg == taskbar || is_own_tool_window(fg) { self.last_real } else { fg.0 as isize };
+                    if fg == taskbar || set_foreground(taskbar) {
+                        self.prev = Some(back);
+                    } else {
+                        // Не повторяем каждые 50 мс; остаётся собственное удержание капсулы.
+                        self.prev = Some(0);
+                    }
+                }
+                (false, Some(prev)) => {
+                    self.prev = None;
+                    let prev = HWND(prev as *mut _);
+                    // Только если пользователь за это время не перевёл фокус сам.
+                    if !prev.0.is_null() && GetForegroundWindow() == taskbar && IsWindow(Some(prev)).as_bool() {
+                        set_foreground(prev);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// `band` — HWND корневого окна eframe; `ctx` — чтобы перерисовать капсулу при смене состояния.
 pub fn spawn(band: isize, ctx: egui::Context) {
     if band == 0 {
@@ -220,6 +364,10 @@ pub fn spawn(band: isize, ctx: egui::Context) {
             // Автоскрытие: прямоугольник панели на прошлом полном такте. Сдвинулся — полный такт
             // сразу, чтобы капсула следовала за панелью за один кадр, а не за 250 мс.
             let mut slide_watch: Option<(isize, RECT)> = None;
+            // Удержание автоскрытой панели, пока открыта карточка; проверяется каждые 50 мс
+            // (панель начинает уезжать примерно через 0,5 с после ухода курсора).
+            let mut focus_hold = TaskbarFocusHold::default();
+            let mut hold_taskbar: Option<isize> = None; // панель задач, когда включено автоскрытие
             loop {
                 let (steps, step_ms) = if slide_watch.is_some() { (15, 16) } else { (5, 50) };
                 for _ in 0..steps {
@@ -235,18 +383,24 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                             raise(b);
                         }
                     }
+                    let card = with(|s| s.card);
+                    match hold_taskbar {
+                        Some(t) => focus_hold.update(card != 0 && unsafe { IsWindowVisible(HWND(card as *mut _)) }.as_bool(), HWND(t as *mut _)),
+                        None => focus_hold.update(false, HWND::default()),
+                    }
                 }
                 tick += 1;
                 if tick % 8 == 0 {
                     theme = read_theme();
                 }
-                let (o, (cw, _ch)) = with(|s| (s.opts.clone(), s.content));
+                let (o, (cw, _ch), card) = with(|s| (s.opts.clone(), s.content, s.card));
                 let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.ok().filter(|h| !h.0.is_null());
 
                 let mut st = TaskbarState { found: taskbar.is_some(), light: theme.light, accent: theme.accent, centered: theme.centered, ..Default::default() };
                 let mut target: Option<RECT> = None;
                 let mut held = false;
                 slide_watch = None;
+                hold_taskbar = None;
 
                 // Пока интерфейс не сообщил размер содержимого, размещать нечего.
                 if let (true, true, Some(tb)) = (o.enabled, cw > 1.0, taskbar) {
@@ -280,7 +434,10 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                         let hard_hidden = !unsafe { IsWindowVisible(tb) }.as_bool() || fullscreen_app();
                         // Проводник считает курсор на капсуле «ушедшим с панели» и убирает её; пока курсор
                         // ровно на капсуле, она остаётся, чтобы значения можно было дочитать.
-                        held = slid_away && !hard_hidden && was_shown && cursor_on(last_rect);
+                        // С открытой карточкой — ещё и пока курсор на ней или в полосе между ней и капсулой
+                        // (обычно панель и так держит `TaskbarFocusHold`; это запасной путь, когда Windows
+                        // отказала в смене окна переднего плана).
+                        held = slid_away && !hard_hidden && was_shown && (cursor_on(last_rect) || (card != 0 && cursor_in_hold_area(last_rect, card, scale)));
                         // Вертикальная панель задач (Windows 10) пока не перенесена — капсула скрыта.
                         let hidden = hard_hidden || (slid_away && !held) || !horizontal;
                         // Настоящее выравнивание — по положению кнопки «Пуск», когда оно известно.
@@ -305,10 +462,25 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                         // представления задач, виджетов, кнопок приложений и трея.
                         let x = taskbar_layout::place(&lay, r.left, r.right, w, off, left).unwrap_or(fallback);
                         let rect = RECT { left: x, top: r.top, right: x + w, bottom: r.bottom };
+                        with(|s| {
+                            s.work = mi.rcWork;
+                            s.band = rect;
+                        });
                         if !hidden {
                             target = Some(rect);
                         }
+                        // Карточка тоже должна оставаться над панелью задач.
+                        if card != 0 {
+                            let c = HWND(card as *mut _);
+                            attach(c);
+                            if unsafe { IsWindowVisible(c) }.as_bool() && covered_by(c, tb) {
+                                raise(c);
+                            }
+                        }
                         attach(band);
+                        if auto && !hard_hidden {
+                            hold_taskbar = Some(tb.0 as isize);
+                        }
                         if auto {
                             slide_watch = rect_of(tb).map(|r| (tb.0 as isize, r));
                         }

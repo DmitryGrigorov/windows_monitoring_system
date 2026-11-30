@@ -130,3 +130,13 @@ pub struct SensorStatus {
     pub nvml: bool,
     pub elevated: bool,
 }
+
+/// Процесс в топе карточки (CPU в процентах всей машины, память в байтах).
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub cpu: f32,
+    pub memory: u64,
+}

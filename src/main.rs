@@ -2,12 +2,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod card;
 mod config;
 mod fonts;
 mod format;
 mod i18n;
 mod metrics;
 mod platform;
+mod procs;
 mod settings;
 mod taskbar;
 mod taskbar_layout;

@@ -91,10 +91,102 @@ pub fn zone_code(now: &DateTime<Local>) -> String {
     }
 }
 
+/// Размер: «1.25 ГБ», «340 МБ».
+pub fn bytes(b: f64) -> String {
+    if b >= GB {
+        format!("{:.2}{NBSP}{}", b / GB, t("ГБ"))
+    } else if b >= MB {
+        format!("{:.*}{NBSP}{}", if b >= 100.0 * MB { 0 } else { 1 }, b / MB, t("МБ"))
+    } else {
+        format!("{:.0}{NBSP}{}", b / 1024.0, t("КБ"))
+    }
+}
+
+/// Число с единицей или прочерк, когда показания нет.
+pub fn opt(v: Option<f32>, digits: usize, unit: &str) -> String {
+    match v {
+        Some(v) if !v.is_nan() => format!("{:.*}{unit}", digits, v),
+        _ => "—".into(),
+    }
+}
+
+/// «55°C» для карточек; без показания — прочерк.
+pub fn temp_c(c: Option<f32>) -> String {
+    match c {
+        Some(c) if c > 1.0 => format!("{:.0}°C", c),
+        _ => "—".into(),
+    }
+}
+
+/// Скорость вентилятора: «1350 об/мин»; 0 — тихий режим современных карт, а не поломка.
+pub fn fan_text(rpm: Option<f32>, pct: Option<f32>) -> String {
+    match (rpm, pct) {
+        (Some(r), _) if r > 0.0 => format!("{:.0}{NBSP}{}", r, t("об/мин")),
+        (Some(_), _) => t("стоит (тихий режим)"),
+        (None, Some(p)) => format!("{:.0}%", p),
+        _ => "—".into(),
+    }
+}
+
+/// Короткое имя железа: без «AMD», «(R)», «16-Core Processor» и подобного.
+pub fn short_hw(name: &str) -> String {
+    let mut s = name.to_string();
+    for junk in ["(R)", "(TM)", "(r)", "(tm)", "®", "™", "with Radeon Graphics", "Processor", "CPU"] {
+        s = s.replace(junk, " ");
+    }
+    if let Some(at) = s.find('@') {
+        s.truncate(at);
+    }
+    let words: Vec<&str> = s
+        .split_whitespace()
+        .filter(|w| !["AMD", "Intel", "NVIDIA", "GeForce"].iter().any(|j| j.eq_ignore_ascii_case(w)))
+        .filter(|w| !(w.ends_with("-Core") && w[..w.len() - 5].chars().all(|c| c.is_ascii_digit())))
+        .collect();
+    words.join(" ")
+}
+
+const WD_LONG_RU: [&str; 7] = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"];
+const WD_LONG_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const MON_GEN_RU: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const MON_NOM_RU: [&str; 12] = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
+const MON_LONG_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/// «Воскресенье, 29 ноября» / «Sunday, November 29».
+pub fn long_date(now: &DateTime<Local>) -> String {
+    let wd = now.weekday().num_days_from_monday() as usize;
+    let mon = now.month0() as usize;
+    if is_en() {
+        format!("{}, {} {}", WD_LONG_EN[wd], MON_LONG_EN[mon], now.day())
+    } else {
+        format!("{}, {} {}", WD_LONG_RU[wd], now.day(), MON_GEN_RU[mon])
+    }
+}
+
+/// «Ноябрь 2026» / «November 2026».
+pub fn month_title(year: i32, month0: usize) -> String {
+    format!("{} {year}", if is_en() { MON_LONG_EN[month0] } else { MON_NOM_RU[month0] })
+}
+
+/// Короткие дни недели с понедельника.
+pub fn weekdays_short() -> [&'static str; 7] {
+    if is_en() {
+        WD_EN
+    } else {
+        WD_RU
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn hardware_names() {
+        assert_eq!(short_hw("AMD Ryzen 9 7950X 16-Core Processor"), "Ryzen 9 7950X");
+        assert_eq!(short_hw("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz"), "Core i7-9700K");
+        assert_eq!(short_hw("NVIDIA GeForce RTX 4090"), "RTX 4090");
+    }
 
     #[test]
     fn speeds() {

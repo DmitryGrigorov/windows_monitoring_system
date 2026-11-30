@@ -9,6 +9,8 @@ use std::str::FromStr;
 pub struct M3 {
     pub dark: bool,
     pub primary: Color32,
+    pub on_primary: Color32,
+    pub tertiary: Color32,
     pub secondary_container: Color32,
     pub surface: Color32,
     pub surface_container_low: Color32,
@@ -20,6 +22,7 @@ pub struct M3 {
     pub outline: Color32,
     pub outline_variant: Color32,
     /// Предупреждение / авария (температура, давление памяти).
+    pub good: Color32,
     pub warn: Color32,
     pub bad: Color32,
     /// Раскладка загрузки CPU как в htop: user / kernel / io / low.
@@ -46,6 +49,8 @@ impl M3 {
         Self {
             dark,
             primary: g(C::primary()),
+            on_primary: g(C::on_primary()),
+            tertiary: g(C::tertiary()),
             secondary_container: g(C::secondary_container()),
             surface: g(C::surface()),
             surface_container_low: g(C::surface_container_low()),
@@ -56,6 +61,7 @@ impl M3 {
             on_surface_variant: g(C::on_surface_variant()),
             outline: g(C::outline()),
             outline_variant: g(C::outline_variant()),
+            good: pick(0x7BDA8F, 0x1E8E3E),
             warn: pick(0xFFC266, 0xB06000),
             bad: pick(0xFF8A80, 0xC5221F),
             user: pick(0x7BDA8F, 0x188038),

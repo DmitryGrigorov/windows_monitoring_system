@@ -164,6 +164,23 @@ pub fn hwnd_of(h: &impl raw_window_handle::HasWindowHandle) -> isize {
     }
 }
 
+/// HWND видимого окна нашего процесса с таким заголовком (0 — не найдено). Нужен для окон,
+/// созданных egui как дополнительные viewport'ы: их дескриптор egui не отдаёт.
+pub fn find_own_window(title: &str) -> isize {
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Ok(h) = FindWindowW(windows::core::PCWSTR::null(), windows::core::PCWSTR(wide.as_ptr())) else { return 0 };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        if pid == std::process::id() {
+            h.0 as isize
+        } else {
+            0
+        }
+    }
+}
+
 /// Имя часового пояса Windows («Russian Standard Time»).
 pub fn time_zone_key() -> String {
     use winreg::enums::HKEY_LOCAL_MACHINE;

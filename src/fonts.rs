@@ -128,6 +128,11 @@ pub fn weight_family(weight: u32) -> FontFamily {
     FontFamily::Name(format!("w{w}").into())
 }
 
+/// Семейство для значков (Segoe Fluent Icons / MDL2 Assets).
+pub fn icons() -> FontFamily {
+    FontFamily::Name("icons".into())
+}
+
 /// Полужирный шрифт интерфейса настроек.
 pub fn ui_bold() -> FontFamily {
     FontFamily::Name("ui-bold".into())
@@ -144,6 +149,8 @@ pub fn build(widget_family: &str) -> FontDefinitions {
         .iter()
         .filter_map(|f| load(&fonts_dir().join(f), &mut cache, &mut defs))
         .collect::<Vec<_>>();
+
+    let icon_font = ["SegoeIcons.ttf", "segmdl2.ttf"].iter().find_map(|f| load(&fonts_dir().join(f), &mut cache, &mut defs));
 
     // встроенные шрифты egui, которые есть в этой версии (набор меняется от версии к версии)
     let builtin: Vec<String> = ["Ubuntu-Light", "NotoEmoji-Regular", "emoji-icon-font", "egui-icons"]
@@ -166,6 +173,8 @@ pub fn build(widget_family: &str) -> FontDefinitions {
     mono.extend(face_file("Consolas", 400).and_then(|p| load(&p, &mut cache, &mut defs)));
     mono.extend(fallback(None));
     defs.families.insert(FontFamily::Monospace, mono);
+
+    defs.families.insert(icons(), icon_font.into_iter().chain(fallback(None)).collect());
 
     for w in WEIGHTS {
         let own = face_file(widget_family, w).or_else(|| face_file("Segoe UI", w));
