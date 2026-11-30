@@ -8,6 +8,7 @@
     "build": "tsc -b && vite build",
     "tauri": "tauri",
     "release": "tauri build && node scripts/collect-release.mjs",
+    "check:ui": "node --experimental-websocket scripts/check-overflow.mjs",
     "icons": "node scripts/make-icon.mjs && tauri icon src-tauri/icons/source.png"
   },
   "dependencies": {

@@ -14,6 +14,7 @@ The user writes in Russian. Answer in Russian.
 | Type check (backend) | `cd src-tauri && cargo check` |
 | Rust tests | `cd src-tauri && cargo test` (there is a parser test for AIDA64 in `metrics/aida.rs`) |
 | Dev | `npm run tauri dev` (Vite on port **14520**) |
+| UI overflow test | `npm run check:ui` against an app started with DevTools on port 9333 (`scripts/check-overflow.mjs`): walks the capsule, all cards, planner tabs and Pomodoro phases, monitor sections, settings tabs and a reminder, in Russian and English, and reports text that is clipped, cut by a parent, sticks out of a round container, overlaps other text or leaves the window. Exit code 1 on findings; restores the config. Run it after any UI text or layout change |
 | Release | `npm run release`. This runs `tauri build` and then `scripts/collect-release.mjs`, which copies the portable exe, the NSIS and the MSI into `./release` |
 
 - **Before `npm run release`, Material HUD must not be running.** The running `target/release/material-hud.exe` or `release/*.exe` is locked, and the build or the copy fails with EPERM. Ask the user to close it via tray → "Выход"/"Quit". Killing the process yourself is blocked by the permission settings.

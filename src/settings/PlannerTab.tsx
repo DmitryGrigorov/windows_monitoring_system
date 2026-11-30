@@ -265,7 +265,8 @@ function CalendarSettings({ cfg }: { cfg: Config }) {
           );
         })}
 
-        <Box sx={{ display: "flex", gap: 1, alignItems: "flex-start" }}>
+        {/* The link field takes its own line: next to "Name" its long label ran into the neighbour. */}
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "flex-start" }}>
           <TextField
             size="small"
             label={L("Ссылка на календарь (.ics / webcal)", "Calendar link (.ics / webcal)")}
@@ -274,7 +275,7 @@ function CalendarSettings({ cfg }: { cfg: Config }) {
             onChange={(e) => setUrl(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && addSource()}
             error={!!url && !validUrl}
-            sx={{ flex: 2 }}
+            sx={{ flex: "1 1 100%" }}
           />
           <TextField size="small" label={L("Название", "Name")} value={name} onChange={(e) => setName(e.target.value)} sx={{ flex: 1 }} />
           <Button variant="contained" disableElevation startIcon={<AddLinkRounded />} onClick={addSource} disabled={!validUrl} sx={{ height: 40 }}>

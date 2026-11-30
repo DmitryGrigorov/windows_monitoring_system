@@ -94,7 +94,26 @@ export function PomodoroCard({ cfg, ring = 220 }: { cfg: Config; ring?: number }
           sx={{ position: "absolute", color, "& .MuiCircularProgress-circle": { strokeLinecap: "round", transition: "stroke-dashoffset .9s linear" } }}
         />
         <Box sx={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 0.5 }}>
-          <Typography sx={{ fontSize: 13, fontWeight: 600, color }}>{tr(PHASE_LABELS[s.phase])}</Typography>
+          {/* The label sits in the narrow top part of the circle: it is limited to the chord there and may
+              take two lines («Короткий / перерыв»). The height is reserved for two lines in every phase,
+              so the clock below never moves. */}
+          <Typography
+            sx={{
+              fontSize: ring < 180 ? 12 : 13,
+              fontWeight: 600,
+              color,
+              lineHeight: 1.15,
+              textAlign: "center",
+              maxWidth: Math.round(ring * 0.5),
+              minHeight: "2.3em",
+              display: "flex",
+              alignItems: "flex-end",
+              justifyContent: "center",
+              textWrap: "balance",
+            }}
+          >
+            {tr(PHASE_LABELS[s.phase])}
+          </Typography>
           <Typography sx={{ fontSize: Math.round(ring * 0.24), fontWeight: 400, fontVariantNumeric: "tabular-nums", letterSpacing: -1.5, lineHeight: 1, color: c.onSurface }}>{formatClock(ms)}</Typography>
           <Typography variant="caption" sx={{ color: c.onSurfaceVariant, minHeight: 20 }}>
             {!s.running && !idle ? pausedText(s) : idle ? "" : sessionLabel(cfg, s)}
