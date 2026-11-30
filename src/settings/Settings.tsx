@@ -585,7 +585,7 @@ function SystemTab({ cfg }: { cfg: Config }) {
             <HotkeyField key={k} single label={label} value={cfg.htop.keys[k]} onChange={(v) => updateConfig((c) => (c.htop.keys[k] = v || DEFAULT_CONFIG.htop.keys[k]))} />
           ))}
         </Box>
-        <Stack direction="row" spacing={2} alignItems="center" sx={{ mt: 2 }}>
+        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} rowGap={0.75} alignItems="center" sx={{ mt: 2 }}>
           <Box sx={{ flex: 1 }}>
             <SliderRow label={L("Обновление списка", "List refresh")} value={cfg.htop.refreshMs} min={500} max={5000} step={250} format={(v) => `${(v / 1000).toFixed(2)} ${L("с", "s")}`} onChange={(v) => updateConfig((c) => (c.htop.refreshMs = v))} />
           </Box>
@@ -868,7 +868,12 @@ export default function Settings() {
         <Box sx={{ flex: 1, minHeight: 8 }} />
         <RailVersion skipped={cfg.system.updates.skipped} onOpen={() => setTab(6)} />
       </Box>
-      <Box sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 2, display: "grid", gridTemplateColumns: single ? "minmax(0, 1fr)" : "minmax(0, 1fr) 400px", gap: 2, alignItems: "start", userSelect: "text" }}>
+      <Box sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 2, display: "grid", gridTemplateColumns: single ? "minmax(0, 1fr)" : "minmax(0, 1fr) min(400px, 38%)", gap: 2, alignItems: "start", userSelect: "text",
+          // The rail narrowed the content column: option buttons keep their text on one line
+          // (a row that does not fit wraps under its label instead of breaking words).
+          "& .MuiToggleButton-root": { whiteSpace: "nowrap" },
+          "& .MuiToggleButtonGroup-root": { flexWrap: "wrap", maxWidth: "100%" },
+        }}>
         <Box>
           {tab === 0 && <TaskbarTab cfg={cfg} />}
           {tab === 1 && <TooltipTab cfg={cfg} />}

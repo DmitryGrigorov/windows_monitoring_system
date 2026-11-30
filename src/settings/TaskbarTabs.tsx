@@ -3,7 +3,8 @@ import { Alert, Box, Button, Collapse, FormControl, InputLabel, MenuItem, Select
 import DragIndicatorRounded from "@mui/icons-material/DragIndicatorRounded";
 import AdminPanelSettingsRounded from "@mui/icons-material/AdminPanelSettingsRounded";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import MemoryRounded from "@mui/icons-material/MemoryRounded";
 import SensorsRounded from "@mui/icons-material/SensorsRounded";
 import VisibilityRounded from "@mui/icons-material/VisibilityRounded";
 import VisibilityOffRounded from "@mui/icons-material/VisibilityOffRounded";
@@ -47,160 +48,274 @@ export function TaskbarPreview({ cfg }: { cfg: Config }) {
 }
 
 /**
- * Administrator rights: what they unlock and a one-click restart (UAC). Shown first on the Taskbar tab.
- * Without them Windows hides several data sources from a normal process.
+ * One data source of the "Data sources" card: status icon + what it is + what the user gets,
+ * the action below, the how-to behind "details". All rows share this shape, so the card scans
+ * top to bottom: green — works, amber — something is hidden and here is the one button.
  */
-function AdminCard() {
+function SourceRow({ ok, icon, title, text, action, details, detailsLabel, note }: { ok: boolean; icon: ReactNode; title: string; text: string; action?: ReactNode; details?: ReactNode; detailsLabel?: string; note?: string }) {
   const t = useTheme();
-  const m = useMetrics();
-  const [err, setErr] = useState("");
   const [open, setOpen] = useState(false);
-  const elevated = m?.sensors.elevated ?? null;
-  if (elevated === null) return null;
-  if (elevated)
-    return (
-      <Alert severity="success" icon={<AdminPanelSettingsRounded />} sx={{ borderRadius: "12px" }}>
-        {L("Запущено от администратора: доступны FPS в играх, трафик по процессам и все счётчики памяти.", "Running as administrator: game FPS, per-process traffic and all memory counters are available.")}
-      </Alert>
-    );
+  const tone = ok ? t.md.good : t.md.warn;
   return (
-    <Box>
-      {/* The column can be ~360 px wide: the buttons wrap under the text instead of overflowing. */}
-      <Alert severity="info" icon={<AdminPanelSettingsRounded />} sx={{ borderRadius: "12px", "& .MuiAlert-message": { flex: 1, minWidth: 0 } }}>
-        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1, rowGap: 0.5 }}>
-          <Box sx={{ flex: "1 1 200px" }}>{L("Обычные права: Windows скрывает часть данных.", "Normal rights: Windows hides some data.")}</Box>
-          <Button
-            color="inherit"
-            size="small"
-            aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
-            endIcon={<ExpandMoreRounded sx={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />}
-            sx={{ whiteSpace: "nowrap" }}
-          >
-            {L("Что это даёт", "What it gives")}
-          </Button>
-          <Button variant="contained" disableElevation size="small" onClick={() => invoke("relaunch_as_admin").catch((e) => setErr(String(e)))} sx={{ whiteSpace: "nowrap" }}>
-            {L("Перезапустить от администратора", "Restart as administrator")}
-          </Button>
-        </Box>
-      </Alert>
-      <Collapse in={open}>
-        <Box sx={{ px: 2, pt: 1.5 }}>
-          <Box component="ul" sx={{ m: 0, pl: 2.5, color: t.md.onSurfaceVariant, fontSize: 13.5, lineHeight: 1.7 }}>
-            <li>{L("FPS, frametime и 1% low в играх — счётчик кадров DirectX (ETW) доступен только администратору;", "FPS, frametime and 1% low in games — the DirectX frame counter (ETW) is admin-only;")}</li>
-            <li>{L("кто использует сеть — трафик по процессам в карточке «Сеть» и в диспетчере процессов;", "who uses the network — per-process traffic in the Network card and the process manager;")}</li>
-            <li>{L("сжатая память — сегмент «Сжатая» в карточке памяти (защищённый процесс Memory Compression);", "compressed memory — the “Compressed” segment of the memory card (protected Memory Compression process);")}</li>
-            <li>{L("открытые файлы, модули и переменные окружения системных процессов в инспекторе htop.", "open files, modules and environment of system processes in the htop inspector.")}</li>
+    <Box sx={{ py: 1.25, "&:not(:first-of-type)": { borderTop: `1px solid ${t.md.outlineVariant}` } }}>
+      <Box sx={{ display: "flex", alignItems: "flex-start", gap: 1.25 }}>
+        <Box sx={{ color: tone, display: "flex", mt: "2px", "& svg": { fontSize: 20 } }}>{icon}</Box>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Box sx={{ display: "flex", alignItems: "baseline", columnGap: 1, flexWrap: "wrap" }}>
+            <Typography sx={{ fontWeight: 600, fontSize: 14 }}>{title}</Typography>
+            <Typography component="span" sx={{ fontSize: 12, fontWeight: 600, color: tone }}>
+              {ok ? L("работает", "works") : L("нужно действие", "needs action")}
+            </Typography>
           </Box>
-          <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
-            {L(
-              "Windows спросит подтверждение (UAC). Ваши настройки и данные не меняются. Чтобы запускаться от администратора при входе в Windows, нужна задача в Планировщике заданий — см. README.",
-              "Windows will ask for confirmation (UAC). Your settings and data stay the same. To start as administrator at sign-in, use a Task Scheduler task — see the README.",
-            )}
+          <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
+            {text}
           </Typography>
+          {(action || details) && (
+            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 0.75, alignItems: "center" }}>
+              {action}
+              {details && (
+                <Button
+                  size="small"
+                  color="inherit"
+                  aria-expanded={open}
+                  onClick={() => setOpen((v) => !v)}
+                  endIcon={<ExpandMoreRounded sx={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />}
+                  sx={{ whiteSpace: "nowrap", color: "text.secondary" }}
+                >
+                  {detailsLabel ?? (ok ? L("Подробнее", "Details") : L("Как включить", "How to turn on"))}
+                </Button>
+              )}
+            </Box>
+          )}
+          {note && (
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.5 }}>
+              {note}
+            </Typography>
+          )}
+          {details && (
+            <Collapse in={open}>
+              <Box sx={{ pt: 1, fontSize: 13.5, lineHeight: 1.5, "& ul, & ol": { m: 0, pl: 2.5 } }}>{details}</Box>
+            </Collapse>
+          )}
         </Box>
-      </Collapse>
-      {err && (
-        <Alert severity="warning" sx={{ mt: 1 }}>
-          {L("Перезапуск отменён.", "The restart was cancelled.")}
-        </Alert>
-      )}
+      </Box>
     </Box>
   );
 }
 
 /**
- * CPU sensors: temperature and power of the processor come only from AIDA64 (shared memory) or
- * LibreHardwareMonitor. Without a source the capsule hides those labels; this notice says what to
- * turn on. Same shape as the administrator notice above.
+ * Where the numbers come from and what is missing: administrator rights, processor sensors
+ * (AIDA64 / LibreHardwareMonitor) and the graphics driver — one of two paths by the vendor of the
+ * card in this PC (NVIDIA: NVML from the driver; AMD / Intel: Windows counters, the rest through
+ * the sensor programs).
  */
-function SensorsNotice() {
+function DataSources() {
   const m = useMetrics();
-  const [open, setOpen] = useState(false);
-  const [running, setRunning] = useState<boolean | null>(null);
-  const [msg, setMsg] = useState("");
-  const ok = m?.sensors.lhm ?? null;
+  const [msg, setMsg] = useState<Record<string, string>>({});
+  const [aidaRunning, setAidaRunning] = useState<boolean | null>(null);
+  const sensorsOk = m?.sensors.lhm ?? null;
   useEffect(() => {
-    if (ok !== false) return;
-    const check = () => invoke<boolean>("aida_running").then(setRunning).catch(() => setRunning(null));
+    if (sensorsOk !== false) return;
+    const check = () => invoke<boolean>("aida_running").then(setAidaRunning).catch(() => setAidaRunning(null));
     check();
     const id = window.setInterval(check, 3000);
     return () => window.clearInterval(id);
-  }, [ok]);
-  if (ok === null) return null;
-  if (ok)
-    return (
-      <Alert severity="success" icon={<SensorsRounded />} sx={{ borderRadius: "12px", mt: 1 }}>
-        {L("Датчики процессора подключены: температура и мощность CPU, общее потребление.", "Processor sensors are connected: CPU temperature and power, total power draw.")}
-      </Alert>
-    );
+  }, [sensorsOk]);
+  if (!m) return null;
+  const say = (k: string, v: string) => setMsg((p) => ({ ...p, [k]: v }));
+  const g = m.gpu;
+  const vendor = g?.vendor ?? "";
+  const nvidia = vendor === "NVIDIA";
+  const gpuFull = !!g && g.tempC != null;
+
+  const aidaSteps = (
+    <ol>
+      <li>{L("Запустите AIDA64 (Extreme, Engineer или Business).", "Start AIDA64 (Extreme, Engineer or Business).")}</li>
+      <li>
+        {L("Откройте", "Open")} <b>File → Preferences → Hardware Monitoring → External Applications</b>.
+      </li>
+      <li>
+        {L("Включите", "Tick")} <b>Enable shared memory</b>.
+      </li>
+      <li>
+        {L("Отметьте датчики:", "Tick the sensors:")} <b>CPU Package</b> ({L("температура и мощность", "temperature and power")})
+        {!nvidia && g ? (
+          <>
+            , <b>GPU</b> ({L("температура, мощность, вентилятор", "temperature, power, fan")})
+          </>
+        ) : null}
+        {L("; для FPS без прав администратора —", "; for FPS without administrator rights —")} <b>RTSS FPS</b>.
+      </li>
+      <li>
+        {L("Нажмите", "Press")} <b>Apply</b>. {L("Значения появятся через несколько секунд.", "The values appear within a few seconds.")}
+      </li>
+    </ol>
+  );
+  const startAida = (
+    <Button
+      variant="contained"
+      disableElevation
+      size="small"
+      onClick={() =>
+        invoke("launch_aida")
+          .then(() => say("aida", L("AIDA64 запускается…", "AIDA64 is starting…")))
+          .catch((e) => say("aida", tb(String(e))))
+      }
+      sx={{ whiteSpace: "nowrap" }}
+    >
+      {L("Запустить AIDA64", "Start AIDA64")}
+    </Button>
+  );
+
   return (
-    <Box sx={{ mt: 1 }}>
-      <Alert severity="info" icon={<SensorsRounded />} sx={{ borderRadius: "12px", "& .MuiAlert-message": { flex: 1, minWidth: 0 } }}>
-        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1, rowGap: 0.5 }}>
-          <Box sx={{ flex: "1 1 200px" }}>
-            {running
-              ? L("AIDA64 запущена, но не передаёт датчики: температура и мощность процессора скрыты.", "AIDA64 is running but shares no sensors: processor temperature and power are hidden.")
-              : L("Нет датчиков процессора: температура, мощность CPU и блок «Потребление» скрыты.", "No processor sensors: CPU temperature, power and the “Power draw” block are hidden.")}
-          </Box>
-          <Button
-            color="inherit"
-            size="small"
-            aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
-            endIcon={<ExpandMoreRounded sx={{ transform: open ? "rotate(180deg)" : "none", transition: "transform .2s" }} />}
-            sx={{ whiteSpace: "nowrap" }}
-          >
-            {L("Что включить", "What to turn on")}
-          </Button>
-          {!running && (
+    <Card title={L("Источники данных", "Data sources")} subtitle={L("Откуда берутся показатели и чего сейчас не хватает.", "Where the readings come from and what is missing now.")}>
+      {/* 1. Administrator rights */}
+      <SourceRow
+        ok={m.sensors.elevated}
+        icon={<AdminPanelSettingsRounded />}
+        title={L("Права администратора", "Administrator rights")}
+        text={
+          m.sensors.elevated
+            ? L("Доступны FPS в играх, трафик по процессам и все счётчики памяти.", "Game FPS, per-process traffic and all memory counters are available.")
+            : L("Скрыты: FPS в играх, трафик по процессам, сжатая память.", "Hidden: game FPS, per-process traffic, compressed memory.")
+        }
+        action={
+          m.sensors.elevated ? undefined : (
             <Button
               variant="contained"
               disableElevation
               size="small"
-              onClick={() =>
-                invoke("launch_aida")
-                  .then(() => setMsg(L("AIDA64 запускается…", "AIDA64 is starting…")))
-                  .catch((e) => setMsg(tb(String(e))))
-              }
+              onClick={() => invoke("relaunch_as_admin").catch(() => say("admin", L("Перезапуск отменён.", "The restart was cancelled.")))}
               sx={{ whiteSpace: "nowrap" }}
             >
-              {L("Запустить AIDA64", "Start AIDA64")}
+              {L("Перезапустить от администратора", "Restart as administrator")}
             </Button>
-          )}
-        </Box>
-      </Alert>
-      <Collapse in={open}>
-        <Box sx={{ px: 2, pt: 1, fontSize: 13.5, lineHeight: 1.5 }}>
-          <Box component="ol" sx={{ m: 0, pl: 2.5 }}>
-            <li>{L("Запустите AIDA64 (Extreme, Engineer или Business).", "Start AIDA64 (Extreme, Engineer or Business).")}</li>
-            <li>
-              {L("В AIDA64 откройте", "In AIDA64 open")} <b>File → Preferences → Hardware Monitoring → External Applications</b>.
-            </li>
-            <li>
-              {L("Включите", "Tick")} <b>Enable shared memory</b>.
-            </li>
-            <li>
-              {L("В списке ниже отметьте датчики:", "In the list below tick the sensors:")} <b>CPU Package</b> ({L("температура", "temperature")}), <b>CPU Package</b> ({L("мощность", "power")}), <b>GPU</b> ({L("мощность", "power")}){L("; для FPS без прав администратора —", "; for FPS without administrator rights —")} <b>RTSS FPS</b>.
-            </li>
-            <li>
-              {L("Нажмите", "Press")} <b>Apply</b>. {L("Значения появятся через несколько секунд.", "The values appear within a few seconds.")}
-            </li>
-          </Box>
-          <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.75 }}>
-            {L(
-              "Путь к AIDA64 и автозапуск вместе с Material HUD — в разделе «Система и клавиши». Бесплатная замена — LibreHardwareMonitor: достаточно держать его запущенным.",
-              "The AIDA64 path and starting it with Material HUD are in “System and hotkeys”. A free alternative is LibreHardwareMonitor: just keep it running.",
-            )}
-          </Typography>
-        </Box>
-      </Collapse>
-      {msg && (
-        <Typography variant="caption" color="text.secondary" component="div" sx={{ px: 2, mt: 0.5 }}>
-          {msg}
-        </Typography>
-      )}
-    </Box>
+          )
+        }
+        note={msg.admin}
+        detailsLabel={L("Что это даёт", "What it gives")}
+        details={
+          <>
+            <ul>
+              <li>{L("FPS, frametime и 1% low в играх — счётчик кадров DirectX (ETW) доступен только администратору;", "FPS, frametime and 1% low in games — the DirectX frame counter (ETW) is admin-only;")}</li>
+              <li>{L("кто использует сеть — трафик по процессам в карточке «Сеть» и в диспетчере процессов;", "who uses the network — per-process traffic in the Network card and the process manager;")}</li>
+              <li>{L("сжатая память — сегмент «Сжатая» в карточке памяти;", "compressed memory — the “Compressed” segment of the memory card;")}</li>
+              <li>{L("открытые файлы, модули и переменные окружения системных процессов в инспекторе.", "open files, modules and environment of system processes in the inspector.")}</li>
+            </ul>
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+              {L(
+                "Windows спросит подтверждение (UAC). Настройки и данные не меняются. Чтобы запускаться от администратора при входе в Windows, нужна задача в Планировщике заданий — см. README.",
+                "Windows will ask for confirmation (UAC). Settings and data stay the same. To start as administrator at sign-in, use a Task Scheduler task — see the README.",
+              )}
+            </Typography>
+          </>
+        }
+      />
+
+      {/* 2. Processor sensors */}
+      <SourceRow
+        ok={!!sensorsOk}
+        icon={<SensorsRounded />}
+        title={L("Датчики процессора", "Processor sensors")}
+        text={
+          sensorsOk
+            ? L("Температура и мощность процессора, общее потребление — из AIDA64 или LibreHardwareMonitor.", "Processor temperature and power, total power draw — from AIDA64 or LibreHardwareMonitor.")
+            : aidaRunning
+              ? L(
+                  "AIDA64 запущена, но не передаёт датчики: включите в ней общую память. Температура и мощность процессора пока скрыты.",
+                  "AIDA64 is running but shares no sensors: enable shared memory in it. Processor temperature and power are hidden for now.",
+                )
+              : L(
+                  "Скрыты: температура и мощность процессора, блок «Потребление». Windows сама их не отдаёт — нужна AIDA64 или LibreHardwareMonitor.",
+                  "Hidden: processor temperature and power, the “Power draw” block. Windows does not expose them — AIDA64 or LibreHardwareMonitor is needed.",
+                )
+        }
+        action={sensorsOk || aidaRunning ? undefined : startAida}
+        note={msg.aida}
+        details={
+          <>
+            {aidaSteps}
+            <Typography variant="caption" color="text.secondary" component="div" sx={{ mt: 0.75 }}>
+              {L(
+                "Путь к AIDA64 и её автозапуск — в разделе «Система и клавиши». Бесплатная замена — LibreHardwareMonitor: достаточно держать его запущенным.",
+                "The AIDA64 path and its autostart are in “System and hotkeys”. A free alternative is LibreHardwareMonitor: just keep it running.",
+              )}
+            </Typography>
+          </>
+        }
+      />
+
+      {/* 3. Graphics: one of two paths, by the vendor of the card in this PC */}
+      {g ? (
+        nvidia ? (
+          <SourceRow
+            ok={m.sensors.nvml}
+            icon={<MemoryRounded />}
+            title={`${L("Видеокарта", "Graphics")} · NVIDIA`}
+            text={
+              m.sensors.nvml
+                ? L(
+                    "Загрузка, память, температура, мощность и вентилятор — прямо из драйвера NVIDIA, ничего ставить не нужно.",
+                    "Load, memory, temperature, power and fan — straight from the NVIDIA driver, nothing else to install.",
+                  )
+                : L(
+                    "Драйвер NVIDIA не отвечает: видны только загрузка и память из Windows. Температура, мощность и вентилятор скрыты.",
+                    "The NVIDIA driver does not respond: only load and memory from Windows are shown. Temperature, power and fan are hidden.",
+                  )
+            }
+            details={
+              m.sensors.nvml ? undefined : (
+                <ol>
+                  <li>{L("Установите или обновите драйвер NVIDIA (приложение NVIDIA или nvidia.com/drivers).", "Install or update the NVIDIA driver (the NVIDIA app or nvidia.com/drivers).")}</li>
+                  <li>{L("Перезапустите Material HUD — данные появятся сами.", "Restart Material HUD — the data appear by themselves.")}</li>
+                </ol>
+              )
+            }
+          />
+        ) : (
+          <SourceRow
+            ok={gpuFull}
+            icon={<MemoryRounded />}
+            title={`${L("Видеокарта", "Graphics")} · ${vendor === "AMD" ? "AMD Radeon" : vendor === "Intel" ? "Intel" : g.name}`}
+            text={
+              gpuFull
+                ? L(
+                    "Загрузка и память — из Windows, температура и мощность — из AIDA64 или LibreHardwareMonitor.",
+                    "Load and memory — from Windows, temperature and power — from AIDA64 or LibreHardwareMonitor.",
+                  )
+                : vendor === "AMD"
+                  ? L(
+                      "Загрузка и память видны из Windows. Температуру, мощность и вентилятор драйвер AMD напрямую не отдаёт — их передаёт AIDA64 или LibreHardwareMonitor.",
+                      "Load and memory come from Windows. The AMD driver does not expose temperature, power and fan directly — AIDA64 or LibreHardwareMonitor provides them.",
+                    )
+                  : L(
+                      "Загрузка и память видны из Windows. Температуру и мощность передаёт AIDA64 или LibreHardwareMonitor.",
+                      "Load and memory come from Windows. Temperature and power come from AIDA64 or LibreHardwareMonitor.",
+                    )
+            }
+            action={gpuFull || sensorsOk || aidaRunning ? undefined : startAida}
+            details={
+              gpuFull ? undefined : (
+                <>
+                  <ol>
+                    <li>
+                      {vendor === "AMD"
+                        ? L(
+                            "Установите актуальный драйвер AMD Software: Adrenalin Edition — без него Windows не показывает загрузку видеокарты.",
+                            "Install the current AMD Software: Adrenalin Edition driver — without it Windows shows no GPU load.",
+                          )
+                        : L("Установите актуальный драйвер видеокарты.", "Install the current graphics driver.")}
+                    </li>
+                    <li>{L("Запустите AIDA64 или LibreHardwareMonitor и включите датчики видеокарты (шаги ниже).", "Start AIDA64 or LibreHardwareMonitor and enable the graphics sensors (steps below).")}</li>
+                  </ol>
+                  <Box sx={{ mt: 1 }}>{aidaSteps}</Box>
+                </>
+              )
+            }
+          />
+        )
+      ) : null}
+    </Card>
   );
 }
 
@@ -299,8 +414,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
   const tbc = cfg.taskbar;
   return (
     <Stack spacing={2}>
-      <AdminCard />
-      <SensorsNotice />
+      <DataSources />
       <RibbonEditor cfg={cfg} />
       <Card
         title={L("Встраивание в панель задач", "Taskbar integration")}
@@ -343,7 +457,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
       </Card>
 
       <Card title={L("Вид датчиков", "Sensor look")}>
-        <Stack direction="row" spacing={2} alignItems="center">
+        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} rowGap={0.75} alignItems="center">
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Микро-график CPU", "CPU micro graph")}
           </Typography>
@@ -357,7 +471,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
       </Card>
 
       <Card title={L("Время в капсуле", "Time in the capsule")} subtitle={L("Колесо мыши над временем или клик по чипу города переключают пояс. Клик по времени открывает календарь, задачи и Pomodoro.", "The mouse wheel over the time or a click on the city chip switches the zone. A click on the time opens the calendar, tasks and Pomodoro.")}>
-        <Stack direction="row" spacing={2} alignItems="center">
+        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} rowGap={0.75} alignItems="center">
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Поясов в капсуле", "Zones in the capsule")}
           </Typography>
@@ -394,7 +508,7 @@ export function TaskbarTab({ cfg }: { cfg: Config }) {
             <SliderRow label={L("Высота разделителей", "Divider length")} value={tbc.dividerLength} min={30} max={100} step={5} unit=" %" onChange={(v) => updateConfig((c) => (c.taskbar.dividerLength = v))} />
           </>
         )}
-        <Stack direction="row" spacing={2} alignItems="center" sx={{ mt: 1 }}>
+        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} rowGap={0.75} alignItems="center" sx={{ mt: 1 }}>
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Подложка", "Background")}
           </Typography>
@@ -420,7 +534,7 @@ export function TooltipTab({ cfg }: { cfg: Config }) {
         )}
       >
         <SwitchRow label={L("Показывать карточки", "Show cards")} checked={tt.enabled} onChange={(v) => updateConfig((c) => (c.tooltip.enabled = v))} />
-        <Stack direction="row" spacing={2} alignItems="center" sx={{ my: 1 }}>
+        <Stack direction="row" useFlexGap flexWrap="wrap" spacing={2} rowGap={0.75} alignItems="center" sx={{ my: 1 }}>
           <Typography variant="body2" sx={{ minWidth: 180 }}>
             {L("Как открывать", "How to open")}
           </Typography>

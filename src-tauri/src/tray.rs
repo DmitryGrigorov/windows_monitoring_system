@@ -182,6 +182,13 @@ pub fn update(h: &mut TrayHandles, m: &Metrics, metric: &str, warn: f32, crit: f
         "gpu" => (m.gpu.as_ref().map(|g| g.usage), false),
         _ => (m.cpu.temp_c, true),
     };
+    // No reading for the chosen metric (CPU temperature without AIDA64 / LibreHardwareMonitor, FPS
+    // without a game): show the matching load instead of a dead "--".
+    let (value, is_temp) = match value {
+        Some(_) => (value, is_temp),
+        None if metric == "gpuTemp" || metric == "gpu" => (m.gpu.as_ref().map(|g| g.usage).or(Some(m.cpu.usage)), false),
+        None => (Some(m.cpu.usage), false),
+    };
     let label = value.map(|v| format!("{:.0}", v.min(999.0))).unwrap_or_else(|| "--".into());
     if label != h.last_label {
         let color = match value {
@@ -194,9 +201,9 @@ pub fn update(h: &mut TrayHandles, m: &Metrics, metric: &str, warn: f32, crit: f
     }
     let f = |v: Option<f32>, u: &str| v.map(|v| format!("{v:.0}{u}")).unwrap_or_else(|| "—".into());
     let mut tip = format!(
-        "CPU {:.0}% {}  |  RAM {:.1}/{:.0} GB",
+        "CPU {:.0}%{}  |  RAM {:.1}/{:.0} GB",
         m.cpu.usage,
-        f(m.cpu.temp_c, "°C"),
+        m.cpu.temp_c.map(|c| format!(" {c:.0}°C")).unwrap_or_default(),
         m.memory.in_use as f64 / 1073741824.0,
         m.memory.total as f64 / 1073741824.0
     );
