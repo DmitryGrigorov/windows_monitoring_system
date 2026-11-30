@@ -524,6 +524,22 @@ fn preview_cursor_inside(app: AppHandle) -> bool {
     taskbar::cursor_held(&app)
 }
 
+/// Right-click on the capsule: the same menu as the tray icon, at the cursor.
+/// Async command + main thread: a popup menu runs its own message loop.
+#[tauri::command]
+async fn band_menu(app: AppHandle) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        taskbar::hide_raw(&a, "preview");
+        let menu = a.state::<AppState>().tray.lock().as_ref().map(|h| h.menu.clone());
+        if let (Some(menu), Some(win)) = (menu, a.get_webview_window("band")) {
+            if let Err(e) = win.popup_menu(&menu) {
+                log::warn!("band menu: {e}");
+            }
+        }
+    });
+}
+
 #[tauri::command]
 fn hide_preview(app: AppHandle) {
     taskbar::hide_raw(&app, "preview");
@@ -828,6 +844,7 @@ pub fn run() {
             get_taskbar_state,
             place_preview,
             hide_preview,
+            band_menu,
             preview_cursor_inside,
             place_notify,
             hide_notify,

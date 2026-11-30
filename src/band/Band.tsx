@@ -440,6 +440,18 @@ export default function Band({ embedded = false, height = 48 }: { embedded?: boo
     return () => document.removeEventListener("mouseleave", out);
   }, []);
 
+  // Right-click anywhere on the capsule: the tray menu (settings, levels, quit …) right here.
+  useEffect(() => {
+    if (embedded) return;
+    const menu = (e: MouseEvent) => {
+      e.preventDefault();
+      emit("preview-hide");
+      invoke("band_menu").catch(() => {});
+    };
+    document.addEventListener("contextmenu", menu);
+    return () => document.removeEventListener("contextmenu", menu);
+  }, []);
+
   const zones = capsuleZones(cfg);
   const locale = isEn() ? "en-US" : "ru-RU";
   // Only blocks that actually render (Pomodoro hides when disabled / in a vertical taskbar) — so dividers never double up.

@@ -148,8 +148,8 @@ function UpdateCard({ st }: { st: UpdateState }) {
           </Typography>
         )}
         <Box sx={{ display: "flex", gap: 1, mt: 1, flexWrap: "wrap" }}>
-          <Button size="small" variant="contained" disableElevation startIcon={<OpenInNewRounded />} onClick={() => invoke("update_open")} sx={{ borderRadius: "8px" }}>
-            {L("Скачать", "Download")}
+          <Button size="small" variant="contained" disableElevation startIcon={<OpenInNewRounded />} onClick={() => invoke("update_open")} title={st.url ?? "https://github.com/DmitryGrigorov/windows_monitoring_system/releases/latest"} sx={{ borderRadius: "8px", whiteSpace: "nowrap" }}>
+            {L("Скачать на GitHub", "Download on GitHub")}
           </Button>
           <Button size="small" onClick={() => invoke("update_dismiss")} sx={{ borderRadius: "8px" }}>
             {L("Позже", "Later")}
