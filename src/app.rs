@@ -27,6 +27,8 @@ use std::time::{Duration, Instant};
 
 /// Заголовок окна карточки — по нему находится её HWND.
 const CARD_TITLE: &str = "Material HUD card";
+/// Заголовок окна плавающей капсулы — по нему находится её HWND.
+const FLOAT_TITLE: &str = "Material HUD floating";
 
 /// История за последние `HISTORY` тактов (≈ 2 минуты) — графики карточек и спарклайны капсулы.
 #[derive(Default, Clone)]
@@ -122,8 +124,17 @@ fn taskbar_opts(c: &AppConfig) -> taskbar::Opts {
 }
 
 /// Открытая карточка блока.
+/// Откуда открыта карточка: из капсулы в панели задач или из плавающей капсулы.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Origin {
+    Taskbar,
+    /// Прямоугольник плавающей капсулы на экране (логические пиксели).
+    Floating(egui::Rect),
+}
+
 struct CardState {
     kind: SensorId,
+    origin: Origin,
     /// Блок капсулы, к которому привязана карточка: левый край и ширина в логических пикселях.
     anchor: (f32, f32),
     /// Закреплённая карточка не закрывается, когда курсор уходит (но закрывается щелчком в стороне).
@@ -204,6 +215,11 @@ pub struct App {
     card: Option<CardState>,
     hwnd: isize,
     last_content: egui::Vec2,
+    /// Плавающая капсула: HWND (0 — окна нет) и перетаскивание
+    /// (положение курсора и окна в момент нажатия, физические и логические пиксели).
+    float_hwnd: isize,
+    float_drag: Option<(egui::Pos2, egui::Pos2, bool)>,
+    float_tray: Option<bool>,
     started: Instant,
 }
 
@@ -280,6 +296,9 @@ impl App {
             card: None,
             hwnd,
             last_content: egui::Vec2::ZERO,
+            float_hwnd: 0,
+            float_drag: None,
+            float_tray: None,
             started: Instant::now(),
         }
     }
@@ -644,6 +663,7 @@ impl App {
                     }
                 }
                 TrayAction::Settings => self.settings_open = true,
+                TrayAction::Floating => self.cfg.floating.enabled = !self.cfg.floating.enabled,
                 TrayAction::Autostart => {
                     let _ = platform::set_autostart(!platform::autostart_enabled());
                     if let Some(tr) = &self.tray {
@@ -681,8 +701,8 @@ impl App {
     }
 
     /// Щелчок по блоку: открыть его карточку, повторный щелчок — закрыть.
-    fn toggle_card(&mut self, kind: SensorId, zone: egui::Rect) {
-        if self.card.as_ref().is_some_and(|c| c.kind == kind) {
+    fn toggle_card(&mut self, kind: SensorId, zone: egui::Rect, origin: Origin) {
+        if self.card.as_ref().is_some_and(|c| c.kind == kind && c.origin == origin) {
             self.close_card("click on its block");
             return;
         }
@@ -693,8 +713,11 @@ impl App {
             self.card_log("close (another block)");
         }
         self.card_log(&format!("open {kind:?}"));
+        // удержание автоскрытой панели задач нужно только карточке капсулы в панели
+        taskbar::set_card(if origin == Origin::Taskbar { hwnd } else { 0 });
         self.card = Some(CardState {
             kind,
+            origin,
             anchor: (zone.min.x, zone.width()),
             pinned: false,
             away_since: None,
@@ -713,9 +736,13 @@ impl App {
     /// из WinAPI: неактивируемые окна не всегда получают уход мыши.
     fn watch_card(&mut self, ctx: &egui::Context) {
         let Some(c) = &mut self.card else { return };
-        let close = if !taskbar::state().visible {
+        let (shown, held) = match c.origin {
+            Origin::Taskbar => (taskbar::state().visible, taskbar::cursor_held()),
+            Origin::Floating(_) => (self.float_hwnd != 0, taskbar::cursor_held_over(self.float_hwnd, c.hwnd)),
+        };
+        let close = if !shown {
             Some("capsule hidden")
-        } else if taskbar::cursor_held() {
+        } else if held {
             c.away_since = None;
             None
         } else if taskbar::mouse_pressed() {
@@ -808,8 +835,22 @@ impl App {
         let gap = 8.0 - card::MARGIN;
         let (bx, by, bb) = (band[0] as f32 / scale, band[1] as f32 / scale, band[3] as f32 / scale);
         let (wl, wt, wr, wb) = (work[0] as f32 / scale, work[1] as f32 / scale, work[2] as f32 / scale, work[3] as f32 / scale);
-        let x = (bx + c.anchor.0 + c.anchor.1 / 2.0 - scene.size.x / 2.0).clamp(wl, (wr - scene.size.x).max(wl));
-        let y = if tb.edge == taskbar::Edge::Top { bb + gap } else { by - scene.size.y - gap };
+        let (wl, wt, wr, wb) = if wr > wl { (wl, wt, wr, wb) } else {
+            let m = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
+            (0.0, 0.0, m.x, m.y)
+        };
+        let (x, y) = match c.origin {
+            Origin::Taskbar => {
+                let y = if tb.edge == taskbar::Edge::Top { bb + gap } else { by - scene.size.y - gap };
+                (bx + c.anchor.0 + c.anchor.1 / 2.0 - scene.size.x / 2.0, y)
+            }
+            // у плавающей капсулы — над ней, а если сверху не хватает места, то под ней
+            Origin::Floating(r) => {
+                let above = r.min.y - scene.size.y - gap;
+                (r.min.x + c.anchor.0 + c.anchor.1 / 2.0 - scene.size.x / 2.0, if above >= wt { above } else { r.max.y + gap })
+            }
+        };
+        let x = x.clamp(wl, (wr - scene.size.x).max(wl));
         let y = y.clamp(wt.min(y), (wb - scene.size.y).max(wt));
         let builder = ViewportBuilder::default()
             .with_title(CARD_TITLE)
@@ -875,7 +916,9 @@ impl App {
             c.hwnd = platform::find_own_window(CARD_TITLE);
             if c.hwnd != 0 {
                 platform::fix_mouse_reenter(c.hwnd);
-                taskbar::set_card(c.hwnd);
+                if c.origin == Origin::Taskbar {
+                    taskbar::set_card(c.hwnd);
+                }
                 ctx.request_repaint(); // следующий кадр покажет окно
             }
         }
@@ -917,7 +960,14 @@ impl App {
                 painter.rect_filled(*zone, CornerRadius::ZERO, alpha(theme::taskbar_fg(tb.light), 0.08));
             }
         }
-        painter.extend(scene.shapes);
+        painter.extend(scene.shapes.clone());
+        self.capsule_input(ctx, &scene, Origin::Taskbar, self.hwnd, true);
+    }
+
+    /// Щелчки, колесо и правая кнопка над капсулой — общие для капсулы в панели задач и плавающей.
+    /// `click_ok` — можно ли считать отпускание кнопки щелчком (у плавающей это не конец перетаскивания).
+    fn capsule_input(&mut self, ctx: &egui::Context, scene: &view::Scene, origin: Origin, hwnd: isize, click_ok: bool) {
+        let hover = ctx.input(|i| i.pointer.hover_pos());
         // двойной щелчок по блоку датчика — его раздел в Системном мониторе (не общий список процессов)
         let double = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
         if double {
@@ -942,14 +992,14 @@ impl App {
             }
         }
         // щелчок по блоку — его карточка; по кольцу Pomodoro — старт / пауза
-        if ctx.input(|i| i.pointer.primary_clicked()) {
+        if click_ok && ctx.input(|i| i.pointer.primary_clicked()) {
             let pos = ctx.input(|i| i.pointer.interact_pos());
             if let Some((zone, id)) = pos.and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
                 let on_ring = *id == SensorId::Pomodoro && pos.is_some_and(|p| p.x < zone.min.x + 6.0 + view::POMO_RING + 3.0);
                 if on_ring {
                     self.pomo_cmd(PomoCmd::Toggle);
                 } else {
-                    self.toggle_card(*id, *zone);
+                    self.toggle_card(*id, *zone, origin);
                 }
             }
         }
@@ -957,8 +1007,124 @@ impl App {
         if ctx.input(|i| i.pointer.secondary_clicked()) {
             self.close_card("context menu");
             if let Some(tr) = &self.tray {
-                tr.popup(self.hwnd);
+                tr.popup(hwnd);
             }
+        }
+    }
+
+    /// Плавающая капсула поверх всех окон: те же блоки, что в панели задач, на своей подложке.
+    /// Перетаскивается мышью (порог 4 px, иначе это щелчок по блоку), место запоминается.
+    /// Прячется при полноэкранном приложении.
+    fn floating_ui(&mut self, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
+        if !self.cfg.floating.enabled || tb.fullscreen {
+            if self.float_hwnd != 0 {
+                if matches!(self.card.as_ref().map(|c| c.origin), Some(Origin::Floating(_))) {
+                    self.close_card("floating capsule hidden");
+                }
+                self.float_hwnd = 0;
+                taskbar::set_floating(0);
+            }
+            return;
+        }
+        const M: f32 = 10.0; // поле под тень
+        // текст и цвета — по своей подложке (тема M3), а не по панели задач
+        let own = taskbar::TaskbarState { light: !self.m3.dark, accent: None, thickness: 44.0, held: false, ..tb.clone() };
+        let scene = self.capsule_scene(ctx, &own);
+        let size = scene.size + egui::vec2(M * 2.0, M * 2.0);
+        let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
+        let f = &self.cfg.floating;
+        let mut pos = match (f.x, f.y) {
+            (Some(x), Some(y)) => egui::pos2(x, y),
+            _ => egui::pos2(monitor.x - size.x - 16.0, 16.0),
+        };
+        // окно не должно потеряться за краем после смены мониторов или разрешения
+        if pos.x > monitor.x * 3.0 || pos.y > monitor.y * 3.0 || pos.x < -monitor.x || pos.y < -size.y {
+            pos = egui::pos2(monitor.x - size.x - 16.0, 16.0);
+        }
+        // перетаскивание: окно следует за курсором (координаты экрана из WinAPI — окно едет под курсором)
+        let scale = ctx.pixels_per_point();
+        if let Some((cursor0, win0, moved)) = self.float_drag {
+            let now = platform::cursor_pos();
+            let d = (now - cursor0) / scale;
+            if moved || d.length() > 4.0 {
+                pos = win0 + d;
+                self.float_drag = Some((cursor0, win0, true));
+                if self.card.is_some() {
+                    self.close_card("floating capsule dragged");
+                }
+            }
+        }
+        let builder = ViewportBuilder::default()
+            .with_title(FLOAT_TITLE)
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_resizable(false)
+            .with_active(false)
+            .with_always_on_top()
+            .with_position([pos.x.round(), pos.y.round()])
+            .with_inner_size(size)
+            .with_visible(self.float_hwnd != 0);
+        let m3 = self.m3.clone();
+        let opacity = self.cfg.floating.opacity / 100.0;
+        let open = self.card.as_ref().filter(|c| matches!(c.origin, Origin::Floating(_))).map(|c| c.kind);
+        let fg = theme::taskbar_fg(own.light);
+        let mut pressed = false;
+        let mut released = false;
+        // отпускание после перетаскивания — не щелчок по блоку
+        let dragged = self.float_drag.is_some_and(|d| d.2);
+        let rect = egui::Rect::from_min_size(pos + egui::vec2(M, M), scene.size);
+        let hwnd = self.float_hwnd;
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("floating"), builder, |ui, _class| {
+            let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
+            let r = CornerRadius::same((scene.size.y / 2.0).min(255.0) as u8);
+            let p = ui.painter().clone();
+            p.add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) }.as_shape(pill, r));
+            p.rect_filled(pill, r, alpha(m3.surface_container_high, opacity));
+            p.rect_stroke(pill, r, egui::Stroke::new(1.0, alpha(m3.outline_variant, 0.6 * opacity)), egui::StrokeKind::Inside);
+            let shift = egui::vec2(M, M);
+            let hover = ui.ctx().input(|i| i.pointer.hover_pos());
+            for (zone, id) in &scene.zones {
+                let z = zone.translate(shift).shrink2(egui::vec2(0.0, 5.0));
+                if hover.is_some_and(|h| z.contains(h)) || open == Some(*id) {
+                    p.rect_filled(z, CornerRadius::same(10), alpha(fg, 0.08));
+                }
+            }
+            p.extend(scene.shapes.iter().cloned().map(|mut s| {
+                s.translate(shift);
+                s
+            }));
+            pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
+            released = ui.ctx().input(|i| i.pointer.primary_released());
+            // Ввод этого окна читается только здесь, внутри его кадра: снаружи `ctx.input` — уже ввод
+            // капсулы в панели задач. Области блоков — в координатах окна.
+            let moved = view::Scene { shapes: vec![], size, zones: scene.zones.iter().map(|(z, id)| (z.translate(shift), *id)).collect() };
+            self.capsule_input(ui.ctx(), &moved, Origin::Floating(rect), hwnd, !dragged);
+        });
+        if pressed {
+            self.float_drag = Some((platform::cursor_pos(), pos, false));
+        }
+        if released {
+            if dragged {
+                self.cfg.floating.x = Some(pos.x.round());
+                self.cfg.floating.y = Some(pos.y.round());
+            }
+            self.float_drag = None;
+        }
+        taskbar::make_tool_window(self.float_hwnd);
+        if self.float_hwnd == 0 {
+            self.float_hwnd = platform::find_own_window(FLOAT_TITLE);
+            if self.float_hwnd != 0 {
+                platform::fix_mouse_reenter(self.float_hwnd);
+                taskbar::set_floating(self.float_hwnd);
+                ctx.request_repaint();
+            } else {
+                // окна ещё нет, а капсула в панели задач скрыта (тогда `ui()` не зовётся) — один кадр вслепую
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+            }
+        }
+        if self.float_drag.is_some() {
+            ctx.request_repaint();
         }
     }
 }
@@ -968,7 +1134,15 @@ impl eframe::App for App {
         // Закрыть капсулу нельзя — выход только из трея. Проверка здесь, а не в `ui()`: пока капсула скрыта
         // (автоскрытая панель задач, полноэкранное приложение), eframe зовёт только `logic()`, и закрытие
         // без `CancelClose` завершило бы приложение.
-        if ctx.input(|i| i.viewport().close_requested()) {
+        // Debug: MHUD_TEST_EXIT_AFTER=<сек> останавливает eframe так, как это делает сбой видеодрайвера, —
+        // для проверки журнала и перезапуска.
+        #[cfg(debug_assertions)]
+        let test_exit = std::env::var("MHUD_TEST_EXIT_AFTER").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|s| self.started.elapsed().as_secs() >= s);
+        #[cfg(not(debug_assertions))]
+        let test_exit = false;
+        if test_exit {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             crate::journal::write("close request for the capsule window ignored");
         }
@@ -993,6 +1167,7 @@ impl eframe::App for App {
         let tb = taskbar::state();
         self.update_theme(&ctx, tb.light);
         self.capsule_ui(ui, &ctx, &tb);
+        self.floating_ui(&ctx, &tb);
         self.card_ui(&ctx, &tb);
         if self.monitor_open {
             let mut open = true;
@@ -1012,6 +1187,12 @@ impl eframe::App for App {
         }
         self.notify_ui(&ctx, &tb);
         self.sync_procs_want();
+        if self.float_tray != Some(self.cfg.floating.enabled) {
+            self.float_tray = Some(self.cfg.floating.enabled);
+            if let Some(tr) = &self.tray {
+                tr.set_floating(self.cfg.floating.enabled);
+            }
+        }
         if self.settings_open {
             let mut open = true;
             crate::settings::show(&ctx, self, &mut open);

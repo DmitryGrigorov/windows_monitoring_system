@@ -71,6 +71,17 @@ fn taskbar_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
     hint(ui, m3, "Авто: у левого края, когда значки Windows 11 по центру, иначе перед треем.");
     ui.add(egui::Slider::new(&mut tb.offset, 0.0..=64.0).step_by(1.0).text(t("Отступ, px")));
 
+    section(ui, "Плавающая капсула");
+    let f = &mut app.cfg.floating;
+    ui.checkbox(&mut f.enabled, t("Капсула поверх всех окон"));
+    hint(ui, m3, "Отдельная капсула с теми же блоками поверх всех окон, кроме полноэкранных игр. Перетащите её мышью куда удобно; щелчок по блоку — карточка.");
+    ui.add_enabled(f.enabled, egui::Slider::new(&mut f.opacity, 30.0..=100.0).step_by(1.0).text(t("Непрозрачность подложки, %")));
+    if ui.add_enabled(f.enabled && f.x.is_some(), egui::Button::new(t("Вернуть в правый верхний угол"))).clicked() {
+        f.x = None;
+        f.y = None;
+    }
+    let tb = &mut app.cfg.taskbar;
+
     section(ui, "Блоки ленты");
     hint(ui, m3, "Порядок — стрелками. Блоки без данных (нет видеокарты, нет датчиков мощности) скрываются сами.");
     let n = tb.sensors.len();

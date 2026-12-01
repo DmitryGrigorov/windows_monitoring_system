@@ -61,6 +61,13 @@ fn main() -> eframe::Result {
         dump_metrics(args.get(i + 1).map(String::as_str).unwrap_or("metrics.json"));
         return Ok(());
     }
+    // Перезапуск после неожиданного выхода: дождаться, пока прежний процесс завершится и отпустит
+    // мьютекс единственного экземпляра, и дать системе отдышаться (игра могла сбросить видеодрайвер).
+    let restarts: u32 = std::env::var("MHUD_RESTARTS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    if let Some(pid) = std::env::var("MHUD_WAIT_PID").ok().and_then(|v| v.parse::<u32>().ok()) {
+        platform::wait_for_exit(pid, 10_000);
+        std::thread::sleep(std::time::Duration::from_secs(2 * restarts.min(5) as u64));
+    }
     // Повторный запуск открывает настройки уже работающего экземпляра.
     if !platform::claim_single_instance() {
         return Ok(());
@@ -91,11 +98,28 @@ fn main() -> eframe::Result {
     let planner_tab = args.iter().position(|a| a == "--planner").map(|i| args.get(i + 1).filter(|t| planner::TABS.contains(&t.as_str())).cloned());
     // --filter <текст> — начальный фильтр списка процессов (для проверок)
     let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    let started = std::time::Instant::now();
     let result = eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
     // run_native возвращается, когда eframe остановился: выход из трея уже записан, всё остальное — здесь
     match &result {
         Ok(()) => journal::write("exit: event loop finished"),
         Err(e) => journal::write(&format!("exit: eframe error: {e}")),
+    }
+    // Выход из трея сюда не доходит (`process::exit`). Значит, приложение остановилось само — например,
+    // видеодрайвер сбросил OpenGL во время полноэкранной игры. Запускаемся заново, но не при выходе из
+    // Windows и не по кругу: после 5 перезапусков подряд (каждый прожил меньше 10 минут) — стоп.
+    let restarts = if started.elapsed() > std::time::Duration::from_secs(600) { 0 } else { restarts };
+    if platform::session_ending() {
+        journal::write("not restarting: Windows is shutting down");
+    } else if restarts >= 5 {
+        journal::write("not restarting: 5 restarts in a row");
+    } else if let Ok(exe) = std::env::current_exe() {
+        let r = std::process::Command::new(exe)
+            .args(args.iter().skip(1).filter(|a| !a.starts_with("--settings") && !a.starts_with("--monitor") && !a.starts_with("--planner")))
+            .env("MHUD_RESTARTS", (restarts + 1).to_string())
+            .env("MHUD_WAIT_PID", std::process::id().to_string())
+            .spawn();
+        journal::write(&format!("restart #{}: {}", restarts + 1, if r.is_ok() { "started" } else { "failed" }));
     }
     result
 }

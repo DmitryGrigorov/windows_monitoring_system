@@ -329,6 +329,12 @@ const EN: &[(&str, &str)] = &[
     ("Внешний вид", "Appearance"),
     ("Планировщик и Pomodoro", "Planner and Pomodoro"),
     ("Система и обновления", "System and updates"),
+    // плавающая капсула
+    ("Капсула поверх всех окон", "Capsule on top of all windows"),
+    ("Плавающая капсула", "Floating capsule"),
+    ("Отдельная капсула с теми же блоками поверх всех окон, кроме полноэкранных игр. Перетащите её мышью куда удобно; щелчок по блоку — карточка.", "A separate capsule with the same blocks on top of all windows, except full-screen games. Drag it anywhere with the mouse; click a block for its card."),
+    ("Непрозрачность подложки, %", "Background opacity, %"),
+    ("Вернуть в правый верхний угол", "Back to the top-right corner"),
     // окно настроек (заготовка)
     ("Настройки Material HUD", "Material HUD settings"),
     ("Язык интерфейса", "Interface language"),

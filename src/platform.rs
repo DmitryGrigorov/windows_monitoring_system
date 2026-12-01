@@ -12,6 +12,7 @@ pub enum TrayAction {
     Planner,
     Update,
     Settings,
+    Floating,
     Autostart,
     Quit,
 }
@@ -25,6 +26,7 @@ pub struct Tray {
     /// Версия, о которой сообщает пункт обновления (пусто — «проверить обновления»).
     update_version: String,
     settings: MenuItem,
+    floating: CheckMenuItem,
     autostart: CheckMenuItem,
     quit: MenuItem,
     pub rx: Receiver<TrayAction>,
@@ -44,10 +46,11 @@ impl Tray {
         let planner = MenuItem::with_id("planner", t("Планировщик"), true, None);
         let update = MenuItem::with_id("update", t("Проверить обновления"), true, None);
         let settings = MenuItem::with_id("settings", t("Настройки…"), true, None);
+        let floating = CheckMenuItem::with_id("floating", t("Капсула поверх всех окон"), true, false, None);
         let autostart = CheckMenuItem::with_id("autostart", t("Автозапуск с Windows"), true, autostart_enabled(), None);
         let quit = MenuItem::with_id("quit", t("Выход"), true, None);
         let menu = Menu::new();
-        menu.append_items(&[&monitor, &planner, &settings, &PredefinedMenuItem::separator(), &update, &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        menu.append_items(&[&monitor, &planner, &settings, &PredefinedMenuItem::separator(), &floating, &update, &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let (rgba, w, h) = icon_rgba(include_bytes!("../assets/tray.png"));
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
@@ -67,6 +70,7 @@ impl Tray {
                 "planner" => TrayAction::Planner,
                 "update" => TrayAction::Update,
                 "settings" => TrayAction::Settings,
+                "floating" => TrayAction::Floating,
                 "autostart" => TrayAction::Autostart,
                 "quit" => TrayAction::Quit,
                 _ => return,
@@ -81,11 +85,17 @@ impl Tray {
                 ctx.request_repaint();
             }
         }));
-        Some(Self { icon, menu, monitor, planner, update, update_version: String::new(), settings, autostart, quit, rx, lang_en: None })
+        Some(Self { icon, menu, monitor, planner, update, update_version: String::new(), settings, floating, autostart, quit, rx, lang_en: None })
     }
 
     pub fn set_autostart(&self, v: bool) {
         self.autostart.set_checked(v);
+    }
+
+    pub fn set_floating(&self, v: bool) {
+        if self.floating.is_checked() != v {
+            self.floating.set_checked(v);
+        }
     }
 
     /// Переводит подписи, если язык поменялся.
@@ -98,6 +108,7 @@ impl Tray {
         self.planner.set_text(t("Планировщик"));
         self.update.set_text(self.update_text());
         self.settings.set_text(t("Настройки…"));
+        self.floating.set_text(t("Капсула поверх всех окон"));
         self.autostart.set_text(t("Автозапуск с Windows"));
         self.quit.set_text(t("Выход"));
         let _ = self.icon.set_tooltip(Some(t("Material HUD — системный монитор")));
@@ -292,6 +303,32 @@ pub fn chime() {
     unsafe {
         let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK);
     }
+}
+
+/// Положение курсора на экране в физических пикселях.
+pub fn cursor_pos() -> egui::Pos2 {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+    }
+    egui::pos2(p.x as f32, p.y as f32)
+}
+
+/// Дождаться завершения процесса (не дольше `ms`). Процесса уже нет — сразу.
+pub fn wait_for_exit(pid: u32, ms: u32) {
+    use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    unsafe {
+        if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(h, ms);
+            let _ = windows::Win32::Foundation::CloseHandle(h);
+        }
+    }
+}
+
+/// Windows завершает работу или сеанс: перезапускаться нельзя.
+pub fn session_ending() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 /// Имя часового пояса Windows («Russian Standard Time»).

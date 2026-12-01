@@ -139,6 +139,24 @@ impl Default for Taskbar {
     }
 }
 
+/// Плавающая капсула — отдельная «таблетка» с теми же блоками поверх всех окон (как мини-бейдж World Clock).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Floating {
+    pub enabled: bool,
+    /// Левый верхний угол в логических пикселях экрана; `None` — правый верхний угол основного монитора.
+    pub x: Option<f32>,
+    pub y: Option<f32>,
+    /// Непрозрачность подложки, %.
+    pub opacity: f32,
+}
+
+impl Default for Floating {
+    fn default() -> Self {
+        Self { enabled: false, x: None, y: None, opacity: 92.0 }
+    }
+}
+
 /// Часы: зона «local» — пояс Windows, остальные — идентификаторы IANA.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,6 +256,7 @@ pub struct AppConfig {
     pub thresholds: Thresholds,
     pub theme: Theme,
     pub taskbar: Taskbar,
+    pub floating: Floating,
     pub monitor: Monitor,
     pub clocks: Clocks,
     pub pomodoro: Pomodoro,
@@ -269,6 +288,7 @@ impl AppConfig {
             cfg.clocks.active_id = cfg.clocks.zones[0].id.clone();
         }
         cfg.notifications.minutes_before = cfg.notifications.minutes_before.clamp(0, 120);
+        cfg.floating.opacity = cfg.floating.opacity.clamp(30.0, 100.0);
         Ok(cfg)
     }
 

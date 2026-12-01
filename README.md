@@ -19,6 +19,8 @@ No WebView, no Node.js: one small exe (about 8 MB), one process.
 - Sensor sources for CPU temperature and power: LibreHardwareMonitor (free, the recommended
   one) or AIDA64 shared memory. Without a source those labels are hidden and the app offers
   a link to the LibreHardwareMonitor download page. Nothing is bundled or downloaded by the app.
+- Floating capsule (optional, tray menu or settings): the same blocks in a pill on top of all
+  windows, draggable, hidden while a full-screen game runs.
 - Settings window with a side menu and a live preview of the capsule; a new-version notice
   (notification only, checks GitHub releases).
 - A card per block: click a block to see details — a two-minute graph, a core heat map and

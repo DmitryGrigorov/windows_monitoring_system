@@ -65,11 +65,13 @@ pub struct TaskbarState {
     /// Автоскрытая панель уехала, а капсула осталась, потому что курсор на ней:
     /// тогда капсула рисует собственную подложку.
     pub held: bool,
+    /// Идёт полноэкранное приложение или презентация (плавающая капсула тогда тоже прячется).
+    pub fullscreen: bool,
 }
 
 impl Default for TaskbarState {
     fn default() -> Self {
-        Self { found: false, edge: Edge::Bottom, scale: 1.0, thickness: 48.0, light: false, accent: None, centered: true, visible: false, held: false }
+        Self { found: false, edge: Edge::Bottom, scale: 1.0, thickness: 48.0, light: false, accent: None, centered: true, visible: false, held: false, fullscreen: false }
     }
 }
 
@@ -136,6 +138,15 @@ pub fn geometry() -> ([i32; 4], [i32; 4]) {
     with(|s| (a(s.band), a(s.work)))
 }
 
+/// Курсор на окне `anchor` (плавающая капсула), на карточке `card` или в полосе между ними.
+pub fn cursor_held_over(anchor: isize, card: isize) -> bool {
+    let scale = with(|s| s.state.scale);
+    match rect_of(HWND(anchor as *mut _)) {
+        Some(r) if anchor != 0 => cursor_in_hold_area(r, card, scale.max(1.0)),
+        _ => false,
+    }
+}
+
 /// Курсор на капсуле, на карточке или в полосе между ними (с полем 8 логических пикселей).
 pub fn cursor_held() -> bool {
     let (band, card, scale) = with(|s| (s.band, s.card, s.state.scale));
@@ -148,6 +159,13 @@ pub fn set_menu_open(open: bool) {
 }
 
 static MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// HWND плавающей капсулы (0 — её нет): после её меню по правому щелчку фокус тоже возвращается.
+pub fn set_floating(hwnd: isize) {
+    FLOATING.store(hwnd, std::sync::atomic::Ordering::Relaxed);
+}
+
+static FLOATING: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Нажата левая или правая кнопка мыши (для закрытия карточки щелчком в стороне).
 pub fn mouse_pressed() -> bool {
@@ -296,9 +314,9 @@ fn cursor_in_hold_area(band: RECT, card: isize, scale: f32) -> bool {
     let Some(card) = rect_of(card) else { return false };
     // Промежуток: полоса между карточкой и капсулой шириной с карточку.
     let gap = if card.bottom <= band.top {
-        RECT { left: card.left, top: card.bottom, right: card.right, bottom: band.top } // карточка над нижней панелью
+        RECT { left: card.left, top: card.bottom, right: card.right, bottom: band.top } // карточка над капсулой
     } else {
-        RECT { left: card.left, top: band.bottom, right: card.right, bottom: card.top } // карточка под верхней панелью
+        RECT { left: card.left, top: band.bottom, right: card.right, bottom: card.top } // карточка под капсулой
     };
     inside(card) || (gap.right > gap.left && gap.bottom > gap.top && inside(gap))
 }
@@ -443,7 +461,8 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                     // меню по правому щелчку (меню требует переднего плана). Фокус возвращается прежнему окну.
                     unsafe {
                         let fg = GetForegroundWindow();
-                        if fg == band {
+                        let floating = FLOATING.load(std::sync::atomic::Ordering::Relaxed);
+                        if fg == band || (floating != 0 && fg.0 as isize == floating) {
                             if !MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
                                 let back = HWND(last_other as *mut _);
                                 let target = if !back.0.is_null() && IsWindow(Some(back)).as_bool() { back } else { GetShellWindow() };
@@ -486,7 +505,7 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                 let (o, (cw, _ch), card) = with(|s| (s.opts.clone(), s.content, s.card));
                 let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.ok().filter(|h| !h.0.is_null());
 
-                let mut st = TaskbarState { found: taskbar.is_some(), light: theme.light, accent: theme.accent, centered: theme.centered, ..Default::default() };
+                let mut st = TaskbarState { found: taskbar.is_some(), light: theme.light, accent: theme.accent, centered: theme.centered, fullscreen: fullscreen_app(), ..Default::default() };
                 let mut target: Option<RECT> = None;
                 let mut held = false;
                 slide_watch = None;
