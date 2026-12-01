@@ -123,9 +123,12 @@ impl Tray {
     /// выбранный пункт приходит тем же обработчиком `MenuEvent`.
     pub fn popup(&self, hwnd: isize) {
         if hwnd != 0 {
+            // меню делает капсулу окном переднего плана; поток `taskbar` вернёт фокус, когда оно закроется
+            crate::taskbar::set_menu_open(true);
             unsafe {
                 self.menu.show_context_menu_for_hwnd(hwnd, None);
             }
+            crate::taskbar::set_menu_open(false);
         }
     }
 }
@@ -205,6 +208,7 @@ thread_local! {
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_NCDESTROY: u32 = 0x0082;
+const WM_NCCALCSIZE: u32 = 0x0083;
 
 unsafe extern "system" fn reenter_proc(hwnd: windows::Win32::Foundation::HWND, msg: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM, id: usize, _data: usize) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
@@ -219,6 +223,10 @@ unsafe extern "system" fn reenter_proc(hwnd: windows::Win32::Foundation::HWND, m
             let shifted = (lparam.0 & !0xFFFF) | (x.wrapping_add(1) as u16 as isize);
             unsafe { DefSubclassProc(hwnd, msg, wparam, windows::Win32::Foundation::LPARAM(shifted)) };
         }
+        // egui-winit включает окнам без рамки «тень» winit, а с ней winit отдаёт верхнюю строку пикселей
+        // окна под неклиентскую область — у прозрачного окна это полоска в 1 px над содержимым (белая или
+        // цвета рамки). Отвечаем сами: клиентская область — всё окно.
+        WM_NCCALCSIZE if wparam.0 != 0 => return windows::Win32::Foundation::LRESULT(0),
         WM_NCDESTROY => {
             MOUSE_LEFT.with(|m| m.borrow_mut().remove(&key));
             let _ = unsafe { RemoveWindowSubclass(hwnd, Some(reenter_proc), id) };
@@ -228,6 +236,9 @@ unsafe extern "system" fn reenter_proc(hwnd: windows::Win32::Foundation::HWND, m
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// Подкласс окна без рамки (капсула, карточка, напоминания). Делает две вещи: убирает полоску в 1 px
+/// над содержимым (см. `WM_NCCALCSIZE` выше) и чинит щелчок по неподвижному курсору.
+///
 /// Обход особенности winit + egui: winit помнит последнюю позицию курсора и после ухода с окна,
 /// поэтому при возврате ровно в тот же пиксель не сообщает о движении; egui же после ухода считает,
 /// что указателя над окном нет, и отбрасывает нажатия — щелчок по неподвижному курсору терялся.

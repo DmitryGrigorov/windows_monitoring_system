@@ -33,7 +33,7 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, FindWindowW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOZORDER, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU,
+    FindWindowExW, FindWindowW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
     SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -142,6 +142,13 @@ pub fn cursor_held() -> bool {
     cursor_in_hold_area(band, card, scale.max(1.0))
 }
 
+/// Открыто меню по правому щелчку на капсуле: на это время капсуле положено быть окном переднего плана.
+pub fn set_menu_open(open: bool) {
+    MENU_OPEN.store(open, std::sync::atomic::Ordering::Relaxed);
+}
+
+static MENU_OPEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Нажата левая или правая кнопка мыши (для закрытия карточки щелчком в стороне).
 pub fn mouse_pressed() -> bool {
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000 != 0 }
@@ -214,10 +221,20 @@ fn attach(win: HWND) {
         // WM_NCCALCSIZE). У tool window это маленькая кнопка «x», и в прозрачном окне она
         // просвечивает в правом верхнем углу. Без системного меню кнопок заголовка нет.
         let style = GetWindowLongPtrW(win, GWL_STYLE);
-        let plain = style & !((WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize);
+        // WS_CAPTION тоже снимаем: под прозрачной клиентской областью Windows рисует тёмный фон рамки
+        // заголовка, и капсула получала заметную подложку темнее самой панели задач.
+        let plain = (style & !((WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0) as isize)) | WS_POPUP.0 as isize;
         if style != plain {
             SetWindowLongPtrW(win, GWL_STYLE, plain);
             let _ = SetWindowPos(win, None, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
+            // Windows 11 рисует окну со стилем заголовка скруглённые углы и рамку в 1 px — у прозрачной
+            // капсулы это выглядело «стеклянной подложкой» с обводкой. Отключаем и то и другое один раз,
+            // вместе со сменой стиля (на Windows 10 атрибутов нет — вызовы просто вернут ошибку).
+            use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND};
+            let corner = DWMWCP_DONOTROUND.0;
+            let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, 4);
+            let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
+            let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, &none as *const _ as *const _, 4);
         }
     }
 }
@@ -368,6 +385,11 @@ impl TaskbarFocusHold {
     }
 }
 
+/// HWND панели задач из пары (капсула, панель) быстрой проверки.
+fn taskbar_of(watch: Option<(isize, isize)>) -> isize {
+    watch.map(|w| w.1).unwrap_or(0)
+}
+
 /// `band` — HWND корневого окна eframe; `ctx` — чтобы перерисовать капсулу при смене состояния.
 pub fn spawn(band: isize, ctx: egui::Context) {
     if band == 0 {
@@ -394,6 +416,8 @@ pub fn spawn(band: isize, ctx: egui::Context) {
             let mut focus_hold = TaskbarFocusHold::default();
             let mut hold_taskbar: Option<isize> = None; // панель задач, когда включено автоскрытие
             let mut card_since: Option<std::time::Instant> = None;
+            // Последнее чужое окно переднего плана — ему возвращается фокус, если им стала капсула.
+            let mut last_other: isize = 0;
             loop {
                 let (steps, step_ms) = if slide_watch.is_some() { (15, 16) } else { (5, 50) };
                 for _ in 0..steps {
@@ -407,6 +431,23 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                         let (b, t) = (HWND(b as *mut _), HWND(t as *mut _));
                         if covered_by(b, t) {
                             raise(b);
+                        }
+                    }
+                    // Капсула не должна оставаться окном переднего плана: пока это так, Windows не убирает
+                    // автоскрываемую панель задач. А становится она им при запуске приложения (первое окно
+                    // нового процесса Windows активирует сама, стиль «без активации» ставится позже) и после
+                    // меню по правому щелчку (меню требует переднего плана). Фокус возвращается прежнему окну.
+                    unsafe {
+                        let fg = GetForegroundWindow();
+                        if fg == band {
+                            if !MENU_OPEN.load(std::sync::atomic::Ordering::Relaxed) {
+                                let back = HWND(last_other as *mut _);
+                                let target = if !back.0.is_null() && IsWindow(Some(back)).as_bool() { back } else { GetShellWindow() };
+                                let ok = set_foreground(target);
+                                debug_log(&format!("capsule was the foreground window: gave it back to {:?}, ok={ok}", target.0));
+                            }
+                        } else if !fg.0.is_null() && !is_own_tool_window(fg) && taskbar_of(watch) != fg.0 as isize {
+                            last_other = fg.0 as isize;
                         }
                     }
                     let card = with(|s| s.card);
