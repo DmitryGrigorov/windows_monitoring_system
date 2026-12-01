@@ -38,13 +38,13 @@ No WebView, no Node.js: one small exe (about 8 MB), one process.
   capsule: click to start / pause, wheel for ± minutes) and world clocks — the capsule shows
   the main zone, the mouse wheel on the clock switches it.
 
-![Processor card](docs/card-cpu-en.png) ![Memory card](docs/card-ram-en.png)
+![Graphics card](docs/card-gpu-en.png) ![Power card](docs/card-power-en.png)
 
 ![Planner](docs/planner-pomodoro-en.png)
 
 ![Settings](docs/settings-en.png)
 
-![System monitor](docs/monitor-cpu-en.png)
+![System monitor](docs/monitor-gpu-en.png)
 
 ## Not ported yet
 
