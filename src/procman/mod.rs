@@ -33,6 +33,8 @@ pub struct ProcRow {
     pub cpu: f32,
     pub working_set: u64,
     pub private_bytes: u64,
+    /// Выделенная видеопамять процесса (счётчик Windows «GPU Process Memory», как в Диспетчере задач).
+    pub vram: u64,
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
     pub threads: u32,
@@ -52,6 +54,8 @@ pub struct ProcessManager {
     my_sid: Option<String>,
     last: Instant,
     primed: bool,
+    /// Счётчики видеопамяти по процессам; `None`, если PDH недоступен.
+    gpu: Option<crate::metrics::pdh::Pdh>,
 }
 
 const SYSTEM_SIDS: [(&str, &str); 4] = [
@@ -70,6 +74,10 @@ impl ProcessManager {
             my_sid: None,
             last: Instant::now(),
             primed: false,
+            gpu: crate::metrics::pdh::Pdh::new().map(|mut p| {
+                p.add("vram", "\\GPU Process Memory(*)\\Dedicated Usage");
+                p
+            }),
         }
     }
 
@@ -125,6 +133,7 @@ impl ProcessManager {
         }
         let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
         let snapshot = win::toolhelp_snapshot();
+        let vram = self.vram_by_pid();
 
         let procs: Vec<(u32, Option<String>, String, Option<String>, String, f32, u64, u64, u64, u64, u64, u64)> = self
             .sys
@@ -175,6 +184,7 @@ impl ProcessManager {
                 cpu,
                 working_set: ws,
                 private_bytes: private,
+                vram: vram.get(&pid).copied().unwrap_or(0),
                 disk_read_bps: rd as f64 / dt,
                 disk_write_bps: wr as f64 / dt,
                 threads: th.map(|t| t.threads).unwrap_or(0),
@@ -194,6 +204,20 @@ impl ProcessManager {
             }
         }
         ProcList { rows }
+    }
+
+    /// Видеопамять по PID: экземпляры счётчика называются «pid_1234_luid_0x…_phys_0», у процесса
+    /// их может быть несколько (по одному на адаптер) — складываем.
+    fn vram_by_pid(&self) -> HashMap<u32, u64> {
+        let mut out = HashMap::new();
+        let Some(pdh) = &self.gpu else { return out };
+        pdh.collect();
+        for (name, value) in pdh.get_array("vram") {
+            if let Some(pid) = vram_instance_pid(&name) {
+                *out.entry(pid).or_insert(0) += value.max(0.0) as u64;
+            }
+        }
+        out
     }
 
     /// All descendants of `pid` (children first, deepest first).
@@ -252,6 +276,11 @@ impl ProcessManager {
     pub fn set_priority(&self, pids: &[u32], class: &str) -> Vec<(u32, String)> {
         pids.iter().filter_map(|&p| win::set_priority_class(p, class).err().map(|e| (p, e))).collect()
     }
+}
+
+/// PID из имени экземпляра счётчика «GPU Process Memory».
+fn vram_instance_pid(instance: &str) -> Option<u32> {
+    instance.strip_prefix("pid_")?.split('_').next()?.parse().ok()
 }
 
 // ---------------------------------------------------------------- thread
@@ -414,7 +443,7 @@ mod tests {
     use super::*;
 
     fn row(pid: u32, ppid: Option<u32>, name: &str, cpu: f32) -> ProcRow {
-        ProcRow { pid, ppid, name: name.into(), exe: None, cmd: String::new(), user: String::new(), is_mine: true, is_system: false, priority: None, cpu, working_set: 0, private_bytes: 0, disk_read_bps: 0.0, disk_write_bps: 0.0, threads: 1, cpu_time_ms: 0, start_time: 0 }
+        ProcRow { pid, ppid, name: name.into(), exe: None, cmd: String::new(), user: String::new(), is_mine: true, is_system: false, priority: None, cpu, working_set: 0, private_bytes: 0, vram: 0, disk_read_bps: 0.0, disk_write_bps: 0.0, threads: 1, cpu_time_ms: 0, start_time: 0 }
     }
 
     fn by_cpu(a: &ProcRow, b: &ProcRow) -> std::cmp::Ordering {
@@ -482,6 +511,12 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let alive = win::toolhelp_snapshot();
         assert!(kids.iter().all(|k| !alive.contains_key(k)), "descendants are gone");
+    }
+
+    #[test]
+    fn vram_instance_names() {
+        assert_eq!(vram_instance_pid("pid_12345_luid_0x00000000_0x0000E6F4_phys_0"), Some(12345));
+        assert_eq!(vram_instance_pid("_Total"), None);
     }
 
     #[test]

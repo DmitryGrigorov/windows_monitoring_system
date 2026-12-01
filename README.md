@@ -27,7 +27,8 @@ No WebView, no Node.js: one small exe (about 5.5 MB), one process.
 
 - System monitor window (double-click a block, the button on a card, or the tray menu): a rail
   with live resources, a detailed page per resource and a process manager in the spirit of
-  htop — tree or flat list, sorting, search, end task / end tree / close window, priority.
+  htop — tree or flat list, CPU / RAM / VRAM per process, sorting, search, end task / end tree /
+  close window, priority.
 
 ![Processor card](docs/card-cpu-en.png) ![Memory card](docs/card-ram-en.png)
 

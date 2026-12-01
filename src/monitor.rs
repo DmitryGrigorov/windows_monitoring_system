@@ -593,12 +593,14 @@ fn columns(avail: f32) -> Vec<Column> {
         c("priority", t("Приоритет"), 118.0, false),
         c("cpu", "CPU %".into(), 76.0, true),
         c("mem", "RAM".into(), 92.0, true),
+        c("vram", "VRAM".into(), 92.0, true),
         c("private", "Private".into(), 92.0, true),
         c("disk", t("Диск R / W"), 150.0, true),
         c("threads", t("Потоки"), 66.0, true),
         c("time", "TIME+".into(), 90.0, true),
     ];
     // Узкое окно: сначала уходят второстепенные колонки, имя не сжимается меньше 180.
+    // CPU, RAM и VRAM остаются всегда (так просил автор).
     for drop in ["private", "threads", "user", "priority", "disk"] {
         let fixed: f32 = cols.iter().map(|c| c.width).sum();
         if avail - fixed >= 180.0 {
@@ -628,6 +630,7 @@ fn compare(key: &str, desc: bool) -> impl Fn(&ProcRow, &ProcRow) -> std::cmp::Or
             "priority" => priority_rank(a.priority).cmp(&priority_rank(b.priority)),
             "mem" => a.working_set.cmp(&b.working_set),
             "private" => a.private_bytes.cmp(&b.private_bytes),
+            "vram" => a.vram.cmp(&b.vram),
             "disk" => f(a.disk_read_bps + a.disk_write_bps, b.disk_read_bps + b.disk_write_bps),
             "threads" => a.threads.cmp(&b.threads),
             "time" => a.cpu_time_ms.cmp(&b.cpu_time_ms),
@@ -918,7 +921,14 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
                             right(format!("{:.1}", r.cpu), base);
                         }
                     }
-                    "mem" => right(fmt::bytes(r.working_set as f64), base),
+                    // защищённые процессы (dwm, csrss) без прав администратора память не отдают: прочерк честнее «0 КБ»
+                    "mem" => right(if r.working_set > 0 { fmt::bytes(r.working_set as f64) } else { "—".into() }, base),
+                    "vram" => {
+                        // у большинства процессов видеопамяти нет — пустая ячейка читается легче нулей
+                        if r.vram >= 1024 * 1024 {
+                            right(fmt::bytes(r.vram as f64), base);
+                        }
+                    }
                     "private" => right(fmt::bytes(r.private_bytes as f64), m3.on_surface_variant),
                     "disk" => {
                         if r.disk_read_bps + r.disk_write_bps >= 1.0 {
@@ -1150,8 +1160,13 @@ mod tests {
     #[test]
     fn narrow_window_drops_secondary_columns_first() {
         let wide: Vec<&str> = columns(1400.0).iter().map(|c| c.key).collect();
-        assert_eq!(wide.len(), 10);
+        assert_eq!(wide.len(), 11);
         let narrow: Vec<&str> = columns(700.0).iter().map(|c| c.key).collect();
-        assert!(narrow.contains(&"name") && narrow.contains(&"cpu") && !narrow.contains(&"private") && !narrow.contains(&"threads"));
+        assert!(!narrow.contains(&"private") && !narrow.contains(&"threads"));
+        // имя, CPU, RAM и VRAM не уходят даже в самом узком окне
+        for width in [400.0, 700.0, 1000.0] {
+            let keys: Vec<&str> = columns(width).iter().map(|c| c.key).collect();
+            assert!(["name", "cpu", "mem", "vram"].iter().all(|k| keys.contains(k)), "{width}: {keys:?}");
+        }
     }
 }
