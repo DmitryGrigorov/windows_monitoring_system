@@ -7,6 +7,7 @@ mod config;
 mod fonts;
 mod format;
 mod i18n;
+mod journal;
 mod metrics;
 mod monitor;
 mod planner;
@@ -64,6 +65,7 @@ fn main() -> eframe::Result {
     if !platform::claim_single_instance() {
         return Ok(());
     }
+    journal::start();
     let (rgba, width, height) = platform::icon_rgba(include_bytes!("../assets/icon.png"));
     // Окно капсулы: прозрачное, без рамки и кнопки на панели задач, поверх всех окон, не забирает
     // фокус. Создаётся видимым за пределами экрана: поток `taskbar` ставит его на место, как
@@ -89,5 +91,11 @@ fn main() -> eframe::Result {
     let planner_tab = args.iter().position(|a| a == "--planner").map(|i| args.get(i + 1).filter(|t| planner::TABS.contains(&t.as_str())).cloned());
     // --filter <текст> — начальный фильтр списка процессов (для проверок)
     let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
-    eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))))
+    let result = eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
+    // run_native возвращается, когда eframe остановился: выход из трея уже записан, всё остальное — здесь
+    match &result {
+        Ok(()) => journal::write("exit: event loop finished"),
+        Err(e) => journal::write(&format!("exit: eframe error: {e}")),
+    }
+    result
 }

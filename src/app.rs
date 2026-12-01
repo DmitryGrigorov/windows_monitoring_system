@@ -651,6 +651,7 @@ impl App {
                     }
                 }
                 TrayAction::Quit => {
+                    crate::journal::write("exit: tray quit");
                     config::save(&self.cfg);
                     self.tasks.save();
                     self.pomo.save(chrono::Utc::now().timestamp_millis());
@@ -964,6 +965,13 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Закрыть капсулу нельзя — выход только из трея. Проверка здесь, а не в `ui()`: пока капсула скрыта
+        // (автоскрытая панель задач, полноэкранное приложение), eframe зовёт только `logic()`, и закрытие
+        // без `CancelClose` завершило бы приложение.
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            crate::journal::write("close request for the capsule window ignored");
+        }
         self.handle_tray();
         self.watch_card(ctx);
         self.sync_update();
@@ -982,9 +990,6 @@ impl eframe::App for App {
             eprintln!("{:>8.3} {:?}", self.started.elapsed().as_secs_f64(), ctx.repaint_causes());
         }
         // закрыть капсулу нельзя — выход только из трея
-        if ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-        }
         let tb = taskbar::state();
         self.update_theme(&ctx, tb.light);
         self.capsule_ui(ui, &ctx, &tb);
@@ -1024,6 +1029,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::journal::write("on_exit: saving");
         config::save(&self.cfg);
         self.tasks.save();
         self.pomo.save(chrono::Utc::now().timestamp_millis());
