@@ -584,9 +584,10 @@ struct Column {
     right: bool,
 }
 
-fn columns(avail: f32) -> Vec<Column> {
+/// Все столбцы таблицы в порядке показа.
+fn all_columns() -> Vec<Column> {
     let c = |key, label: String, width, right| Column { key, label, width, right };
-    let mut cols = vec![
+    vec![
         c("pid", "PID".into(), 68.0, true),
         c("name", t("Имя / командная строка"), 0.0, false),
         c("user", t("Пользователь"), 120.0, false),
@@ -598,10 +599,16 @@ fn columns(avail: f32) -> Vec<Column> {
         c("disk", t("Диск R / W"), 150.0, true),
         c("threads", t("Потоки"), 66.0, true),
         c("time", "TIME+".into(), 90.0, true),
-    ];
+    ]
+}
+
+/// Столбцы для ширины `avail`: без выключенных пользователем (`hidden`; имя выключить нельзя).
+fn columns(avail: f32, hidden: &[String]) -> Vec<Column> {
+    let mut cols = all_columns();
+    cols.retain(|c| c.key == "name" || !hidden.iter().any(|h| h == c.key));
     // Узкое окно: сначала уходят второстепенные колонки, имя не сжимается меньше 180.
-    // CPU, RAM и VRAM остаются всегда (так просил автор).
-    for drop in ["private", "threads", "user", "priority", "disk"] {
+    // CPU, RAM и VRAM сами не уходят никогда (так просил автор) — только если их выключить.
+    for drop in ["private", "threads", "user", "priority", "disk", "time", "pid"] {
         let fixed: f32 = cols.iter().map(|c| c.width).sum();
         if avail - fixed >= 180.0 {
             break;
@@ -613,6 +620,47 @@ fn columns(avail: f32) -> Vec<Column> {
         n.width = (avail - fixed).max(160.0);
     }
     cols
+}
+
+fn owner_label(o: &str) -> String {
+    match o {
+        "mine" => t("Мои процессы"),
+        "system" => t("Системные"),
+        _ => t("Все процессы"),
+    }
+}
+
+/// Условия отбора строк: слова поиска (должны совпасть все) и переключатели.
+struct Filter {
+    /// Слова в нижнем регистре.
+    terms: Vec<String>,
+    owner: String,
+    active_only: bool,
+    vram_only: bool,
+}
+
+impl Filter {
+    /// Отбор включён — тогда дерево раскрывается целиком и показывает предков совпадений.
+    fn active(&self) -> bool {
+        !self.terms.is_empty() || self.owner != "all" || self.active_only || self.vram_only
+    }
+
+    fn matches(&self, r: &ProcRow) -> bool {
+        let owner = match self.owner.as_str() {
+            "mine" => r.is_mine,
+            "system" => r.is_system,
+            _ => true,
+        };
+        if !owner || (self.active_only && r.cpu < 0.05 && r.disk_read_bps + r.disk_write_bps < 1.0) || (self.vram_only && r.vram < 1024 * 1024) {
+            return false;
+        }
+        if self.terms.is_empty() {
+            return true;
+        }
+        let (name, user, cmd, pid) = (r.name.to_lowercase(), r.user.to_lowercase(), r.cmd.to_lowercase(), r.pid.to_string());
+        // слово ищется в имени, пользователе и командной строке; число — ещё и как PID целиком
+        self.terms.iter().all(|w| name.contains(w) || user.contains(w) || cmd.contains(w) || pid == *w)
+    }
 }
 
 fn priority_rank(p: Option<&str>) -> usize {
@@ -755,14 +803,39 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
             item(ui, "Работает", fmt::uptime(m.cpu.uptime_secs));
         });
     }
-    // панель инструментов
-    ui.horizontal(|ui| {
-        let edit = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t("Поиск: имя, PID, пользователь, команда")).desired_width(280.0));
+    // панель инструментов; в узком окне переносится на вторую строку, а не уезжает за край
+    ui.horizontal_wrapped(|ui| {
+        let edit = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t("Поиск: имя, PID, пользователь, команда")).desired_width(240.0)).on_hover_text(t("Несколько слов через пробел — должны совпасть все. F3 или Ctrl+F"));
         if std::mem::take(&mut st.focus_filter) {
             edit.request_focus();
         }
         ui.checkbox(&mut cfg.tree, t("Дерево")).on_hover_text("F5");
-        ui.checkbox(&mut cfg.only_mine, t("Только мои"));
+        egui::ComboBox::from_id_salt("owner")
+            .selected_text(owner_label(&cfg.owner))
+            .show_ui(ui, |ui| {
+                for o in ["all", "mine", "system"] {
+                    ui.selectable_value(&mut cfg.owner, o.to_string(), owner_label(o));
+                }
+            })
+            .response
+            .on_hover_text(t("Чьи процессы показывать"));
+        ui.checkbox(&mut cfg.active_only, t("Активные")).on_hover_text(t("Только процессы, которые сейчас нагружают процессор или диск"));
+        ui.checkbox(&mut cfg.vram_only, t("С видеопамятью"));
+        // меню не закрывается после щелчка: обычно включают и выключают сразу несколько столбцов
+        egui::containers::menu::MenuButton::new(t("Столбцы")).config(egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
+            for c in all_columns() {
+                if c.key == "name" {
+                    continue;
+                }
+                let mut on = !cfg.hidden_columns.iter().any(|h| h == c.key);
+                if ui.checkbox(&mut on, c.label).changed() {
+                    cfg.hidden_columns.retain(|h| h != c.key);
+                    if !on {
+                        cfg.hidden_columns.push(c.key.to_string());
+                    }
+                }
+            }
+        });
         ui.checkbox(&mut st.paused, t("Пауза"));
     });
     if f9 && st.confirm.is_none() && !st.selected.is_empty() {
@@ -772,12 +845,12 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
 
     // проекция: пересчитывается только при смене данных или условий
     let needle = st.filter.trim().to_lowercase();
-    let key = format!("{}|{}|{}|{}|{}|{}|{:?}", st.list_seq, needle, cfg.tree, cfg.only_mine, cfg.sort, cfg.sort_desc, st.collapsed.len());
+    let key = format!("{}|{}|{}|{}|{}|{}|{}|{}|{:?}", st.list_seq, needle, cfg.tree, cfg.owner, cfg.active_only, cfg.vram_only, cfg.sort, cfg.sort_desc, st.collapsed.len());
     if key != st.visible_key {
-        let only_mine = cfg.only_mine;
-        let matches = |r: &ProcRow| (!only_mine || r.is_mine) && (needle.is_empty() || r.name.to_lowercase().contains(&needle) || r.pid.to_string() == needle || r.user.to_lowercase().contains(&needle) || r.cmd.to_lowercase().contains(&needle));
+        let filter = Filter { terms: needle.split_whitespace().map(str::to_string).collect(), owner: cfg.owner.clone(), active_only: cfg.active_only, vram_only: cfg.vram_only };
+        let matches = |r: &ProcRow| filter.matches(r);
         let cmp = compare(&cfg.sort, cfg.sort_desc);
-        st.visible = procman::project(&st.list.rows, cfg.tree, !needle.is_empty() || only_mine, &matches, &cmp, &st.collapsed);
+        st.visible = procman::project(&st.list.rows, cfg.tree, filter.active(), &matches, &cmp, &st.collapsed);
         st.visible_key = key;
     }
 
@@ -827,7 +900,7 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
 
     // заголовок таблицы
     let avail = full_width - 14.0; // место под полосу прокрутки
-    let cols = columns(avail);
+    let cols = columns(avail, &cfg.hidden_columns);
     let (hrect, _) = ui.allocate_exact_size(vec2(avail, 28.0), Sense::hover());
     ui.painter().rect_filled(hrect, CornerRadius::same(8), m3.surface_container);
     let mut x = hrect.min.x;
@@ -1157,15 +1230,63 @@ mod tests {
         assert_eq!(time_plus(3_723_000), "1h02:03");
     }
 
+    fn proc(pid: u32, name: &str, user: &str, cmd: &str) -> ProcRow {
+        ProcRow { pid, ppid: None, name: name.into(), exe: None, cmd: cmd.into(), user: user.into(), is_mine: user == "me", is_system: user == "SYSTEM", priority: None, cpu: 0.0, working_set: 0, private_bytes: 0, vram: 0, disk_read_bps: 0.0, disk_write_bps: 0.0, threads: 1, cpu_time_ms: 0, start_time: 0 }
+    }
+
+    fn filter(text: &str) -> Filter {
+        Filter { terms: text.split_whitespace().map(str::to_string).collect(), owner: "all".into(), active_only: false, vram_only: false }
+    }
+
+    #[test]
+    fn search_needs_every_word_and_matches_pid_exactly() {
+        let chrome = proc(1234, "chrome.exe", "me", "chrome.exe --type=renderer");
+        assert!(filter("chrome").matches(&chrome));
+        assert!(filter("chrome renderer").matches(&chrome));
+        assert!(!filter("chrome gpu").matches(&chrome));
+        assert!(filter("1234").matches(&chrome));
+        // часть номера — не совпадение: иначе «12» находил бы десятки процессов
+        assert!(!filter("123").matches(&chrome));
+        assert!(filter("me").matches(&chrome));
+    }
+
+    #[test]
+    fn toggles_filter_by_owner_activity_and_vram() {
+        let mut mine = proc(1, "a.exe", "me", "");
+        let sys = proc(2, "svc.exe", "SYSTEM", "");
+        let mut f = filter("");
+        assert!(!f.active() && f.matches(&mine) && f.matches(&sys));
+        f.owner = "mine".into();
+        assert!(f.active() && f.matches(&mine) && !f.matches(&sys));
+        f.owner = "system".into();
+        assert!(!f.matches(&mine) && f.matches(&sys));
+        f.owner = "all".into();
+        f.active_only = true;
+        assert!(!f.matches(&mine));
+        mine.cpu = 1.5;
+        assert!(f.matches(&mine));
+        f.vram_only = true;
+        assert!(!f.matches(&mine));
+        mine.vram = 64 * 1024 * 1024;
+        assert!(f.matches(&mine));
+    }
+
+    #[test]
+    fn hidden_columns_are_removed_but_the_name_stays() {
+        let hidden = vec!["cpu".to_string(), "name".to_string(), "time".to_string()];
+        let keys: Vec<&str> = columns(1400.0, &hidden).iter().map(|c| c.key).collect();
+        assert!(keys.contains(&"name") && !keys.contains(&"cpu") && !keys.contains(&"time") && keys.contains(&"vram"));
+    }
+
     #[test]
     fn narrow_window_drops_secondary_columns_first() {
-        let wide: Vec<&str> = columns(1400.0).iter().map(|c| c.key).collect();
+        let wide: Vec<&str> = columns(1400.0, &[]).iter().map(|c| c.key).collect();
         assert_eq!(wide.len(), 11);
-        let narrow: Vec<&str> = columns(700.0).iter().map(|c| c.key).collect();
+        let narrow: Vec<&str> = columns(700.0, &[]).iter().map(|c| c.key).collect();
         assert!(!narrow.contains(&"private") && !narrow.contains(&"threads"));
         // имя, CPU, RAM и VRAM не уходят даже в самом узком окне
         for width in [400.0, 700.0, 1000.0] {
-            let keys: Vec<&str> = columns(width).iter().map(|c| c.key).collect();
+            let keys: Vec<&str> = columns(width, &[]).iter().map(|c| c.key).collect();
             assert!(["name", "cpu", "mem", "vram"].iter().all(|k| keys.contains(k)), "{width}: {keys:?}");
         }
     }

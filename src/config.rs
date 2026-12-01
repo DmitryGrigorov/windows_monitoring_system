@@ -127,7 +127,14 @@ pub struct Monitor {
     pub tab: String,
     /// Процессы деревом (как F5 в htop).
     pub tree: bool,
-    pub only_mine: bool,
+    /// Чьи процессы показывать: "all" | "mine" | "system".
+    pub owner: String,
+    /// Только процессы, которые сейчас что-то делают (CPU или диск).
+    pub active_only: bool,
+    /// Только процессы с видеопамятью.
+    pub vram_only: bool,
+    /// Столбцы, которые пользователь выключил (ключи: pid, user, priority, cpu, mem, vram, private, disk, threads, time).
+    pub hidden_columns: Vec<String>,
     /// Колонка сортировки и направление.
     pub sort: String,
     pub sort_desc: bool,
@@ -137,7 +144,7 @@ pub struct Monitor {
 
 impl Default for Monitor {
     fn default() -> Self {
-        Self { tab: "processes".into(), tree: true, only_mine: false, sort: "cpu".into(), sort_desc: true, refresh_ms: 1500 }
+        Self { tab: "processes".into(), tree: true, owner: "all".into(), active_only: false, vram_only: false, hidden_columns: vec!["private".into()], sort: "cpu".into(), sort_desc: true, refresh_ms: 1500 }
     }
 }
 
