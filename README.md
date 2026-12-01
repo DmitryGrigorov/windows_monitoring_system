@@ -25,12 +25,18 @@ No WebView, no Node.js: one small exe (about 5.5 MB), one process.
 - Tray icon and menu (also on right-click on the capsule), single instance, autostart,
   Russian / English.
 
+- System monitor window (double-click a block, the button on a card, or the tray menu): a rail
+  with live resources, a detailed page per resource and a process manager in the spirit of
+  htop — tree or flat list, sorting, search, end task / end tree / close window, priority.
+
 ![Processor card](docs/card-cpu-en.png) ![Memory card](docs/card-ram-en.png)
+
+![System monitor](docs/monitor-cpu-en.png)
 
 ## Not ported yet
 
-The System monitor window with the process manager, per-process network traffic, planner /
-Pomodoro / time zones, reminder cards, full settings with a live preview, the new-version notice, FPS,
+Per-process network traffic, CPU affinity and the process inspector, planner / Pomodoro /
+time zones, reminder cards, full settings with a live preview, the new-version notice, FPS,
 the floating overlay, hotkeys, a vertical taskbar.
 
 ## Build

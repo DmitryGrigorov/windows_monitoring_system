@@ -128,6 +128,16 @@ pub fn fan_text(rpm: Option<f32>, pct: Option<f32>) -> String {
     }
 }
 
+/// Время работы: «3 д 04:05:06».
+pub fn uptime(secs: u64) -> String {
+    let (d, h, m, s) = (secs / 86400, secs % 86400 / 3600, secs % 3600 / 60, secs % 60);
+    if d > 0 {
+        format!("{d}{NBSP}{} {h:02}:{m:02}:{s:02}", t("д"))
+    } else {
+        format!("{h:02}:{m:02}:{s:02}")
+    }
+}
+
 /// Короткое имя железа: без «AMD», «(R)», «16-Core Processor» и подобного.
 pub fn short_hw(name: &str) -> String {
     let mut s = name.to_string();

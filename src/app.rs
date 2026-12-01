@@ -7,6 +7,8 @@ use crate::fonts;
 use crate::i18n;
 use crate::metrics::model::Metrics;
 use crate::metrics::Collector;
+use crate::monitor::{self, MonitorUi};
+use crate::procman;
 use crate::platform::{self, Tray, TrayAction};
 use crate::procs::{self, By, Row, Top};
 use crate::taskbar;
@@ -26,6 +28,9 @@ const CARD_TITLE: &str = "Material HUD card";
 pub struct History {
     pub cpu: Vec<f32>,
     pub gpu: Vec<f32>,
+    /// Температуры; 0 — показания не было.
+    pub cpu_temp: Vec<f32>,
+    pub gpu_temp: Vec<f32>,
     pub pressure: Vec<f32>,
     /// 0 — норма, 1 — растёт, 2 — не хватает.
     pub pressure_level: Vec<u8>,
@@ -47,6 +52,8 @@ impl History {
     fn add(&mut self, m: &Metrics) {
         push(&mut self.cpu, m.cpu.usage);
         push(&mut self.gpu, m.gpu.as_ref().map(|g| g.usage).unwrap_or(0.0));
+        push(&mut self.cpu_temp, m.cpu.temp_c.unwrap_or(0.0));
+        push(&mut self.gpu_temp, m.gpu.as_ref().and_then(|g| g.temp_c).unwrap_or(0.0));
         push(&mut self.pressure, m.memory.pressure);
         push(&mut self.pressure_level, match m.memory.pressure_level {
             "critical" => 2,
@@ -128,6 +135,19 @@ struct CardState {
     cores_ts: u64,
 }
 
+/// Раздел монитора для блока капсулы.
+fn tab_of(kind: SensorId) -> &'static str {
+    match kind {
+        SensorId::Cpu => "cpu",
+        SensorId::Gpu => "gpu",
+        SensorId::Ram => "ram",
+        SensorId::Net => "net",
+        SensorId::Disk => "disk",
+        SensorId::Power => "power",
+        SensorId::Time => "processes",
+    }
+}
+
 fn top_by(kind: SensorId) -> Option<By> {
     match kind {
         SensorId::Cpu => Some(By::Cpu),
@@ -144,6 +164,14 @@ pub struct App {
     tx: Sender<Cmd>,
     top: Arc<Mutex<Top>>,
     procs_tx: Sender<Option<By>>,
+    /// Какой топ сейчас заказан потоку `procs` (карточкой или страницей монитора).
+    procs_want: Option<By>,
+    pm: Arc<Mutex<procman::Shared>>,
+    pm_tx: Sender<procman::Cmd>,
+    monitor: MonitorUi,
+    monitor_open: bool,
+    /// Окно монитора нужно вывести вперёд (его открыли повторно).
+    monitor_focus: bool,
     m3: M3,
     m3_key: String,
     fonts_family: String,
@@ -154,19 +182,23 @@ pub struct App {
     card: Option<CardState>,
     hwnd: isize,
     last_content: egui::Vec2,
-    hidden_paint_at: Instant,
     started: Instant,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, settings: bool) -> Self {
-        let cfg = config::load();
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: bool, monitor: Option<Option<String>>, filter: String) -> Self {
+        let mut cfg = config::load();
+        if let Some(Some(tab)) = &monitor {
+            cfg.monitor.tab = tab.clone();
+        }
         i18n::set_lang(&cfg.system.language);
         cc.egui_ctx.set_fonts(fonts::build(&cfg.taskbar.font));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let tx = spawn_worker(cc.egui_ctx.clone(), shared.clone(), cfg.system.interval_ms);
         let top = Arc::new(Mutex::new(Top::default()));
         let procs_tx = procs::spawn(cc.egui_ctx.clone(), top.clone());
+        let pm = Arc::new(Mutex::new(procman::Shared::default()));
+        let pm_tx = procman::spawn(cc.egui_ctx.clone(), pm.clone());
         let open_settings = Arc::new(AtomicBool::new(false));
         {
             let flag = open_settings.clone();
@@ -193,6 +225,12 @@ impl App {
             tx,
             top,
             procs_tx,
+            procs_want: None,
+            pm,
+            pm_tx,
+            monitor: MonitorUi::with_filter(filter),
+            monitor_open: monitor.is_some(),
+            monitor_focus: false,
             tray,
             tray_lang: String::new(),
             open_settings,
@@ -200,8 +238,55 @@ impl App {
             card: None,
             hwnd,
             last_content: egui::Vec2::ZERO,
-            hidden_paint_at: Instant::now(),
             started: Instant::now(),
+        }
+    }
+
+    pub fn m3(&self) -> &M3 {
+        &self.m3
+    }
+
+    /// Копия последнего снимка метрик и истории — для окна монитора.
+    pub fn snapshot(&self) -> (Option<Metrics>, History) {
+        let s = self.shared.lock().unwrap();
+        (s.metrics.clone(), s.hist.clone())
+    }
+
+    pub fn top(&self) -> &Arc<Mutex<Top>> {
+        &self.top
+    }
+
+    pub fn procman(&self) -> &Arc<Mutex<procman::Shared>> {
+        &self.pm
+    }
+
+    pub fn procman_tx(&self) -> &Sender<procman::Cmd> {
+        &self.pm_tx
+    }
+
+    pub fn take_monitor(&mut self) -> MonitorUi {
+        std::mem::take(&mut self.monitor)
+    }
+
+    pub fn put_monitor(&mut self, m: MonitorUi) {
+        self.monitor = m;
+    }
+
+    /// Открыть Системный монитор (на разделе `tab`, если он задан) и вывести окно вперёд.
+    pub fn open_monitor(&mut self, tab: Option<&str>) {
+        if let Some(tab) = tab {
+            self.cfg.monitor.tab = tab.to_string();
+        }
+        self.monitor_focus = self.monitor_open;
+        self.monitor_open = true;
+    }
+
+    /// Топ процессов нужен открытой карточке или странице монитора; карточка важнее.
+    fn sync_procs_want(&mut self) {
+        let want = self.card.as_ref().and_then(|c| top_by(c.kind)).or_else(|| self.monitor_open.then(|| monitor::top_by(&self.cfg.monitor.tab)).flatten());
+        if want != self.procs_want {
+            self.procs_want = want;
+            let _ = self.procs_tx.send(want);
         }
     }
 
@@ -254,6 +339,7 @@ impl App {
         };
         for a in actions {
             match a {
+                TrayAction::Monitor => self.open_monitor(None),
                 TrayAction::Settings => self.settings_open = true,
                 TrayAction::Autostart => {
                     let _ = platform::set_autostart(!platform::autostart_enabled());
@@ -285,7 +371,6 @@ impl App {
         if self.card.take().is_some() {
             self.card_log(&format!("close ({why})"));
             taskbar::set_card(0);
-            let _ = self.procs_tx.send(None);
         }
     }
 
@@ -297,7 +382,6 @@ impl App {
         }
         self.close_card("another block");
         self.card_log(&format!("open {kind:?}"));
-        let _ = self.procs_tx.send(top_by(kind));
         self.card = Some(CardState {
             kind,
             anchor: (zone.min.x, zone.width()),
@@ -396,18 +480,28 @@ impl App {
             .with_inner_size(scene.size);
         let m3 = self.m3.clone();
         let mut toggle_pin = false;
+        let mut open_monitor = false;
         let mut close = false;
+        let pinned = c.pinned;
+        let kind = c.kind;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("card"), builder, |ui, _class| {
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 close = true;
             }
             let painter = ui.painter().clone();
             painter.extend(scene.shapes.clone());
-            let resp = ui.interact(scene.pin, ui.scope_id().with("pin"), Sense::click());
+            let resp = ui.interact(scene.pin, ui.scope_id().with("pin"), Sense::click()).on_hover_text(i18n::t(if pinned { "Открепить" } else { "Закрепить" }));
             if resp.hovered() {
                 painter.circle_filled(scene.pin.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             toggle_pin = resp.clicked();
+            if let Some(r) = scene.open {
+                let resp = ui.interact(r, ui.scope_id().with("open"), Sense::click()).on_hover_text(i18n::t("Подробнее в Системном мониторе"));
+                if resp.hovered() {
+                    painter.circle_filled(r.center(), 14.0, alpha(m3.on_surface, 0.08));
+                }
+                open_monitor = resp.clicked();
+            }
         });
         let Some(c) = &mut self.card else { return };
         if toggle_pin {
@@ -425,7 +519,10 @@ impl App {
                 taskbar::set_card(c.hwnd);
             }
         }
-        if close {
+        if open_monitor {
+            self.close_card("opened the monitor");
+            self.open_monitor(Some(tab_of(kind)));
+        } else if close {
             self.close_card("window closed");
         }
     }
@@ -454,6 +551,17 @@ impl App {
             }
         }
         painter.extend(scene.shapes);
+        // двойной щелчок по блоку датчика — его раздел в Системном мониторе (не общий список процессов)
+        let double = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
+        if double {
+            if let Some((_, id)) = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
+                if *id != SensorId::Time {
+                    self.close_card("double click");
+                    self.open_monitor(Some(tab_of(*id)));
+                    return;
+                }
+            }
+        }
         // щелчок по блоку — его карточка
         if ctx.input(|i| i.pointer.primary_clicked()) {
             if let Some((zone, id)) = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
@@ -474,17 +582,6 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray();
         self.watch_card(ctx);
-        // Пока капсула скрыта (автоскрытие панели, полноэкранное приложение, выключена), `ui()` не
-        // вызывается — а окно настроек живёт внутри него. Просим кадр, но не чаще 30 раз в секунду:
-        // команда, отправленная каждый кадр, крутила бы перерисовку на частоте монитора.
-        if self.settings_open && !taskbar::state().visible {
-            if self.hidden_paint_at.elapsed() >= Duration::from_millis(33) {
-                self.hidden_paint_at = Instant::now();
-                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(33));
-            }
-        }
         self.sync_config();
         if self.save_at.is_some() {
             ctx.request_repaint_after(Duration::from_millis(450));
@@ -505,6 +602,15 @@ impl eframe::App for App {
         self.update_theme(&ctx, tb.light);
         self.capsule_ui(ui, &ctx, &tb);
         self.card_ui(&ctx, &tb);
+        if self.monitor_open {
+            let mut open = true;
+            monitor::show(&ctx, self, &mut open);
+            self.monitor_open = open;
+            if std::mem::take(&mut self.monitor_focus) {
+                ctx.send_viewport_cmd_to(monitor::viewport_id(), ViewportCommand::Focus);
+            }
+        }
+        self.sync_procs_want();
         if self.settings_open {
             let mut open = true;
             crate::settings::show(&ctx, self, &mut open);

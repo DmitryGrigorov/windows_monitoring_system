@@ -1,0 +1,493 @@
+//! htop-style process manager backend.
+//!
+//! * `list()`      — full process table with tree info (ppid), user, priority,
+//!                   CPU %, working set / private bytes, disk & network rates,
+//!                   threads and CPU time (TIME+).
+//! * actions       — priority class, WM_CLOSE / TerminateProcess / kill tree.
+//!
+//! Ported from the Tauri version. Not ported yet: per-process network traffic (ETW),
+//! CPU affinity and the deep inspector (sockets, open files, modules, environment).
+//!
+//! Everything here runs only while the System monitor shows the process list
+//! (thread `procman`, see `spawn`); the capsule hot path never touches it.
+
+pub mod win;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
+
+#[derive(Clone, Debug)]
+pub struct ProcRow {
+    pub pid: u32,
+    pub ppid: Option<u32>,
+    pub name: String,
+    pub exe: Option<String>,
+    pub cmd: String,
+    pub user: String,
+    pub is_mine: bool,
+    pub is_system: bool,
+    pub priority: Option<&'static str>,
+    pub cpu: f32,
+    pub working_set: u64,
+    pub private_bytes: u64,
+    pub disk_read_bps: f64,
+    pub disk_write_bps: f64,
+    pub threads: u32,
+    pub cpu_time_ms: u64,
+    pub start_time: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ProcList {
+    pub rows: Vec<ProcRow>,
+}
+
+pub struct ProcessManager {
+    sys: System,
+    users: Users,
+    user_names: HashMap<String, String>,
+    my_sid: Option<String>,
+    last: Instant,
+    primed: bool,
+}
+
+const SYSTEM_SIDS: [(&str, &str); 4] = [
+    ("S-1-5-18", "SYSTEM"),
+    ("S-1-5-19", "LOCAL SERVICE"),
+    ("S-1-5-20", "NETWORK SERVICE"),
+    ("S-1-5-90-0", "DWM"),
+];
+
+impl ProcessManager {
+    pub fn new() -> Self {
+        Self {
+            sys: System::new().expect("sysinfo"),
+            users: Users::new_with_refreshed_list().unwrap_or_else(|_| Users::new().expect("users")),
+            user_names: HashMap::new(),
+            my_sid: None,
+            last: Instant::now(),
+            primed: false,
+        }
+    }
+
+    fn user_name(&mut self, sid: &str) -> String {
+        if let Some(n) = self.user_names.get(sid) {
+            return n.clone();
+        }
+        let name = SYSTEM_SIDS
+            .iter()
+            .find(|(s, _)| sid == *s || (s.ends_with("-0") && sid.starts_with(&s[..s.len() - 1])))
+            .map(|(_, n)| n.to_string())
+            .or_else(|| {
+                self.users
+                    .iter()
+                    .find(|u| u.id().to_string() == sid)
+                    .map(|u| u.name().to_string())
+            })
+            .or_else(|| win::lookup_sid(sid))
+            .unwrap_or_else(|| sid.to_string());
+        self.user_names.insert(sid.to_string(), name.clone());
+        name
+    }
+
+    fn refresh(&mut self) {
+        let kind = ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_disk_usage()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet)
+            .with_user(UpdateKind::OnlyIfNotSet);
+        if !self.primed {
+            self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            self.primed = true;
+            self.last = Instant::now();
+        }
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    }
+
+    pub fn list(&mut self) -> ProcList {
+        let before = self.last;
+        self.refresh();
+        let dt = before.elapsed().as_secs_f64().max(0.05);
+        self.last = Instant::now();
+
+        if self.my_sid.is_none() {
+            self.my_sid = self
+                .sys
+                .process(Pid::from_u32(std::process::id()))
+                .and_then(|p| p.user_id())
+                .map(|u| u.to_string());
+        }
+        let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+        let snapshot = win::toolhelp_snapshot();
+
+        let procs: Vec<(u32, Option<String>, String, Option<String>, String, f32, u64, u64, u64, u64, u64, u64)> = self
+            .sys
+            .processes()
+            .values()
+            .map(|p| {
+                let du = p.disk_usage();
+                (
+                    p.pid().as_u32(),
+                    p.user_id().map(|u| u.to_string()),
+                    p.name().to_string_lossy().into_owned(),
+                    p.exe().map(|e| e.to_string_lossy().into_owned()),
+                    p.cmd().iter().map(|c| c.to_string_lossy()).collect::<Vec<_>>().join(" "),
+                    p.cpu_usage() / ncpu as f32,
+                    p.memory(),
+                    p.virtual_memory(),
+                    du.read_bytes,
+                    du.written_bytes,
+                    p.accumulated_cpu_time(),
+                    p.start_time(),
+                )
+            })
+            .collect();
+
+        let mut rows = Vec::with_capacity(procs.len());
+        for (pid, sid, name, exe, cmd, cpu, ws, private, rd, wr, cpu_ms, start) in procs {
+            if pid == 0 {
+                continue;
+            }
+            let th = snapshot.get(&pid);
+            let user = match &sid {
+                Some(s) => self.user_name(s),
+                None if pid == 4 || name == "System" || name == "Registry" || name == "Memory Compression" => "SYSTEM".into(),
+                None => "—".into(),
+            };
+            let is_system = SYSTEM_SIDS.iter().any(|(_, n)| *n == user) || pid == 4;
+            let is_mine = sid.is_some() && sid == self.my_sid;
+            rows.push(ProcRow {
+                pid,
+                ppid: th.and_then(|t| (t.ppid != 0 && t.ppid != pid).then_some(t.ppid)),
+                name: if name.is_empty() { th.map(|t| t.exe.clone()).unwrap_or_default() } else { name },
+                exe,
+                cmd,
+                user,
+                is_mine,
+                is_system,
+                priority: win::priority_class(pid),
+                cpu,
+                working_set: ws,
+                private_bytes: private,
+                disk_read_bps: rd as f64 / dt,
+                disk_write_bps: wr as f64 / dt,
+                threads: th.map(|t| t.threads).unwrap_or(0),
+                cpu_time_ms: cpu_ms,
+                start_time: start,
+            });
+        }
+        // Drop parent links to PIDs that no longer exist (Windows reuses PIDs
+        // and never re-parents orphans), and to "parents" started after the child.
+        let starts: HashMap<u32, u64> = rows.iter().map(|r| (r.pid, r.start_time)).collect();
+        for r in rows.iter_mut() {
+            if let Some(pp) = r.ppid {
+                match starts.get(&pp) {
+                    Some(ps) if *ps <= r.start_time || r.start_time == 0 => {}
+                    _ => r.ppid = None,
+                }
+            }
+        }
+        ProcList { rows }
+    }
+
+    /// All descendants of `pid` (children first, deepest first).
+    fn descendants(&self, pid: u32) -> Vec<u32> {
+        let snap = win::toolhelp_snapshot();
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (p, t) in &snap {
+            children.entry(t.ppid).or_default().push(*p);
+        }
+        let mut out = vec![];
+        let mut seen = HashSet::new();
+        fn walk(p: u32, ch: &HashMap<u32, Vec<u32>>, out: &mut Vec<u32>, seen: &mut HashSet<u32>) {
+            if let Some(list) = ch.get(&p) {
+                for c in list {
+                    if *c != p && seen.insert(*c) {
+                        walk(*c, ch, out, seen);
+                        out.push(*c);
+                    }
+                }
+            }
+        }
+        walk(pid, &children, &mut out, &mut seen);
+        out
+    }
+
+    pub fn kill(&mut self, pids: &[u32], mode: &str) -> Vec<(u32, String)> {
+        let mut errors = vec![];
+        let own = std::process::id();
+        for &pid in pids {
+            if pid == own || pid <= 4 {
+                errors.push((pid, "Refusing to terminate this process".into()));
+                continue;
+            }
+            let r = match mode {
+                "close" => win::close_windows(pid),
+                "tree" => {
+                    let mut res = Ok(());
+                    for c in self.descendants(pid) {
+                        if c != own {
+                            if let Err(e) = win::terminate(c) {
+                                res = Err(format!("child {c}: {e}"));
+                            }
+                        }
+                    }
+                    win::terminate(pid).and(res)
+                }
+                _ => win::terminate(pid),
+            };
+            if let Err(e) = r {
+                errors.push((pid, e));
+            }
+        }
+        errors
+    }
+
+    pub fn set_priority(&self, pids: &[u32], class: &str) -> Vec<(u32, String)> {
+        pids.iter().filter_map(|&p| win::set_priority_class(p, class).err().map(|e| (p, e))).collect()
+    }
+}
+
+// ---------------------------------------------------------------- thread
+
+/// Что видит интерфейс: последняя таблица процессов и сообщения об ошибках действий.
+#[derive(Default)]
+pub struct Shared {
+    /// Растёт с каждым обновлением таблицы.
+    pub seq: u64,
+    pub list: ProcList,
+    /// Ошибки последнего действия (PID, текст на английском — переводится в интерфейсе).
+    pub errors: Vec<(u32, String)>,
+    pub errors_seq: u64,
+}
+
+pub enum Cmd {
+    /// Список процессов показан (`Some(период, мс)`) или скрыт (`None` — поток спит,
+    /// таблица процессов освобождается).
+    Watch(Option<u64>),
+    /// "close" | "terminate" | "tree"
+    Kill(Vec<u32>, String),
+    Priority(Vec<u32>, String),
+}
+
+/// Поток `procman`: обновляет таблицу, пока список процессов на экране, и выполняет действия.
+pub fn spawn(ctx: egui::Context, shared: Arc<Mutex<Shared>>) -> Sender<Cmd> {
+    let (tx, rx) = channel::<Cmd>();
+    std::thread::Builder::new()
+        .name("procman".into())
+        .spawn(move || {
+            let mut pm: Option<ProcessManager> = None;
+            let mut period: Option<u64> = None;
+            let mut next = Instant::now();
+            loop {
+                let cmd = match period {
+                    None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                    Some(_) => rx.recv_timeout(next.saturating_duration_since(Instant::now())),
+                };
+                match cmd {
+                    Ok(Cmd::Watch(p)) => {
+                        if p.is_some() && period.is_none() {
+                            next = Instant::now();
+                        }
+                        period = p;
+                        if period.is_none() {
+                            pm = None;
+                        }
+                        continue;
+                    }
+                    Ok(Cmd::Kill(pids, mode)) => {
+                        let errors = pm.get_or_insert_with(ProcessManager::new).kill(&pids, &mode);
+                        report(&shared, errors);
+                        // результат действия должен появиться в таблице сразу
+                        next = Instant::now() + Duration::from_millis(250);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    Ok(Cmd::Priority(pids, class)) => {
+                        let errors = pm.get_or_insert_with(ProcessManager::new).set_priority(&pids, &class);
+                        report(&shared, errors);
+                        next = Instant::now() + Duration::from_millis(100);
+                        ctx.request_repaint();
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                let Some(ms) = period else { continue };
+                let list = pm.get_or_insert_with(ProcessManager::new).list();
+                {
+                    let mut s = shared.lock().unwrap();
+                    s.seq += 1;
+                    s.list = list;
+                }
+                ctx.request_repaint();
+                next = Instant::now() + Duration::from_millis(ms.max(500));
+            }
+        })
+        .expect("spawn procman thread");
+    tx
+}
+
+fn report(shared: &Arc<Mutex<Shared>>, errors: Vec<(u32, String)>) {
+    let mut s = shared.lock().unwrap();
+    s.errors = errors;
+    s.errors_seq += 1;
+}
+
+// ---------------------------------------------------------------- projection
+
+/// Строка таблицы на экране: процесс и его место в дереве.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visible {
+    /// Индекс в `ProcList::rows`.
+    pub idx: usize,
+    pub depth: usize,
+    pub has_children: bool,
+    pub expanded: bool,
+}
+
+/// Плоская или древовидная (как F5 в htop) проекция таблицы процессов. В дереве фильтр оставляет
+/// совпадения *и их предков*, чтобы ветка читалась; братья сортируются тем же сравнением.
+pub fn project(rows: &[ProcRow], tree: bool, filtering: bool, matches: &dyn Fn(&ProcRow) -> bool, cmp: &dyn Fn(&ProcRow, &ProcRow) -> std::cmp::Ordering, collapsed: &HashSet<u32>) -> Vec<Visible> {
+    if !tree {
+        let mut idx: Vec<usize> = (0..rows.len()).filter(|&i| !filtering || matches(&rows[i])).collect();
+        idx.sort_by(|&a, &b| cmp(&rows[a], &rows[b]));
+        return idx.into_iter().map(|idx| Visible { idx, depth: 0, has_children: false, expanded: false }).collect();
+    }
+    let by_pid: HashMap<u32, usize> = rows.iter().enumerate().map(|(i, r)| (r.pid, i)).collect();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut roots = vec![];
+    for (i, r) in rows.iter().enumerate() {
+        match r.ppid.and_then(|pp| by_pid.get(&pp)).filter(|&&p| p != i) {
+            Some(&p) => children.entry(p).or_default().push(i),
+            None => roots.push(i),
+        }
+    }
+    // Какие узлы переживают фильтр: совпал сам или есть совпавший потомок.
+    fn visit(i: usize, rows: &[ProcRow], ch: &HashMap<usize, Vec<usize>>, keep: &mut Vec<Option<bool>>, filtering: bool, matches: &dyn Fn(&ProcRow) -> bool) -> bool {
+        if let Some(k) = keep[i] {
+            return k;
+        }
+        keep[i] = Some(false); // защита от циклов
+        let mut k = !filtering || matches(&rows[i]);
+        if let Some(list) = ch.get(&i) {
+            for &c in list {
+                if visit(c, rows, ch, keep, filtering, matches) {
+                    k = true;
+                }
+            }
+        }
+        keep[i] = Some(k);
+        k
+    }
+    let mut keep = vec![None; rows.len()];
+    for &r in &roots {
+        visit(r, rows, &children, &mut keep, filtering, matches);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn walk(list: &[usize], depth: usize, rows: &[ProcRow], ch: &HashMap<usize, Vec<usize>>, keep: &[Option<bool>], filtering: bool, collapsed: &HashSet<u32>, cmp: &dyn Fn(&ProcRow, &ProcRow) -> std::cmp::Ordering, out: &mut Vec<Visible>) {
+        let mut vis: Vec<usize> = list.iter().copied().filter(|&i| keep[i] == Some(true)).collect();
+        vis.sort_by(|&a, &b| cmp(&rows[a], &rows[b]));
+        for i in vis {
+            let kids: Vec<usize> = ch.get(&i).map(|l| l.iter().copied().filter(|&c| keep[c] == Some(true)).collect()).unwrap_or_default();
+            // при фильтре ветки всегда раскрыты, чтобы совпадения были видны
+            let expanded = filtering || !collapsed.contains(&rows[i].pid);
+            out.push(Visible { idx: i, depth, has_children: !kids.is_empty(), expanded });
+            if !kids.is_empty() && expanded {
+                walk(&kids, depth + 1, rows, ch, keep, filtering, collapsed, cmp, out);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    walk(&roots, 0, rows, &children, &keep, filtering, collapsed, cmp, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(pid: u32, ppid: Option<u32>, name: &str, cpu: f32) -> ProcRow {
+        ProcRow { pid, ppid, name: name.into(), exe: None, cmd: String::new(), user: String::new(), is_mine: true, is_system: false, priority: None, cpu, working_set: 0, private_bytes: 0, disk_read_bps: 0.0, disk_write_bps: 0.0, threads: 1, cpu_time_ms: 0, start_time: 0 }
+    }
+
+    fn by_cpu(a: &ProcRow, b: &ProcRow) -> std::cmp::Ordering {
+        b.cpu.partial_cmp(&a.cpu).unwrap()
+    }
+
+    #[test]
+    fn tree_keeps_ancestors_of_matches_and_sorts_siblings() {
+        let rows = vec![row(10, None, "shell", 1.0), row(11, Some(10), "child-a", 2.0), row(12, Some(10), "child-b", 5.0), row(20, None, "other", 9.0), row(13, Some(12), "grand", 0.0)];
+        let none = HashSet::new();
+        let all = project(&rows, true, false, &|_| true, &by_cpu, &none);
+        assert_eq!(all.iter().map(|v| (rows[v.idx].pid, v.depth)).collect::<Vec<_>>(), [(20, 0), (10, 0), (12, 1), (13, 2), (11, 1)]);
+        // фильтр по «grand»: остаётся ветка shell → child-b → grand
+        let f = project(&rows, true, true, &|r| r.name == "grand", &by_cpu, &none);
+        assert_eq!(f.iter().map(|v| rows[v.idx].pid).collect::<Vec<_>>(), [10, 12, 13]);
+        // свёрнутый узел прячет потомков
+        let collapsed: HashSet<u32> = [10].into();
+        let c = project(&rows, true, false, &|_| true, &by_cpu, &collapsed);
+        assert_eq!(c.iter().map(|v| rows[v.idx].pid).collect::<Vec<_>>(), [20, 10]);
+        assert!(c[1].has_children && !c[1].expanded);
+    }
+
+    /// Долгоживущий дочерний процесс без окна — подопытный для действий.
+    fn dummy() -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).creation_flags(0x0800_0000).spawn().expect("spawn ping")
+    }
+
+    #[test]
+    fn lists_changes_priority_and_terminates_a_child() {
+        let mut child = dummy();
+        let pid = child.id();
+        let mut pm = ProcessManager::new();
+        let list = pm.list();
+        let row = list.rows.iter().find(|r| r.pid == pid).expect("child is in the list");
+        assert_eq!(row.ppid, Some(std::process::id()));
+        assert!(row.name.to_lowercase().starts_with("ping") && row.is_mine && row.threads > 0);
+        assert_eq!(row.priority, Some("normal"));
+
+        assert!(pm.set_priority(&[pid], "belowNormal").is_empty());
+        assert_eq!(win::priority_class(pid), Some("belowNormal"));
+        assert_eq!(pm.set_priority(&[pid], "nonsense").len(), 1);
+
+        // свой процесс и системные PID завершать нельзя
+        assert_eq!(pm.kill(&[std::process::id(), 4], "terminate").len(), 2);
+        // у ping нет окон: «закрыть окно» честно сообщает об этом
+        assert_eq!(pm.kill(&[pid], "close").len(), 1);
+        assert!(child.try_wait().unwrap().is_none());
+
+        assert!(pm.kill(&[pid], "terminate").is_empty());
+        assert!(child.wait().is_ok());
+    }
+
+    #[test]
+    fn kill_tree_takes_the_descendants() {
+        use std::os::windows::process::CommandExt;
+        // cmd запускает ping и ждёт его: дерево из двух процессов
+        let mut parent = std::process::Command::new("cmd").args(["/c", "ping -n 60 127.0.0.1 > nul"]).creation_flags(0x0800_0000).spawn().expect("spawn cmd");
+        std::thread::sleep(Duration::from_millis(700));
+        let mut pm = ProcessManager::new();
+        let kids = pm.descendants(parent.id());
+        assert!(!kids.is_empty(), "cmd should have a child");
+        assert!(pm.kill(&[parent.id()], "tree").is_empty());
+        assert!(parent.wait().is_ok());
+        std::thread::sleep(Duration::from_millis(300));
+        let alive = win::toolhelp_snapshot();
+        assert!(kids.iter().all(|k| !alive.contains_key(k)), "descendants are gone");
+    }
+
+    #[test]
+    fn flat_list_filters_and_sorts() {
+        let rows = vec![row(1, None, "a", 1.0), row(2, Some(1), "b", 3.0), row(3, None, "ab", 2.0)];
+        let f = project(&rows, false, true, &|r| r.name.contains('b'), &by_cpu, &HashSet::new());
+        assert_eq!(f.iter().map(|v| rows[v.idx].pid).collect::<Vec<_>>(), [2, 3]);
+    }
+}

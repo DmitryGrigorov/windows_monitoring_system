@@ -8,6 +8,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
+    Monitor,
     Settings,
     Autostart,
     Quit,
@@ -16,6 +17,7 @@ pub enum TrayAction {
 pub struct Tray {
     icon: TrayIcon,
     menu: Menu,
+    monitor: MenuItem,
     settings: MenuItem,
     autostart: CheckMenuItem,
     quit: MenuItem,
@@ -32,11 +34,12 @@ pub fn icon_rgba(bytes: &[u8]) -> (Vec<u8>, u32, u32) {
 impl Tray {
     /// Создаётся после старта цикла событий (на главном потоке).
     pub fn new(ctx: egui::Context) -> Option<Self> {
+        let monitor = MenuItem::with_id("monitor", t("Системный монитор"), true, None);
         let settings = MenuItem::with_id("settings", t("Настройки…"), true, None);
         let autostart = CheckMenuItem::with_id("autostart", t("Автозапуск с Windows"), true, autostart_enabled(), None);
         let quit = MenuItem::with_id("quit", t("Выход"), true, None);
         let menu = Menu::new();
-        menu.append_items(&[&settings, &PredefinedMenuItem::separator(), &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        menu.append_items(&[&monitor, &settings, &PredefinedMenuItem::separator(), &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let (rgba, w, h) = icon_rgba(include_bytes!("../assets/tray.png"));
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
@@ -52,6 +55,7 @@ impl Tray {
         let c1 = ctx.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             let a = match e.id().as_ref() {
+                "monitor" => TrayAction::Monitor,
                 "settings" => TrayAction::Settings,
                 "autostart" => TrayAction::Autostart,
                 "quit" => TrayAction::Quit,
@@ -67,7 +71,7 @@ impl Tray {
                 ctx.request_repaint();
             }
         }));
-        Some(Self { icon, menu, settings, autostart, quit, rx, lang_en: None })
+        Some(Self { icon, menu, monitor, settings, autostart, quit, rx, lang_en: None })
     }
 
     pub fn set_autostart(&self, v: bool) {
@@ -80,6 +84,7 @@ impl Tray {
             return;
         }
         self.lang_en = Some(en);
+        self.monitor.set_text(t("Системный монитор"));
         self.settings.set_text(t("Настройки…"));
         self.autostart.set_text(t("Автозапуск с Windows"));
         self.quit.set_text(t("Выход"));

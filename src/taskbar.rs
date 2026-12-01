@@ -275,6 +275,10 @@ fn cursor_in_hold_area(band: RECT, card: isize, scale: f32) -> bool {
     inside(card) || (gap.right > gap.left && gap.bottom > gap.top && inside(gap))
 }
 
+/// Сколько ждать после появления карточки, прежде чем делать панель задач окном переднего плана
+/// (чуть больше обычного интервала двойного щелчка).
+const HOLD_DELAY: Duration = Duration::from_millis(450);
+
 /// Держит автоскрытую панель задач показанной, пока открыта карточка: делает панель окном
 /// переднего плана, а при закрытии карточки возвращает фокус.
 #[derive(Default)]
@@ -317,7 +321,9 @@ fn set_foreground(h: HWND) -> bool {
 }
 
 impl TaskbarFocusHold {
-    fn update(&mut self, want: bool, taskbar: HWND) {
+    /// true — панель только что стала окном переднего плана.
+    fn update(&mut self, want: bool, taskbar: HWND) -> bool {
+        let mut acquired = false;
         unsafe {
             if self.prev.is_none() {
                 let fg = GetForegroundWindow();
@@ -333,6 +339,7 @@ impl TaskbarFocusHold {
                     debug_log(&format!("focus hold: foreground {:?} -> taskbar, ok={ok}, give back to {back:#x}", fg.0));
                     if ok {
                         self.prev = Some(back);
+                        acquired = fg != taskbar;
                     } else {
                         // Не повторяем каждые 50 мс; остаётся собственное удержание капсулы.
                         self.prev = Some(0);
@@ -350,6 +357,7 @@ impl TaskbarFocusHold {
                 _ => {}
             }
         }
+        acquired
     }
 }
 
@@ -378,6 +386,7 @@ pub fn spawn(band: isize, ctx: egui::Context) {
             // (панель начинает уезжать примерно через 0,5 с после ухода курсора).
             let mut focus_hold = TaskbarFocusHold::default();
             let mut hold_taskbar: Option<isize> = None; // панель задач, когда включено автоскрытие
+            let mut card_since: Option<std::time::Instant> = None;
             loop {
                 let (steps, step_ms) = if slide_watch.is_some() { (15, 16) } else { (5, 50) };
                 for _ in 0..steps {
@@ -394,9 +403,28 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                         }
                     }
                     let card = with(|s| s.card);
+                    let card_open = card != 0 && unsafe { IsWindowVisible(HWND(card as *mut _)) }.as_bool();
+                    if !card_open {
+                        card_since = None;
+                    }
+                    // Панель становится окном переднего плана не сразу, а через HOLD_DELAY после появления
+                    // карточки: в этот момент Проводник на мгновение поднимает панель над капсулой, и второе
+                    // нажатие двойного щелчка (открыть Системный монитор) уходило в панель задач.
+                    let want = card_open && card_since.get_or_insert_with(std::time::Instant::now).elapsed() >= HOLD_DELAY;
                     match hold_taskbar {
-                        Some(t) => focus_hold.update(card != 0 && unsafe { IsWindowVisible(HWND(card as *mut _)) }.as_bool(), HWND(t as *mut _)),
-                        None => focus_hold.update(false, HWND::default()),
+                        Some(t) => {
+                            let t = HWND(t as *mut _);
+                            if focus_hold.update(want, t) {
+                                // панель только что поднялась — сразу возвращаем капсулу и карточку наверх
+                                if let Some((b, _)) = watch {
+                                    raise(HWND(b as *mut _));
+                                }
+                                raise(HWND(card as *mut _));
+                            }
+                        }
+                        None => {
+                            focus_hold.update(false, HWND::default());
+                        }
                     }
                 }
                 tick += 1;

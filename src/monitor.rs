@@ -1,0 +1,1157 @@
+//! Окно «Системный монитор» — окно в том же процессе (immediate viewport внутри `App::ui`).
+//! Как Диспетчер задач: слева рейка с живыми ресурсами, справа выбранный ресурс подробно,
+//! отдельным разделом — менеджер процессов в духе htop. Карточка капсулы открывает *свой* раздел.
+//!
+//! Разделы ресурсов рисуются тем же столбцом `card::Col`, что и карточки; таблица процессов —
+//! вручную по строкам (виртуальная прокрутка `show_rows`), данные даёт поток `procman`.
+use crate::app::{App, History};
+use crate::card::{gb_text, temp_color, Col};
+use crate::config::AppConfig;
+use crate::fonts::{icons, ui_bold};
+use crate::format as fmt;
+use crate::i18n::t;
+use crate::metrics::model::Metrics;
+use crate::procman::{self, Cmd, ProcList, ProcRow, Visible};
+use crate::procs::{self, By, Row};
+use crate::theme::{alpha, M3};
+use egui::epaint::{Mesh, PathShape, PathStroke};
+use egui::text::{LayoutJob, TextFormat, TextWrapping};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportBuilder, ViewportId};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+pub const TABS: [&str; 7] = ["cpu", "gpu", "ram", "net", "disk", "power", "processes"];
+const GAP: f32 = 16.0;
+const ROW_H: f32 = 26.0;
+/// Строк в списках «кто нагружает» на страницах монитора.
+const TOP_ROWS: usize = 8;
+const PRIORITIES: [&str; 6] = ["realtime", "high", "aboveNormal", "normal", "belowNormal", "idle"];
+
+pub fn viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("monitor")
+}
+
+/// Состояние окна, которое не хранится в конфиге.
+#[derive(Default)]
+pub struct MonitorUi {
+    filter: String,
+    focus_filter: bool,
+    paused: bool,
+    selected: HashSet<u32>,
+    collapsed: HashSet<u32>,
+    /// Снимок таблицы, с которым сейчас работает окно, и его проекция.
+    list: ProcList,
+    list_seq: u64,
+    visible: Vec<Visible>,
+    visible_key: String,
+    /// Ждёт подтверждения: (PID-ы, режим, имена для текста).
+    confirm: Option<(Vec<u32>, &'static str, String)>,
+    status: Option<(String, Instant)>,
+    errors_seq: u64,
+    /// Что отправлено потоку `procman` (период опроса или «спать»).
+    watching: Option<u64>,
+    /// Список «кто нагружает» на страницах ресурсов.
+    top_rows: Vec<Row>,
+    top_order: Vec<String>,
+    top_seq: u64,
+    top_tick: u32,
+    top_by: Option<By>,
+}
+
+impl MonitorUi {
+    pub fn with_filter(filter: String) -> Self {
+        Self { filter, ..Default::default() }
+    }
+
+    /// Окно закрыто: поток процессов засыпает, выбор сбрасывается.
+    pub fn closed(&mut self, tx: &std::sync::mpsc::Sender<Cmd>) {
+        if self.watching.take().is_some() {
+            let _ = tx.send(Cmd::Watch(None));
+        }
+        self.selected.clear();
+        self.confirm = None;
+    }
+}
+
+/// Какой топ процессов нужен открытой странице монитора.
+pub fn top_by(tab: &str) -> Option<By> {
+    match tab {
+        "cpu" => Some(By::Cpu),
+        "ram" => Some(By::Memory),
+        _ => None,
+    }
+}
+
+fn priority_label(p: &str) -> String {
+    match p {
+        "realtime" => t("Реального времени"),
+        "high" => t("Высокий"),
+        "aboveNormal" => t("Выше обычного"),
+        "belowNormal" => t("Ниже обычного"),
+        "idle" => t("Низкий"),
+        _ => t("Обычный"),
+    }
+}
+
+/// Тексты ошибок бэкенда — английские; известные переводятся.
+fn backend_text(s: &str) -> String {
+    match s {
+        "Refusing to terminate this process" => t("Этот процесс завершать нельзя"),
+        "Process has no windows — use Terminate" => t("У процесса нет окон — используйте «Завершить»"),
+        _ => s.to_string(),
+    }
+}
+
+/* ───────────────────────────── общие блоки ───────────────────────────── */
+
+struct Page<'a> {
+    cfg: &'a AppConfig,
+    m3: &'a M3,
+    m: &'a Metrics,
+    h: &'a History,
+    top: &'a [Row],
+}
+
+/// Переход, который просит страница: в процессы с сортировкой или с фильтром по имени.
+enum Nav {
+    Sort(&'static str),
+    Filter(String),
+}
+
+/// Панель раздела: поверхность с обводкой, содержимое рисует столбец `Col`.
+fn panel(ui: &mut Ui, m3: &M3, width: f32, add: impl FnOnce(&mut Col)) -> Rect {
+    let origin = ui.cursor().min;
+    let ctx = ui.ctx().clone();
+    let mut col = Col::new(&ctx, m3, origin.x + GAP, origin.y + GAP, width - GAP * 2.0);
+    add(&mut col);
+    let h = col.y - origin.y + GAP;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(12), m3.surface_container_low);
+    p.rect_stroke(rect, CornerRadius::same(12), Stroke::new(1.0, m3.outline_variant), StrokeKind::Inside);
+    p.extend(col.out);
+    rect
+}
+
+/// Две колонки 1.5 : 1.
+fn two_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui, f32), right: impl FnOnce(&mut Ui, f32)) {
+    let w = ui.available_width();
+    let w1 = ((w - GAP) * 0.6).floor();
+    let w2 = w - GAP - w1;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, 0.0);
+        ui.vertical(|ui| {
+            ui.set_width(w1);
+            ui.spacing_mut().item_spacing = vec2(0.0, GAP);
+            left(ui, w1);
+        });
+        ui.vertical(|ui| {
+            ui.set_width(w2);
+            ui.spacing_mut().item_spacing = vec2(0.0, GAP);
+            right(ui, w2);
+        });
+    });
+}
+
+/// Кнопка «Все процессы» в правом верхнем углу панели.
+fn all_processes(ui: &mut Ui, panel: Rect) -> bool {
+    let text = t("Все процессы");
+    let w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(12.5), Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x + 4.0;
+    let r = Rect::from_min_size(pos2(panel.max.x - w - 10.0, panel.min.y + 7.0), vec2(w, 24.0));
+    ui.put(r, egui::Button::new(RichText::new(text).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked()
+}
+
+fn two_min() -> String {
+    t("за 2 минуты")
+}
+
+fn stat(label: &str, value: String) -> (String, String, Option<Color32>) {
+    (t(label), value, None)
+}
+
+fn unit(key: &str) -> String {
+    format!("\u{a0}{}", t(key))
+}
+
+/// Список «кто нагружает» с щелчком по строке (показать процесс в менеджере).
+fn top_panel(ui: &mut Ui, p: &Page, width: f32, title: &str, sort: &'static str, value: fn(f64) -> String) -> Option<Nav> {
+    let mut hits = vec![];
+    let rect = panel(ui, p.m3, width, |c| {
+        c.y -= 14.0; // у заголовка списка свой верхний отступ
+        hits = c.top_procs(&t(title), p.top, TOP_ROWS, value);
+    });
+    let mut nav = None;
+    for (i, (r, name)) in hits.into_iter().enumerate() {
+        let resp = ui.interact(r, ui.scope_id().with(("top", sort, i)), Sense::click()).on_hover_text(t("Показать в диспетчере процессов"));
+        if resp.hovered() {
+            ui.painter().rect_filled(r, CornerRadius::same(6), alpha(p.m3.on_surface, 0.08));
+        }
+        if resp.clicked() {
+            nav = Some(Nav::Filter(name));
+        }
+    }
+    if all_processes(ui, rect) {
+        nav = Some(Nav::Sort(sort));
+    }
+    nav
+}
+
+/* ───────────────────────────── страницы ресурсов ───────────────────────────── */
+
+fn cpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
+    let (m, m3, h) = (p.m, p.m3, p.h);
+    let has = m.cpu.temp_c.is_some() || m.sensors.lhm;
+    let w = ui.available_width();
+    {
+        let origin = ui.cursor().min;
+        let ctx = ui.ctx().clone();
+        let mut c = Col::new(&ctx, m3, origin.x, origin.y, w);
+        c.header(&t("Процессор"), Some(&m.cpu.name), &format!("{:.0}", m.cpu.usage), "%", &if has { fmt::temp_c(m.cpu.temp_c) } else { String::new() }, temp_color(p.cfg, m3, m.cpu.temp_c));
+        ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
+        ui.painter().extend(c.out);
+    }
+    let mut nav = None;
+    two_columns(
+        ui,
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.caption(&format!("{}, {}", t("Нагрузка"), two_min()), "0–100%");
+                c.area(&h.cpu, m3.primary, 150.0, 100.0);
+                if has {
+                    c.space(GAP);
+                    c.caption(&format!("{}, {}", t("Температура"), two_min()), "20–100°C");
+                    c.range_line(&h.cpu_temp, m3.warn, 70.0, 20.0, 100.0, &[(p.cfg.thresholds.temp_warn, m3.warn), (p.cfg.thresholds.temp_crit, m3.bad)]);
+                }
+            });
+            panel(ui, m3, w, |c| {
+                c.panel_title(&format!("{} · {}", t("Логические ядра"), m.cpu.breakdown.len()));
+                c.core_grid(&m.cpu.breakdown);
+            });
+        },
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.panel_title(&t("Сейчас"));
+                let mut items = vec![stat("Частота", fmt::opt(m.cpu.freq_mhz.map(|f| f / 1000.0), 2, &unit("ГГц")))];
+                if m.cpu.power_w.is_some() || m.sensors.lhm {
+                    items.push(stat("Мощность", fmt::opt(m.cpu.power_w, 0, &unit("Вт"))));
+                }
+                items.push(stat("Процессы", m.cpu.processes.to_string()));
+                items.push(stat("Потоки", m.cpu.threads.to_string()));
+                items.push(stat("Средняя нагрузка", m.cpu.load_avg.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>().join(" / ")));
+                items.push(stat("Время работы", fmt::uptime(m.cpu.uptime_secs)));
+                c.stats(&items);
+                c.space(8.0);
+                let b = m.cpu.total_breakdown;
+                c.legend(&[(m3.user, t("программы"), format!("{:.0}%", b.user)), (m3.kernel, t("ядро ОС"), format!("{:.0}%", b.kernel)), (m3.io, "IO / DPC".into(), format!("{:.0}%", b.io)), (m3.low, t("фоновые"), format!("{:.0}%", b.low))]);
+            });
+            nav = top_panel(ui, p, w, "Кто нагружает процессор", "cpu", |v| format!("{v:.1}%"));
+        },
+    );
+    nav
+}
+
+fn gpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
+    let (m3, h) = (p.m3, p.h);
+    let w = ui.available_width();
+    let origin = ui.cursor().min;
+    let ctx = ui.ctx().clone();
+    let mut c = Col::new(&ctx, m3, origin.x, origin.y, w);
+    let Some(g) = p.m.gpu.as_ref() else {
+        c.header(&t("Видеокарта"), None, "—", "", &t("Видеокарта не найдена"), None);
+        ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
+        ui.painter().extend(c.out);
+        return None;
+    };
+    c.header(&t("Видеокарта"), Some(&g.name), &format!("{:.0}", g.usage), "%", &fmt::temp_c(g.temp_c), temp_color(p.cfg, m3, g.temp_c));
+    ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
+    ui.painter().extend(c.out);
+    let vr = if g.vram_total > 0 { g.vram_used as f32 / g.vram_total as f32 * 100.0 } else { 0.0 };
+    two_columns(
+        ui,
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.caption(&format!("{}, {}", t("Нагрузка"), two_min()), "0–100%");
+                c.area(&h.gpu, m3.tertiary, 150.0, 100.0);
+                c.space(GAP);
+                c.caption(&format!("{}, {}", t("Температура"), two_min()), "20–100°C");
+                c.range_line(&h.gpu_temp, m3.warn, 70.0, 20.0, 100.0, &[(p.cfg.thresholds.temp_warn, m3.warn), (p.cfg.thresholds.temp_crit, m3.bad)]);
+            });
+        },
+        |ui, w| {
+            if g.vram_total > 0 {
+                panel(ui, m3, w, |c| {
+                    c.panel_title(&t("Видеопамять"));
+                    c.kv(&format!("{} / {}", fmt::gb(g.vram_used, 1), gb_text(g.vram_total, 1)), &format!("{vr:.0}%"), Some(m3.on_surface_variant));
+                    c.space(4.0);
+                    c.bar(vr, m3.tertiary);
+                });
+            }
+            panel(ui, m3, w, |c| {
+                c.panel_title(&t("Сейчас"));
+                let mhz = unit("МГц");
+                let mut items = vec![];
+                // горячая точка есть только с AIDA64 / LibreHardwareMonitor: без показания не упоминаем
+                if g.hotspot_c.is_some() {
+                    items.push((t("Горячая точка"), fmt::temp_c(g.hotspot_c), temp_color(p.cfg, m3, g.hotspot_c)));
+                }
+                items.push(stat("Вентилятор", fmt::fan_text(g.fan_rpm, g.fan_pct)));
+                items.push(stat("Мощность", format!("{} / {}", fmt::opt(g.power_w, 0, ""), fmt::opt(g.power_limit_w, 0, &unit("Вт")))));
+                items.push(stat("Частота ядра", fmt::opt(g.core_clock_mhz, 0, &mhz)));
+                items.push(stat("Частота памяти", fmt::opt(g.mem_clock_mhz, 0, &mhz)));
+                c.stats(&items);
+            });
+        },
+    );
+    None
+}
+
+fn ram_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
+    let (m3, h) = (p.m3, p.h);
+    let mem = &p.m.memory;
+    let w = ui.available_width();
+    ui.spacing_mut().item_spacing = vec2(0.0, GAP);
+    {
+        let origin = ui.cursor().min;
+        let ctx = ui.ctx().clone();
+        let mut c = Col::new(&ctx, m3, origin.x, origin.y, w);
+        let (sub, col) = match mem.pressure_level {
+            "critical" => (t("Давление высокое — памяти не хватает"), m3.bad),
+            "warn" => (t("Давление растёт"), m3.warn),
+            _ => (t("Давление в норме"), m3.good),
+        };
+        c.header(&t("Память"), None, &fmt::gb(mem.in_use, 1), &format!("/ {}", gb_text(mem.total, 0)), &sub, Some(col));
+        c.y -= GAP;
+        ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
+        ui.painter().extend(c.out);
+    }
+    panel(ui, m3, w, |c| {
+        c.panel_title(&t("Из чего состоит"));
+        let segs = [(mem.apps, m3.primary, t("Приложения")), (mem.compressed, m3.tertiary, t("Сжатая")), (mem.cached, m3.io, t("Кэш")), (mem.free, alpha(m3.on_surface, 0.18), t("Свободно"))];
+        c.segmented(&segs.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), mem.total, 14.0);
+        c.legend(&segs.iter().map(|s| (s.1, s.2.clone(), gb_text(s.0, 1))).collect::<Vec<_>>());
+    });
+    two_columns(
+        ui,
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.caption(&format!("{}, {}", t("Давление памяти"), two_min()), "0–100%");
+                c.pressure(&h.pressure, &h.pressure_level, 130.0);
+                c.space(8.0);
+                c.paragraph(&t("Давление — насколько системе тесно: растёт, когда мало доступной памяти, много сжатой или идёт обмен с диском. Занятая кэшем память давлением не считается."), 12.0, m3.on_surface_variant);
+            });
+        },
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.panel_title(&t("Сейчас"));
+                c.stats(&[
+                    stat("Доступно", gb_text(mem.available, 1)),
+                    stat("Выделено", format!("{} / {}", fmt::gb(mem.commit_used, 1), gb_text(mem.commit_limit, 0))),
+                    stat("Файл подкачки", format!("{} / {}", fmt::gb(mem.pagefile_used, 1), gb_text(mem.pagefile_total, 0))),
+                    stat("Ошибки страниц", format!("{:.0}{}", mem.hard_faults_per_sec, t("/с"))),
+                    stat("Резерв (standby)", gb_text(mem.standby, 1)),
+                    stat("Изменённая", gb_text(mem.modified, 2)),
+                ]);
+            });
+        },
+    );
+    top_panel(ui, p, w, "Кто занимает память", "mem", fmt::bytes)
+}
+
+/// Сеть и диск: два значения в шапке и две линии на общей шкале.
+fn rates_page(ui: &mut Ui, p: &Page, net: bool) -> Option<Nav> {
+    let (m3, h, m) = (p.m3, p.h, p.m);
+    let w = ui.available_width();
+    ui.spacing_mut().item_spacing = vec2(0.0, GAP);
+    let (title, na, nb, va, vb, ha, hb) = if net {
+        (t("Сеть"), format!("↓ {}", t("Загрузка")), format!("↑ {}", t("Отдача")), m.net.rx_bps, m.net.tx_bps, &h.rx, &h.tx)
+    } else {
+        (t("Диск"), t("Чтение"), t("Запись"), m.disk.read_bps, m.disk.write_bps, &h.disk_r, &h.disk_w)
+    };
+    let max = ha.iter().chain(hb.iter()).copied().fold(1024.0, f32::max);
+    {
+        let origin = ui.cursor().min;
+        let ctx = ui.ctx().clone();
+        let mut c = Col::new(&ctx, m3, origin.x, origin.y, w);
+        let gt = c.galley(&title, 24.0, 600);
+        let hh = 13.0 * 1.4 + 28.0 * 1.2;
+        c.put(pos2(c.x, c.y + hh - gt.size().y - 2.0), &gt, m3.on_surface);
+        // ширина значений зарезервирована: «9 КБ/с» → «10.5 МБ/с» не двигает шапку
+        let vw = c.galley("0000.0\u{a0}MB/s", 28.0, 400).size().x;
+        for (i, (name, v, color)) in [(nb, vb, m3.tertiary), (na, va, m3.primary)].into_iter().enumerate() {
+            let rx = c.x + c.w - i as f32 * (vw + 32.0);
+            let gn = c.galley(&name, 13.0, 600);
+            let gv = c.galley(&fmt::speed(v), 28.0, 400);
+            c.put(pos2(rx - gn.size().x, c.y), &gn, color);
+            c.put(pos2(rx - gv.size().x, c.y + 13.0 * 1.4), &gv, m3.on_surface);
+        }
+        c.y += hh;
+        ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
+        ui.painter().extend(c.out);
+    }
+    panel(ui, m3, w, |c| {
+        c.caption(&two_min(), &format!("{} {}", t("пик"), fmt::speed(max as f64)));
+        c.lines(ha, hb, m3.primary, m3.tertiary, 170.0, max);
+    });
+    if net {
+        return None;
+    }
+    let rect = panel(ui, m3, w, |c| {
+        c.panel_title(&t("Сейчас"));
+        let mut items = vec![];
+        if m.disk.temp_c.is_some() {
+            items.push((t("Температура NVMe"), fmt::temp_c(m.disk.temp_c), temp_color(p.cfg, m3, m.disk.temp_c)));
+        }
+        items.push(stat("Ошибки страниц (обмен с диском)", format!("{:.0}{}", m.memory.hard_faults_per_sec, t("/с"))));
+        c.stats(&items);
+    });
+    all_processes(ui, rect).then_some(Nav::Sort("disk"))
+}
+
+fn power_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
+    let (m3, h, m) = (p.m3, p.h, p.m);
+    let w = ui.available_width();
+    let wt = unit("Вт");
+    let total = m.power.system_w.or(m.power.battery_w);
+    {
+        let origin = ui.cursor().min;
+        let ctx = ui.ctx().clone();
+        let mut c = Col::new(&ctx, m3, origin.x, origin.y, w);
+        let sub = if m.power.system_w.is_some() {
+            t("Процессор + видеокарта")
+        } else if m.power.battery_w.is_some() {
+            t("Разряд батареи")
+        } else {
+            t("Датчики мощности недоступны")
+        };
+        c.header(&t("Потребление"), None, &total.map(|v| format!("{v:.0}")).unwrap_or_else(|| "—".into()), &t("Вт"), &sub, None);
+        ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
+        ui.painter().extend(c.out);
+    }
+    let peak = h.power.iter().copied().fold(1.0, f32::max);
+    let known: Vec<f32> = h.power.iter().copied().filter(|v| *v > 0.0).collect();
+    let avg = (!known.is_empty()).then(|| known.iter().sum::<f32>() / known.len() as f32);
+    two_columns(
+        ui,
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.caption(&two_min(), &format!("0–{:.0}{wt}", peak * 1.15));
+                c.area(&h.power, m3.warn, 170.0, peak * 1.15);
+            });
+        },
+        |ui, w| {
+            panel(ui, m3, w, |c| {
+                c.panel_title(&t("Кто потребляет"));
+                let part = |c: &mut Col, label: String, v: Option<f32>, color: Color32| {
+                    c.kv(&label, &fmt::opt(v, 0, &wt), None);
+                    c.bar(match (total, v) {
+                        (Some(t), Some(v)) if t > 0.0 => v / t * 100.0,
+                        _ => 0.0,
+                    }, color);
+                    c.space(8.0);
+                };
+                part(c, t("Процессор"), m.cpu.power_w, m3.primary);
+                if let Some(g) = &m.gpu {
+                    part(c, t("Видеокарта"), g.power_w, m3.tertiary);
+                }
+                c.space(8.0);
+                let mut items = vec![stat("В среднем", fmt::opt(avg, 0, &wt)), stat("Пик", fmt::opt((!known.is_empty()).then_some(peak), 0, &wt))];
+                if let Some(l) = m.gpu.as_ref().and_then(|g| g.power_limit_w) {
+                    items.push(stat("Лимит видеокарты", fmt::opt(Some(l), 0, &wt)));
+                }
+                if m.power.has_battery {
+                    let ac = if m.power.on_ac == Some(true) { format!(" · {}", t("от сети")) } else { String::new() };
+                    items.push(stat("Батарея", format!("{}{ac}", fmt::opt(m.power.battery_pct, 0, "%"))));
+                }
+                c.stats(&items);
+            });
+        },
+    );
+    ui.add_space(GAP);
+    panel(ui, m3, w, |c| {
+        c.paragraph(&t("Считаются процессор и видеокарта — у них есть датчики мощности. У дисков, вентиляторов, памяти и материнской платы таких датчиков нет, поэтому реальное потребление от розетки выше (обычно на 40–80 Вт у настольного ПК, плюс потери блока питания). Мощность процессора берётся из LibreHardwareMonitor или AIDA64."), 13.0, m3.on_surface_variant);
+    });
+    None
+}
+
+/* ───────────────────────────── рейка ───────────────────────────── */
+
+/// Мини-график в рейке: последние 60 замеров.
+fn mini_area(painter: &egui::Painter, rect: Rect, data: &[f32], color: Color32, max: f32) {
+    let n = data.len().min(60);
+    if n < 2 {
+        return;
+    }
+    let data = &data[data.len() - n..];
+    let step = rect.width() / 59.0;
+    let x0 = rect.max.x - step * (n - 1) as f32;
+    let pts: Vec<egui::Pos2> = data.iter().enumerate().map(|(i, v)| pos2(x0 + i as f32 * step, rect.max.y - (v / max.max(1e-6)).clamp(0.0, 1.0) * (rect.height() - 1.5) - 0.75)).collect();
+    let mut mesh = Mesh::default();
+    let fill = alpha(color, 0.18);
+    for (i, p) in pts.iter().enumerate() {
+        mesh.colored_vertex(*p, fill);
+        mesh.colored_vertex(pos2(p.x, rect.max.y), fill);
+        if i > 0 {
+            let b = (i as u32 - 1) * 2;
+            mesh.add_triangle(b, b + 1, b + 2);
+            mesh.add_triangle(b + 1, b + 3, b + 2);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+    painter.add(Shape::Path(PathShape::line(pts, PathStroke::new(1.3, color))));
+}
+
+fn rail_item(ui: &mut Ui, m3: &M3, active: bool, title: &str, value: &str, graph: Option<(&[f32], Color32, f32)>) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    let p = ui.painter();
+    let fg = if active {
+        p.rect_filled(rect, CornerRadius::same(10), m3.secondary_container);
+        m3.on_secondary_container
+    } else {
+        if resp.hovered() {
+            p.rect_filled(rect, CornerRadius::same(10), alpha(m3.on_surface, 0.06));
+        }
+        m3.on_surface
+    };
+    let text_w = rect.width() - 24.0 - if graph.is_some() { 74.0 } else { 0.0 };
+    let elide = |text: &str, font: FontId, color: Color32| {
+        let mut job = LayoutJob::single_section(text.to_string(), TextFormat { font_id: font, color, ..Default::default() });
+        job.wrap = TextWrapping { max_width: text_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        ui.painter().layout_job(job)
+    };
+    p.galley(pos2(rect.min.x + 12.0, rect.min.y + 8.0), elide(title, FontId::new(14.0, ui_bold()), fg), fg);
+    p.galley(pos2(rect.min.x + 12.0, rect.min.y + 28.0), elide(value, FontId::proportional(12.5), alpha(fg, 0.8)), fg);
+    if let Some((data, color, max)) = graph {
+        mini_area(p, Rect::from_min_size(pos2(rect.max.x - 76.0, rect.min.y + 12.0), vec2(64.0, 28.0)), data, color, max);
+    }
+    resp.clicked()
+}
+
+fn rail(ui: &mut Ui, m3: &M3, m: Option<&Metrics>, h: &History, tab: &mut String) {
+    ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+    let power_open = tab == "power";
+    let mut go = |ui: &mut Ui, id: &str, title: &str, value: String, graph: Option<(&[f32], Color32, f32)>| {
+        if rail_item(ui, m3, tab == id, &t(title), &value, graph) {
+            *tab = id.to_string();
+        }
+    };
+    let dash = || "—".to_string();
+    let cpu = m.map(|m| if m.cpu.temp_c.is_some() || m.sensors.lhm { format!("{:.0}% · {}", m.cpu.usage, fmt::temp_c(m.cpu.temp_c)) } else { format!("{:.0}%", m.cpu.usage) });
+    go(ui, "cpu", "Процессор", cpu.unwrap_or_else(dash), Some((&h.cpu, m3.primary, 100.0)));
+    // видеокарты нет вовсе — пункта нет (до первого замера место занято)
+    if m.is_none_or(|m| m.gpu.is_some()) {
+        let v = m.and_then(|m| m.gpu.as_ref()).map(|g| format!("{:.0}% · {}", g.usage, fmt::temp_c(g.temp_c)));
+        go(ui, "gpu", "Видеокарта", v.unwrap_or_else(dash), Some((&h.gpu, m3.tertiary, 100.0)));
+    }
+    go(ui, "ram", "Память", m.map(|m| format!("{} / {}", fmt::gb(m.memory.in_use, 1), gb_text(m.memory.total, 0))).unwrap_or_else(dash), Some((&h.pressure, m3.good, 100.0)));
+    let net_max = h.rx.iter().chain(h.tx.iter()).copied().fold(1024.0, f32::max);
+    go(ui, "net", "Сеть", m.map(|m| format!("↓ {}", fmt::speed(m.net.rx_bps))).unwrap_or_else(dash), Some((&h.rx, m3.primary, net_max)));
+    let disk: Vec<f32> = h.disk_w.iter().zip(h.disk_r.iter()).map(|(a, b)| a + b).collect();
+    let disk_max = disk.iter().copied().fold(1024.0, f32::max);
+    go(ui, "disk", "Диск", m.map(|m| fmt::speed(m.disk.read_bps + m.disk.write_bps)).unwrap_or_else(dash), Some((&disk, m3.io, disk_max)));
+    // Нет датчиков мощности (ни AIDA64 / LibreHardwareMonitor, ни батареи) — показывать нечего:
+    // пункт скрыт, если раздел не открыт уже.
+    let total = m.and_then(|m| m.power.system_w.or(m.power.battery_w));
+    if total.is_some() || m.is_some_and(|m| m.sensors.lhm) || power_open {
+        let peak = h.power.iter().copied().fold(1.0, f32::max) * 1.15;
+        go(ui, "power", "Потребление", total.map(|v| format!("{v:.0}{}", unit("Вт"))).unwrap_or_else(dash), Some((&h.power, m3.warn, peak)));
+    }
+    ui.add_space(6.0);
+    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(line.shrink2(vec2(8.0, 0.0)), CornerRadius::ZERO, m3.outline_variant);
+    ui.add_space(6.0);
+    go(ui, "processes", "Процессы", m.map(|m| format!("{} {}", m.cpu.processes, t("процессов"))).unwrap_or_else(dash), None);
+    if let Some(m) = m {
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(6.0);
+            let hw = match &m.gpu {
+                Some(g) => format!("{} · {}", fmt::short_hw(&m.cpu.name), fmt::short_hw(&g.name)),
+                None => fmt::short_hw(&m.cpu.name),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.add(egui::Label::new(RichText::new(hw).size(11.5).color(m3.on_surface_variant)).truncate());
+            });
+        });
+    }
+}
+
+/* ───────────────────────────── процессы ───────────────────────────── */
+
+struct Column {
+    key: &'static str,
+    label: String,
+    width: f32,
+    right: bool,
+}
+
+fn columns(avail: f32) -> Vec<Column> {
+    let c = |key, label: String, width, right| Column { key, label, width, right };
+    let mut cols = vec![
+        c("pid", "PID".into(), 68.0, true),
+        c("name", t("Имя / командная строка"), 0.0, false),
+        c("user", t("Пользователь"), 120.0, false),
+        c("priority", t("Приоритет"), 118.0, false),
+        c("cpu", "CPU %".into(), 76.0, true),
+        c("mem", "RAM".into(), 92.0, true),
+        c("private", "Private".into(), 92.0, true),
+        c("disk", t("Диск R / W"), 150.0, true),
+        c("threads", t("Потоки"), 66.0, true),
+        c("time", "TIME+".into(), 90.0, true),
+    ];
+    // Узкое окно: сначала уходят второстепенные колонки, имя не сжимается меньше 180.
+    for drop in ["private", "threads", "user", "priority", "disk"] {
+        let fixed: f32 = cols.iter().map(|c| c.width).sum();
+        if avail - fixed >= 180.0 {
+            break;
+        }
+        cols.retain(|c| c.key != drop);
+    }
+    let fixed: f32 = cols.iter().map(|c| c.width).sum();
+    if let Some(n) = cols.iter_mut().find(|c| c.key == "name") {
+        n.width = (avail - fixed).max(160.0);
+    }
+    cols
+}
+
+fn priority_rank(p: Option<&str>) -> usize {
+    PRIORITIES.iter().rev().position(|x| Some(*x) == p).unwrap_or(2)
+}
+
+fn compare(key: &str, desc: bool) -> impl Fn(&ProcRow, &ProcRow) -> std::cmp::Ordering + '_ {
+    move |a, b| {
+        use std::cmp::Ordering::Equal;
+        let f = |x: f64, y: f64| x.partial_cmp(&y).unwrap_or(Equal);
+        let o = match key {
+            "pid" => a.pid.cmp(&b.pid),
+            "name" => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            "user" => a.user.to_lowercase().cmp(&b.user.to_lowercase()),
+            "priority" => priority_rank(a.priority).cmp(&priority_rank(b.priority)),
+            "mem" => a.working_set.cmp(&b.working_set),
+            "private" => a.private_bytes.cmp(&b.private_bytes),
+            "disk" => f(a.disk_read_bps + a.disk_write_bps, b.disk_read_bps + b.disk_write_bps),
+            "threads" => a.threads.cmp(&b.threads),
+            "time" => a.cpu_time_ms.cmp(&b.cpu_time_ms),
+            _ => f(a.cpu as f64, b.cpu as f64),
+        };
+        // при равенстве порядок стабилен по PID — строки не скачут
+        let o = if desc { o.reverse() } else { o };
+        o.then(a.pid.cmp(&b.pid))
+    }
+}
+
+/// Командная строка без первого слова, если это сама программа (путь к ней уже понятен из имени).
+fn args_of<'a>(cmd: &'a str, name: &str) -> &'a str {
+    let cmd = cmd.trim();
+    let (first, rest) = match cmd.strip_prefix('"') {
+        Some(q) => match q.find('"') {
+            Some(i) => (&q[..i], &q[i + 1..]),
+            None => (q, ""),
+        },
+        None => cmd.split_once(' ').unwrap_or((cmd, "")),
+    };
+    let stem = name.to_lowercase();
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    let file = first.rsplit(['\\', '/']).next().unwrap_or(first).to_lowercase();
+    if !stem.is_empty() && file.strip_suffix(".exe").unwrap_or(&file) == stem {
+        rest.trim()
+    } else {
+        cmd
+    }
+}
+
+fn short_rate(bps: f64) -> String {
+    if bps < 1.0 {
+        "—".into()
+    } else {
+        fmt::speed(bps)
+    }
+}
+
+/// htop TIME+: «m:ss.cc», с часами — «1h02:03».
+fn time_plus(ms: u64) -> String {
+    let total = ms as f64 / 1000.0;
+    let (h, m, s) = ((total / 3600.0) as u64, ((total % 3600.0) / 60.0) as u64, total % 60.0);
+    if h > 0 {
+        format!("{h}h{m:02}:{:02.0}", s.floor())
+    } else {
+        format!("{m}:{s:05.2}")
+    }
+}
+
+fn request(st: &mut MonitorUi, tx: &std::sync::mpsc::Sender<Cmd>, pids: Vec<u32>, mode: &'static str) {
+    if pids.is_empty() {
+        return;
+    }
+    if mode == "close" {
+        let _ = tx.send(Cmd::Kill(pids, mode.into()));
+        return;
+    }
+    let mut names: Vec<String> = pids.iter().filter_map(|p| st.list.rows.iter().find(|r| r.pid == *p)).map(|r| format!("{} ({})", r.name, r.pid)).collect();
+    if names.len() > 6 {
+        let more = names.len() - 5;
+        names.truncate(5);
+        names.push(format!("… +{more}"));
+    }
+    st.confirm = Some((pids, mode, names.join(", ")));
+}
+
+fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>) {
+    let m3 = app.m3().clone();
+    let tx = app.procman_tx().clone();
+    // новый снимок таблицы и ошибки действий
+    {
+        let s = app.procman().lock().unwrap();
+        if !st.paused && s.seq != st.list_seq {
+            st.list_seq = s.seq;
+            st.list = s.list.clone();
+            st.visible_key.clear();
+            let alive: HashSet<u32> = st.list.rows.iter().map(|r| r.pid).collect();
+            st.selected.retain(|p| alive.contains(p));
+        }
+        if s.errors_seq != st.errors_seq {
+            st.errors_seq = s.errors_seq;
+            if let Some((pid, e)) = s.errors.first() {
+                let more = if s.errors.len() > 1 { format!(" (+{})", s.errors.len() - 1) } else { String::new() };
+                st.status = Some((format!("PID {pid}: {}{more}", backend_text(e)), Instant::now()));
+            }
+        }
+    }
+    let cfg = &mut app.cfg.monitor;
+
+    // клавиши как в htop
+    let (f3, f5, f9, esc) = ui.input(|i| (i.key_pressed(Key::F3) || (i.modifiers.command && i.key_pressed(Key::F)), i.key_pressed(Key::F5), i.key_pressed(Key::F9) || i.key_pressed(Key::Delete), i.key_pressed(Key::Escape)));
+    if f3 {
+        st.focus_filter = true;
+    }
+    if f5 {
+        cfg.tree = !cfg.tree;
+    }
+    if esc && st.confirm.is_none() {
+        if !st.selected.is_empty() {
+            st.selected.clear();
+        } else {
+            st.filter.clear();
+        }
+    }
+
+    // ширина области до любых виджетов: переполненная строка расширила бы её
+    let full_width = ui.max_rect().width();
+    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+    // сводка одной строкой: таблице достаётся вся высота (ядра — в разделе «Процессор»)
+    if let Some(m) = m {
+        ui.horizontal(|ui| {
+            let item = |ui: &mut Ui, label: &str, value: String| {
+                ui.label(RichText::new(t(label)).size(13.0).color(m3.on_surface_variant));
+                ui.label(RichText::new(value).size(13.0).strong());
+                ui.add_space(10.0);
+            };
+            item(ui, "ЦП", format!("{:>3.0}%", m.cpu.usage));
+            item(ui, "Память", format!("{} / {}", fmt::gb(m.memory.in_use, 1), gb_text(m.memory.total, 0)));
+            item(ui, "Задачи", format!("{} · {} {}", m.cpu.processes, m.cpu.threads, t("потоков")));
+            item(ui, "Нагрузка", m.cpu.load_avg.iter().map(|x| format!("{x:.2}")).collect::<Vec<_>>().join(" "));
+            item(ui, "Работает", fmt::uptime(m.cpu.uptime_secs));
+        });
+    }
+    // панель инструментов
+    ui.horizontal(|ui| {
+        let edit = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t("Поиск: имя, PID, пользователь, команда")).desired_width(280.0));
+        if std::mem::take(&mut st.focus_filter) {
+            edit.request_focus();
+        }
+        ui.checkbox(&mut cfg.tree, t("Дерево")).on_hover_text("F5");
+        ui.checkbox(&mut cfg.only_mine, t("Только мои"));
+        ui.checkbox(&mut st.paused, t("Пауза"));
+    });
+    if f9 && st.confirm.is_none() && !st.selected.is_empty() {
+        let pids = st.selected.iter().copied().collect();
+        request(st, &tx, pids, "terminate");
+    }
+
+    // проекция: пересчитывается только при смене данных или условий
+    let needle = st.filter.trim().to_lowercase();
+    let key = format!("{}|{}|{}|{}|{}|{}|{:?}", st.list_seq, needle, cfg.tree, cfg.only_mine, cfg.sort, cfg.sort_desc, st.collapsed.len());
+    if key != st.visible_key {
+        let only_mine = cfg.only_mine;
+        let matches = |r: &ProcRow| (!only_mine || r.is_mine) && (needle.is_empty() || r.name.to_lowercase().contains(&needle) || r.pid.to_string() == needle || r.user.to_lowercase().contains(&needle) || r.cmd.to_lowercase().contains(&needle));
+        let cmp = compare(&cfg.sort, cfg.sort_desc);
+        st.visible = procman::project(&st.list.rows, cfg.tree, !needle.is_empty() || only_mine, &matches, &cmp, &st.collapsed);
+        st.visible_key = key;
+    }
+
+    // строка состояния внизу: ошибка действия или счётчик
+    let status = st.status.as_ref().filter(|(_, at)| at.elapsed() < Duration::from_secs(8)).map(|(s, _)| s.clone());
+    // Высота строки постоянная, а действия над выбранным живут здесь же, справа: выбор процесса
+    // не сдвигает таблицу и ничего не выталкивает за край окна.
+    egui::Panel::bottom("pm-status").show_separator_line(false).exact_size(40.0).show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            match &status {
+                Some(s) => {
+                    ui.label(RichText::new(s).size(12.5).color(m3.bad));
+                }
+                None => {
+                    let hint = if st.list.rows.is_empty() { t("Читаем список процессов…") } else { format!("{}: {} / {}", t("Показано"), st.visible.len(), st.list.rows.len()) };
+                    ui.label(RichText::new(hint).size(12.5).color(m3.on_surface_variant));
+                }
+            }
+            if st.selected.is_empty() {
+                return;
+            }
+            let pids: Vec<u32> = st.selected.iter().copied().collect();
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::ComboBox::from_id_salt("prio").selected_text(t("Приоритет")).show_ui(ui, |ui| {
+                    for p in PRIORITIES {
+                        if ui.selectable_label(false, priority_label(p)).clicked() {
+                            let _ = tx.send(Cmd::Priority(pids.clone(), p.to_string()));
+                        }
+                    }
+                });
+                if ui.button(t("Завершить дерево")).clicked() {
+                    request(st, &tx, pids.clone(), "tree");
+                }
+                if ui.button(t("Завершить")).on_hover_text("F9 / Delete").clicked() {
+                    request(st, &tx, pids.clone(), "terminate");
+                }
+                if ui.button(t("Закрыть окно")).on_hover_text(t("Попросить программу закрыться, как кнопкой ✕")).clicked() {
+                    request(st, &tx, pids.clone(), "close");
+                }
+                ui.label(RichText::new(format!("{}: {}", t("Выбрано"), pids.len())).size(12.5).color(m3.on_surface_variant));
+            });
+        });
+    });
+    if status.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    // заголовок таблицы
+    let avail = full_width - 14.0; // место под полосу прокрутки
+    let cols = columns(avail);
+    let (hrect, _) = ui.allocate_exact_size(vec2(avail, 28.0), Sense::hover());
+    ui.painter().rect_filled(hrect, CornerRadius::same(8), m3.surface_container);
+    let mut x = hrect.min.x;
+    for c in &cols {
+        let r = Rect::from_min_size(pos2(x, hrect.min.y), vec2(c.width, 28.0));
+        let resp = ui.interact(r, ui.scope_id().with(("col", c.key)), Sense::click());
+        let active = cfg.sort == c.key;
+        let label = if active { format!("{} {}", c.label, if cfg.sort_desc { "▾" } else { "▴" }) } else { c.label.clone() };
+        let color = if active { m3.primary } else if resp.hovered() { m3.on_surface } else { m3.on_surface_variant };
+        let (pos, align) = if c.right { (pos2(r.max.x - 8.0, r.center().y), Align2::RIGHT_CENTER) } else { (pos2(r.min.x + 8.0, r.center().y), Align2::LEFT_CENTER) };
+        ui.painter().text(pos, align, label, FontId::new(12.0, ui_bold()), color);
+        if resp.clicked() {
+            if active {
+                cfg.sort_desc = !cfg.sort_desc;
+            } else {
+                cfg.sort = c.key.to_string();
+                // числа — по убыванию, текст — по алфавиту
+                cfg.sort_desc = !matches!(c.key, "name" | "user" | "pid");
+            }
+        }
+        x += c.width;
+    }
+
+    // строки
+    let font = FontId::proportional(12.5);
+    let max_cpu = st.list.rows.iter().map(|r| r.cpu).fold(1.0, f32::max);
+    let mut click: Option<(u32, bool)> = None;
+    let mut toggle: Option<u32> = None;
+    let mut action: Option<(Vec<u32>, &'static str)> = None;
+    let mut prio: Option<(Vec<u32>, &'static str)> = None;
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, st.visible.len(), |ui, range| {
+        for v in &st.visible[range] {
+            let r = &st.list.rows[v.idx];
+            let (rect, resp) = ui.allocate_exact_size(vec2(avail, ROW_H), Sense::click());
+            let p = ui.painter();
+            let selected = st.selected.contains(&r.pid);
+            if selected {
+                p.rect_filled(rect, CornerRadius::same(6), alpha(m3.primary, 0.22));
+            } else if resp.hovered() {
+                p.rect_filled(rect, CornerRadius::same(6), alpha(m3.on_surface, 0.06));
+            }
+            let base = if r.is_system { m3.on_surface_variant } else { m3.on_surface };
+            let mut x = rect.min.x;
+            let cy = rect.center().y;
+            for c in &cols {
+                let cell = Rect::from_min_size(pos2(x, rect.min.y), vec2(c.width, ROW_H));
+                let right = |text: String, color: Color32| {
+                    p.text(pos2(cell.max.x - 8.0, cy), Align2::RIGHT_CENTER, text, font.clone(), color);
+                };
+                match c.key {
+                    "pid" => right(r.pid.to_string(), m3.on_surface_variant),
+                    "name" => {
+                        let mut nx = cell.min.x + 8.0 + v.depth as f32 * 16.0;
+                        if cfg.tree {
+                            if v.has_children {
+                                let er = Rect::from_center_size(pos2(nx + 6.0, cy), vec2(18.0, ROW_H));
+                                let glyph = if v.expanded { '\u{E70D}' } else { '\u{E76C}' };
+                                p.text(er.center(), Align2::CENTER_CENTER, glyph, FontId::new(9.0, icons()), m3.on_surface_variant);
+                                if resp.clicked() && resp.interact_pointer_pos().is_some_and(|q| er.contains(q)) {
+                                    toggle = Some(r.pid);
+                                }
+                            }
+                            nx += 16.0;
+                        }
+                        let mut job = LayoutJob::default();
+                        job.append(&r.name, 0.0, TextFormat { font_id: font.clone(), color: base, ..Default::default() });
+                        // командная строка тихим текстом: имя программы в ней уже названо
+                        let args = args_of(&r.cmd, &r.name);
+                        if !args.is_empty() {
+                            job.append(args, 8.0, TextFormat { font_id: font.clone(), color: alpha(m3.on_surface_variant, 0.75), ..Default::default() });
+                        }
+                        job.wrap = TextWrapping { max_width: (cell.max.x - nx - 8.0).max(20.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+                        let g = p.layout_job(job);
+                        p.galley(pos2(nx, cy - g.size().y / 2.0), g, base);
+                    }
+                    "user" => {
+                        p.text(pos2(cell.min.x + 8.0, cy), Align2::LEFT_CENTER, &r.user, font.clone(), m3.on_surface_variant);
+                    }
+                    "priority" => {
+                        // обычный приоритет не подписываем — видно только отклонения
+                        if let Some(pr) = r.priority.filter(|p| *p != "normal") {
+                            let color = if matches!(pr, "high" | "realtime") { m3.warn } else { m3.on_surface_variant };
+                            p.text(pos2(cell.min.x + 8.0, cy), Align2::LEFT_CENTER, priority_label(pr), font.clone(), color);
+                        }
+                    }
+                    "cpu" => {
+                        if r.cpu >= 0.05 {
+                            let w = (r.cpu / max_cpu).clamp(0.0, 1.0) * (c.width - 8.0);
+                            p.rect_filled(Rect::from_min_size(pos2(cell.max.x - 4.0 - w, rect.min.y + 4.0), vec2(w, ROW_H - 8.0)), CornerRadius::same(4), alpha(m3.primary, 0.18));
+                            right(format!("{:.1}", r.cpu), base);
+                        }
+                    }
+                    "mem" => right(fmt::bytes(r.working_set as f64), base),
+                    "private" => right(fmt::bytes(r.private_bytes as f64), m3.on_surface_variant),
+                    "disk" => {
+                        if r.disk_read_bps + r.disk_write_bps >= 1.0 {
+                            right(format!("{} / {}", short_rate(r.disk_read_bps), short_rate(r.disk_write_bps)), base);
+                        }
+                    }
+                    "threads" => right(r.threads.to_string(), m3.on_surface_variant),
+                    _ => right(time_plus(r.cpu_time_ms), m3.on_surface_variant),
+                }
+                x += c.width;
+            }
+            if resp.clicked() && toggle != Some(r.pid) {
+                click = Some((r.pid, ui.input(|i| i.modifiers.command)));
+            }
+            if resp.secondary_clicked() && !selected {
+                click = Some((r.pid, false));
+            }
+            resp.context_menu(|ui| {
+                let pids: Vec<u32> = if selected { st.selected.iter().copied().collect() } else { vec![r.pid] };
+                ui.label(RichText::new(if pids.len() > 1 { format!("{}: {}", t("Выбрано"), pids.len()) } else { format!("{} · PID {}", r.name, r.pid) }).color(m3.on_surface_variant));
+                ui.separator();
+                for (label, mode) in [("Закрыть окно", "close"), ("Завершить", "terminate"), ("Завершить дерево", "tree")] {
+                    if ui.button(t(label)).clicked() {
+                        action = Some((pids.clone(), mode));
+                        ui.close();
+                    }
+                }
+                ui.menu_button(t("Приоритет"), |ui| {
+                    for pr in PRIORITIES {
+                        if ui.selectable_label(r.priority == Some(pr) && pids.len() == 1, priority_label(pr)).clicked() {
+                            prio = Some((pids.clone(), pr));
+                            ui.close();
+                        }
+                    }
+                });
+                ui.separator();
+                if ui.button(t("Копировать путь")).clicked() {
+                    ui.ctx().copy_text(r.exe.clone().unwrap_or_else(|| r.name.clone()));
+                    ui.close();
+                }
+                if ui.button(t("Копировать командную строку")).clicked() {
+                    ui.ctx().copy_text(r.cmd.clone());
+                    ui.close();
+                }
+            });
+        }
+    });
+    if let Some(pid) = toggle {
+        if !st.collapsed.remove(&pid) {
+            st.collapsed.insert(pid);
+        }
+        // длина множества могла не измениться (один убран, другой добавлен раньше) — сбрасываем явно
+        st.visible_key.clear();
+    }
+    if let Some((pid, add)) = click {
+        if add {
+            if !st.selected.remove(&pid) {
+                st.selected.insert(pid);
+            }
+        } else {
+            st.selected.clear();
+            st.selected.insert(pid);
+        }
+    }
+    if let Some((pids, mode)) = action {
+        request(st, &tx, pids, mode);
+    }
+    if let Some((pids, pr)) = prio {
+        let _ = tx.send(Cmd::Priority(pids, pr.to_string()));
+    }
+
+    // подтверждение завершения: действие необратимо, несохранённые данные программы пропадут
+    if let Some((pids, mode, names)) = st.confirm.clone() {
+        let mut decided = None;
+        egui::Window::new(if mode == "tree" { t("Завершить дерево процессов?") } else { t("Завершить процесс?") })
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .show(ui.ctx(), |ui| {
+                ui.set_max_width(420.0);
+                ui.label(names);
+                ui.label(RichText::new(if mode == "tree" { t("Будут завершены процесс и все его дочерние процессы. Несохранённые данные пропадут.") } else { t("Несохранённые данные этой программы пропадут.") }).color(m3.on_surface_variant));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t("Отмена")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                        decided = Some(false);
+                    }
+                    if ui.button(RichText::new(t("Завершить")).color(m3.bad)).clicked() {
+                        decided = Some(true);
+                    }
+                });
+            });
+        match decided {
+            Some(true) => {
+                let _ = tx.send(Cmd::Kill(pids, mode.to_string()));
+                st.selected.clear();
+                st.confirm = None;
+            }
+            Some(false) => st.confirm = None,
+            None => {}
+        }
+    }
+}
+
+/* ───────────────────────────── окно ───────────────────────────── */
+
+pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
+    let builder = ViewportBuilder::default().with_title(t("Системный монитор — Material HUD")).with_inner_size([1280.0, 800.0]).with_min_inner_size([860.0, 520.0]);
+    let mut st = app.take_monitor();
+    ctx.show_viewport_immediate(viewport_id(), builder, |ui, _class| {
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            *open = false;
+        }
+        let m3 = app.m3().clone();
+        let (metrics, hist) = app.snapshot();
+        let mut tab = app.cfg.monitor.tab.clone();
+        if !TABS.contains(&tab.as_str()) {
+            tab = "processes".into();
+        }
+
+        egui::Panel::left("rail").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(8)).show(ui, |ui| {
+            rail(ui, &m3, metrics.as_ref(), &hist, &mut tab);
+        });
+
+        // поток процессов работает, только пока список на экране и не на паузе
+        let want = (tab == "processes" && !st.paused).then_some(app.cfg.monitor.refresh_ms);
+        if want != st.watching {
+            st.watching = want;
+            let _ = app.procman_tx().send(Cmd::Watch(want));
+        }
+        // спокойный порядок списка «кто нагружает» на страницах процессора и памяти
+        let by = top_by(&tab);
+        if by != st.top_by {
+            st.top_by = by;
+            st.top_rows.clear();
+            st.top_order.clear();
+            st.top_seq = 0;
+        }
+        if let Some(by) = by {
+            let top = app.top().lock().unwrap();
+            if top.seq != st.top_seq && top.by == Some(by) {
+                st.top_seq = top.seq;
+                st.top_tick += 1;
+                if st.top_tick % 5 == 0 {
+                    st.top_order.clear();
+                }
+                let (gap, shown): (f64, fn(f64) -> i64) = match by {
+                    By::Cpu => (1.0, |v| (v * 10.0).round() as i64),
+                    By::Memory => (64.0 * 1024.0 * 1024.0, |v| (v / (1024.0 * 1024.0)).round() as i64),
+                };
+                st.top_rows = procs::stable_rank(&st.top_order, procs::group(&top.list, by), TOP_ROWS, gap, shown);
+                st.top_order = st.top_rows.iter().map(|r| r.name.clone()).collect();
+            }
+        }
+
+        let mut nav = None;
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(if tab == "processes" { 12 } else { 0 })).show(ui, |ui| {
+            if tab == "processes" {
+                processes(ui, app, &mut st, metrics.as_ref());
+                return;
+            }
+            let Some(m) = metrics.as_ref() else {
+                ui.add_space(24.0);
+                ui.label(RichText::new(t("Ждём данные датчиков…")).color(m3.on_surface_variant));
+                return;
+            };
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // содержимое не шире 1100 и по центру, как страница
+                let avail = ui.available_width();
+                let w = (avail - 48.0).min(1100.0);
+                ui.add_space(24.0);
+                ui.horizontal_top(|ui| {
+                    ui.add_space(((avail - w) / 2.0).floor());
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        let page = Page { cfg: &app.cfg, m3: &m3, m, h: &hist, top: &st.top_rows };
+                        nav = match tab.as_str() {
+                            "cpu" => cpu_page(ui, &page),
+                            "gpu" => gpu_page(ui, &page),
+                            "ram" => ram_page(ui, &page),
+                            "net" => rates_page(ui, &page, true),
+                            "disk" => rates_page(ui, &page, false),
+                            _ => power_page(ui, &page),
+                        };
+                    });
+                });
+                ui.add_space(24.0);
+            });
+        });
+        match nav {
+            Some(Nav::Sort(key)) => {
+                app.cfg.monitor.sort = key.to_string();
+                app.cfg.monitor.sort_desc = true;
+                tab = "processes".into();
+            }
+            Some(Nav::Filter(name)) => {
+                st.filter = name;
+                tab = "processes".into();
+            }
+            None => {}
+        }
+        app.cfg.monitor.tab = tab;
+    });
+    if !*open {
+        st.closed(app.procman_tx());
+    }
+    app.put_monitor(st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_line_without_the_program_itself() {
+        assert_eq!(args_of(r#""C:\Program Files\App\app.exe" --flag value"#, "app.exe"), "--flag value");
+        assert_eq!(args_of(r"C:\Windows\Explorer.EXE", "explorer.exe"), "");
+        assert_eq!(args_of(r"C:\Windows\system32\svchost.exe -k netsvcs -p", "svchost.exe"), "-k netsvcs -p");
+        // первое слово — не сама программа: строка остаётся как есть
+        assert_eq!(args_of("node server.js", "claude.exe"), "node server.js");
+    }
+
+    #[test]
+    fn time_plus_format() {
+        assert_eq!(time_plus(35_200), "0:35.20");
+        assert_eq!(time_plus(3_723_000), "1h02:03");
+    }
+
+    #[test]
+    fn narrow_window_drops_secondary_columns_first() {
+        let wide: Vec<&str> = columns(1400.0).iter().map(|c| c.key).collect();
+        assert_eq!(wide.len(), 10);
+        let narrow: Vec<&str> = columns(700.0).iter().map(|c| c.key).collect();
+        assert!(narrow.contains(&"name") && narrow.contains(&"cpu") && !narrow.contains(&"private") && !narrow.contains(&"threads"));
+    }
+}

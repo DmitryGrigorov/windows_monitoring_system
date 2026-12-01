@@ -1437,6 +1437,7 @@ dependencies = [
  "eframe",
  "egui",
  "image",
+ "log",
  "material-colors",
  "nvml-wrapper",
  "raw-window-handle",

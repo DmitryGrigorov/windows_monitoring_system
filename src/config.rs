@@ -119,6 +119,28 @@ impl Default for Taskbar {
     }
 }
 
+/// Окно «Системный монитор».
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Monitor {
+    /// Открытый раздел: "cpu" | "gpu" | "ram" | "net" | "disk" | "power" | "processes".
+    pub tab: String,
+    /// Процессы деревом (как F5 в htop).
+    pub tree: bool,
+    pub only_mine: bool,
+    /// Колонка сортировки и направление.
+    pub sort: String,
+    pub sort_desc: bool,
+    /// Период обновления списка процессов.
+    pub refresh_ms: u64,
+}
+
+impl Default for Monitor {
+    fn default() -> Self {
+        Self { tab: "processes".into(), tree: true, only_mine: false, sort: "cpu".into(), sort_desc: true, refresh_ms: 1500 }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppConfig {
@@ -126,6 +148,7 @@ pub struct AppConfig {
     pub thresholds: Thresholds,
     pub theme: Theme,
     pub taskbar: Taskbar,
+    pub monitor: Monitor,
 }
 
 impl AppConfig {
@@ -142,6 +165,7 @@ impl AppConfig {
             cfg.taskbar.font = Taskbar::default().font;
         }
         cfg.system.interval_ms = cfg.system.interval_ms.clamp(250, 10_000);
+        cfg.monitor.refresh_ms = cfg.monitor.refresh_ms.clamp(500, 10_000);
         Ok(cfg)
     }
 

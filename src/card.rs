@@ -23,7 +23,7 @@ pub const MARGIN: f32 = 12.0;
 const PAD: f32 = 16.0;
 /// Сколько замеров помещается в графики (≈ 2 минуты при такте в секунду).
 pub const HISTORY: usize = 120;
-/// Строк в списке «кто нагружает» — всегда столько, чтобы карточка не меняла высоту.
+/// Строк в списке «кто нагружает» на карточке — всегда столько, чтобы она не меняла высоту.
 pub const TOP_ROWS: usize = 5;
 
 /// Состояние тепловой карты ядер: сглаженные значения и «липкий» маркер самого загруженного.
@@ -70,6 +70,8 @@ pub struct Scene {
     pub size: Vec2,
     /// Кнопка «закрепить» в координатах окна.
     pub pin: Rect,
+    /// Кнопка «подробнее в Системном мониторе» (у карточки времени её нет).
+    pub open: Option<Rect>,
 }
 
 pub fn width(kind: SensorId) -> f32 {
@@ -80,64 +82,69 @@ pub fn width(kind: SensorId) -> f32 {
     }
 }
 
-/// Столбец содержимого: рисует сверху вниз и считает высоту.
-struct Col<'a> {
+/// Столбец содержимого: рисует сверху вниз и считает высоту. Им же рисуются панели
+/// Системного монитора (`monitor.rs`).
+pub struct Col<'a> {
     egui: &'a egui::Context,
     m: &'a M3,
-    x: f32,
-    w: f32,
-    y: f32,
-    out: Vec<Shape>,
+    pub x: f32,
+    pub w: f32,
+    pub y: f32,
+    pub out: Vec<Shape>,
 }
 
-impl Col<'_> {
-    fn galley(&self, text: &str, size: f32, weight: u32) -> Arc<Galley> {
+impl<'a> Col<'a> {
+    pub fn new(egui: &'a egui::Context, m: &'a M3, x: f32, y: f32, w: f32) -> Self {
+        Col { egui, m, x, w, y, out: vec![] }
+    }
+
+    pub fn galley(&self, text: &str, size: f32, weight: u32) -> Arc<Galley> {
         self.egui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::new(size, weight_family(weight)), Color32::WHITE))
     }
 
     /// Одна строка с многоточием, если не помещается в `max_w`.
-    fn elided(&self, text: &str, size: f32, weight: u32, max_w: f32) -> Arc<Galley> {
+    pub fn elided(&self, text: &str, size: f32, weight: u32, max_w: f32) -> Arc<Galley> {
         let mut job = LayoutJob::single_section(text.to_string(), TextFormat { font_id: FontId::new(size, weight_family(weight)), color: Color32::WHITE, ..Default::default() });
         job.wrap = TextWrapping { max_width: max_w, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
         self.egui.fonts_mut(|f| f.layout_job(job))
     }
 
     /// Текст с переносами по ширине столбца.
-    fn wrapped(&self, text: &str, size: f32, weight: u32) -> Arc<Galley> {
+    pub fn wrapped(&self, text: &str, size: f32, weight: u32) -> Arc<Galley> {
         self.egui.fonts_mut(|f| f.layout(text.to_string(), FontId::new(size, weight_family(weight)), Color32::WHITE, self.w))
     }
 
-    fn put(&mut self, p: Pos2, g: &Arc<Galley>, color: Color32) {
+    pub fn put(&mut self, p: Pos2, g: &Arc<Galley>, color: Color32) {
         self.out.push(Shape::galley_with_override_text_color(p, g.clone(), color));
     }
 
-    fn space(&mut self, h: f32) {
+    pub fn space(&mut self, h: f32) {
         self.y += h;
     }
 
     /// Строка текста высотой `size * lh`.
-    fn line(&mut self, text: &str, size: f32, weight: u32, color: Color32, lh: f32) {
+    pub fn line(&mut self, text: &str, size: f32, weight: u32, color: Color32, lh: f32) {
         let g = self.elided(text, size, weight, self.w);
         let h = size * lh;
         self.put(pos2(self.x, self.y + (h - g.size().y) / 2.0), &g, color);
         self.y += h;
     }
 
-    fn paragraph(&mut self, text: &str, size: f32, color: Color32) {
+    pub fn paragraph(&mut self, text: &str, size: f32, color: Color32) {
         let g = self.wrapped(text, size, 400);
         self.put(pos2(self.x, self.y), &g, color);
         self.y += g.size().y;
     }
 
     /// Тихий заголовок раздела (обычный регистр).
-    fn label(&mut self, text: &str) {
+    pub fn label(&mut self, text: &str) {
         self.space(14.0);
         self.line(text, 12.0, 600, self.m.on_surface_variant, 1.4);
         self.space(6.0);
     }
 
     /// «ключ … значение» во всю ширину.
-    fn kv(&mut self, k: &str, v: &str, color: Option<Color32>) {
+    pub fn kv(&mut self, k: &str, v: &str, color: Option<Color32>) {
         let h = 12.5 * 1.7;
         let gv = self.galley(v, 12.5, 600);
         let gk = self.elided(k, 12.5, 400, self.w - gv.size().x - 8.0);
@@ -147,12 +154,12 @@ impl Col<'_> {
     }
 
     /// Шапка: название, железо, крупное число с единицей, строка пояснения.
-    fn hero(&mut self, title: &str, hw: Option<&str>, value: &str, unit: &str, sub: &str, sub_color: Option<Color32>) {
+    pub fn hero(&mut self, title: &str, hw: Option<&str>, value: &str, unit: &str, sub: &str, sub_color: Option<Color32>) {
         let m = self.m;
         self.line(title, 15.0, 600, m.on_surface, 1.4);
         if let Some(hw) = hw {
             // справа — кнопка «закрепить», текст под неё не заходит
-            let g = self.elided(&fmt::short_hw(hw), 12.0, 400, self.w - 40.0);
+            let g = self.elided(&fmt::short_hw(hw), 12.0, 400, self.w - 70.0);
             self.put(pos2(self.x, self.y), &g, m.on_surface_variant);
             self.y += 12.0 * 1.4;
         }
@@ -174,7 +181,7 @@ impl Col<'_> {
         self.space(8.0);
     }
 
-    fn area_points(&self, data: &[f32], max: f32, h: f32) -> Vec<Pos2> {
+    pub fn area_points(&self, data: &[f32], max: f32, h: f32) -> Vec<Pos2> {
         let n = data.len().min(HISTORY);
         let data = &data[data.len() - n..];
         let step = self.w / (HISTORY - 1) as f32;
@@ -183,7 +190,7 @@ impl Col<'_> {
     }
 
     /// График с заливкой: последние замеры прижаты к правому краю, шкала времени неподвижна.
-    fn area(&mut self, data: &[f32], color: Color32, h: f32, max: f32) {
+    pub fn area(&mut self, data: &[f32], color: Color32, h: f32, max: f32) {
         let r = Rect::from_min_size(pos2(self.x, self.y), vec2(self.w, h));
         self.out.push(Shape::rect_filled(r, CornerRadius::same(4), alpha(self.m.on_surface, 0.05)));
         let pts = self.area_points(data, max, h);
@@ -206,7 +213,7 @@ impl Col<'_> {
     }
 
     /// Две линии на общей шкале (приём / отдача, чтение / запись).
-    fn lines(&mut self, a: &[f32], b: &[f32], ca: Color32, cb: Color32, h: f32, max: f32) {
+    pub fn lines(&mut self, a: &[f32], b: &[f32], ca: Color32, cb: Color32, h: f32, max: f32) {
         let r = Rect::from_min_size(pos2(self.x, self.y), vec2(self.w, h));
         self.out.push(Shape::rect_filled(r, CornerRadius::same(4), alpha(self.m.on_surface, 0.05)));
         for (data, color) in [(a, ca), (b, cb)] {
@@ -218,7 +225,7 @@ impl Col<'_> {
         self.y += h;
     }
 
-    fn bar(&mut self, value: f32, color: Color32) {
+    pub fn bar(&mut self, value: f32, color: Color32) {
         let r = Rect::from_min_size(pos2(self.x, self.y), vec2(self.w, 6.0));
         self.out.push(Shape::rect_filled(r, CornerRadius::same(3), alpha(self.m.on_surface, 0.12)));
         let w = value.clamp(0.0, 100.0) / 100.0 * self.w;
@@ -230,7 +237,7 @@ impl Col<'_> {
 
     /// Легенда сеткой в две колонки: название слева, значение прижато вправо — колонки не
     /// сдвигаются, когда меняются числа.
-    fn legend(&mut self, items: &[(Color32, String, String)]) {
+    pub fn legend(&mut self, items: &[(Color32, String, String)]) {
         self.space(6.0);
         let cols = if items.len() > 2 { 2 } else { items.len().max(1) };
         let gap = 16.0;
@@ -249,7 +256,7 @@ impl Col<'_> {
     }
 
     /// Два крупных значения рядом (приём / отдача).
-    fn two_rates(&mut self, a: (Color32, String, String), b: (Color32, String, String)) {
+    pub fn two_rates(&mut self, a: (Color32, String, String), b: (Color32, String, String)) {
         self.space(8.0);
         let half = self.w / 2.0;
         for (i, (color, name, value)) in [a, b].into_iter().enumerate() {
@@ -265,7 +272,7 @@ impl Col<'_> {
 
     /// Логические ядра тепловой картой: квадрат на ядро, цвет — загрузка. Читается с одного взгляда
     /// («одно ядро забито» или «занято всё»), в отличие от 32 строк крошечных полосок.
-    fn core_heatmap(&mut self, cores: &Cores) {
+    pub fn core_heatmap(&mut self, cores: &Cores) {
         let n = cores.ema.len();
         if n == 0 {
             return;
@@ -296,7 +303,7 @@ impl Col<'_> {
     }
 
     /// Полоса из сегментов (состав памяти) с зазорами 2 px.
-    fn segmented(&mut self, segs: &[(u64, Color32)], total: u64, h: f32) {
+    pub fn segmented(&mut self, segs: &[(u64, Color32)], total: u64, h: f32) {
         let r = Rect::from_min_size(pos2(self.x, self.y), vec2(self.w, h));
         self.out.push(Shape::rect_filled(r, CornerRadius::same(5), alpha(self.m.on_surface, 0.08)));
         let mut x = self.x;
@@ -317,7 +324,7 @@ impl Col<'_> {
     }
 
     /// График давления памяти: столбик на замер, цвет — уровень (как в macOS).
-    fn pressure(&mut self, values: &[f32], levels: &[u8], h: f32) {
+    pub fn pressure(&mut self, values: &[f32], levels: &[u8], h: f32) {
         let r = Rect::from_min_size(pos2(self.x, self.y), vec2(self.w, h));
         self.out.push(Shape::rect_filled(r, CornerRadius::same(4), alpha(self.m.on_surface, 0.05)));
         let n = values.len().min(HISTORY);
@@ -337,14 +344,16 @@ impl Col<'_> {
     }
 
     /// «Кто нагружает…»: ровно `TOP_ROWS` строк, чтобы карточка не меняла высоту.
-    fn top_procs(&mut self, title: &str, rows: &[Row], value: impl Fn(f64) -> String) {
+    pub fn top_procs(&mut self, title: &str, rows: &[Row], limit: usize, value: impl Fn(f64) -> String) -> Vec<(Rect, String)> {
         let m = self.m;
         self.label(title);
         let max = rows.iter().map(|r| r.value).fold(1e-9, f64::max);
         let h = 24.0;
-        for i in 0..TOP_ROWS {
+        let mut hits = vec![];
+        for i in 0..limit {
             if let Some(p) = rows.get(i) {
                 let row = Rect::from_min_size(pos2(self.x - 6.0, self.y), vec2(self.w + 12.0, h));
+                hits.push((row, p.name.clone()));
                 let share = ((p.value / max) as f32).max(0.02);
                 self.out.push(Shape::rect_filled(Rect::from_min_size(row.min, vec2(row.width() * share, h)), CornerRadius::same(6), alpha(m.primary, 0.16)));
                 let gv = self.galley(&value(p.value), 12.5, 600);
@@ -358,10 +367,129 @@ impl Col<'_> {
             }
             self.y += h;
         }
+        hits
+    }
+
+    /// Шапка раздела монитора: название и железо слева, крупное число с пояснением справа.
+    pub fn header(&mut self, title: &str, hw: Option<&str>, value: &str, unit: &str, sub: &str, sub_color: Option<Color32>) {
+        let m = self.m;
+        let gv = self.galley(value, 40.0, 400);
+        let gu = self.galley(unit, 18.0, 400);
+        let gs = self.galley(sub, 13.0, 400);
+        let right = (gv.size().x + if unit.is_empty() { 0.0 } else { gu.size().x + 4.0 }).max(gs.size().x);
+        let h = 40.0 + if sub.is_empty() { 0.0 } else { 13.0 * 1.4 };
+        let gt = self.elided(title, 24.0, 600, self.w - right - 16.0);
+        let hw_h = if hw.is_some() { 13.0 * 1.4 } else { 0.0 };
+        let ty = self.y + h - 24.0 * 1.2 - hw_h;
+        self.put(pos2(self.x, ty), &gt, m.on_surface);
+        if let Some(hw) = hw {
+            let gh = self.elided(hw, 13.0, 400, self.w - right - 16.0);
+            self.put(pos2(self.x, ty + 24.0 * 1.2 + (hw_h - gh.size().y) / 2.0), &gh, m.on_surface_variant);
+        }
+        let rx = self.x + self.w;
+        let ux = if unit.is_empty() { rx } else { rx - gu.size().x };
+        self.put(pos2(ux - if unit.is_empty() { 0.0 } else { 4.0 } - gv.size().x, self.y + (40.0 - gv.size().y) / 2.0), &gv, m.on_surface);
+        if !unit.is_empty() {
+            self.put(pos2(ux, self.y + 40.0 - gu.size().y - 5.0), &gu, m.on_surface_variant);
+        }
+        if !sub.is_empty() {
+            self.put(pos2(rx - gs.size().x, self.y + 40.0 + (13.0 * 1.4 - gs.size().y) / 2.0), &gs, sub_color.unwrap_or(m.on_surface_variant));
+        }
+        self.y += h;
+        self.space(16.0);
+    }
+
+    /// Заголовок панели монитора (тихий, обычным регистром).
+    pub fn panel_title(&mut self, text: &str) {
+        self.line(text, 13.0, 600, self.m.on_surface_variant, 1.4);
+        self.space(10.0);
+    }
+
+    /// Сетка «подпись над значением» — вместо стены строк «ключ: значение».
+    pub fn stats(&mut self, items: &[(String, String, Option<Color32>)]) {
+        let gap = 16.0;
+        let cols = (((self.w + gap) / (150.0 + gap)).floor() as usize).clamp(1, items.len().max(1));
+        let cw = (self.w - gap * (cols - 1) as f32) / cols as f32;
+        let h = 12.0 * 1.4 + 18.0 * 1.35;
+        for (i, (label, value, color)) in items.iter().enumerate() {
+            let x = self.x + (i % cols) as f32 * (cw + gap);
+            let y = self.y + (i / cols) as f32 * (h + 12.0);
+            let gl = self.elided(label, 12.0, 400, cw);
+            // длинное значение («стоит (тихий режим)») сначала уменьшается и только потом обрезается
+            let size = [18.0, 15.5, 13.5].into_iter().find(|sz| self.galley(value, *sz, 600).size().x <= cw).unwrap_or(13.5);
+            let gv = self.elided(value, size, 600, cw);
+            self.put(pos2(x, y), &gl, self.m.on_surface_variant);
+            self.put(pos2(x, y + 12.0 * 1.4 + (18.0 * 1.35 - gv.size().y) / 2.0), &gv, color.unwrap_or(self.m.on_surface));
+        }
+        let rows = items.len().div_ceil(cols) as f32;
+        self.y += rows * h + (rows - 1.0).max(0.0) * 12.0;
+    }
+
+    /// Подпись графика и его шкала справа: график никогда не остаётся безымянной кривой.
+    pub fn caption(&mut self, caption: &str, scale: &str) {
+        let gs = self.galley(scale, 12.0, 400);
+        let gc = self.elided(caption, 12.0, 400, self.w - gs.size().x - 8.0);
+        self.put(pos2(self.x, self.y), &gc, self.m.on_surface_variant);
+        self.put(pos2(self.x + self.w - gs.size().x, self.y), &gs, self.m.on_surface_variant);
+        self.y += 12.0 * 1.4 + 4.0;
+    }
+
+    /// Линия в диапазоне `min…max` с горизонтальными порогами (температура).
+    pub fn range_line(&mut self, data: &[f32], color: Color32, h: f32, min: f32, max: f32, guides: &[(f32, Color32)]) {
+        let r = Rect::from_min_size(pos2(self.x, self.y), vec2(self.w, h));
+        self.out.push(Shape::rect_filled(r, CornerRadius::same(4), alpha(self.m.on_surface, 0.05)));
+        for (v, c) in guides {
+            let y = self.y + h - ((v - min) / (max - min)).clamp(0.0, 1.0) * h;
+            self.out.push(Shape::line_segment([pos2(self.x, y), pos2(self.x + self.w, y)], Stroke::new(1.0, alpha(*c, 0.45))));
+        }
+        let shifted: Vec<f32> = data.iter().map(|v| (v - min).max(0.0)).collect();
+        // нулевые замеры (датчик ещё молчал) не рисуем
+        let known: Vec<f32> = shifted.iter().copied().skip_while(|v| *v <= 0.0).collect();
+        let pts = self.area_points(&known, max - min, h);
+        if pts.len() >= 2 {
+            self.out.push(Shape::Path(PathShape::line(pts, PathStroke::new(1.5, color))));
+        }
+        self.y += h;
+    }
+
+    /// Логические ядра полосками с раскладкой user / kernel / io / low, в несколько колонок.
+    pub fn core_grid(&mut self, cores: &[crate::metrics::model::CoreLoad]) {
+        let m = self.m;
+        let cols = if cores.len() > 16 { 4 } else { 2 };
+        let gap = 16.0;
+        let cw = (self.w - gap * (cols - 1) as f32) / cols as f32;
+        let rows = cores.len().div_ceil(cols);
+        let h = 18.0;
+        let num_w = self.galley("00", 11.5, 400).size().x;
+        let pct_w = self.galley("100%", 11.5, 400).size().x;
+        for (i, c) in cores.iter().enumerate() {
+            // по столбцам сверху вниз, как в htop
+            let (col, row) = (i / rows.max(1), i % rows.max(1));
+            let x = self.x + col as f32 * (cw + gap);
+            let y = self.y + row as f32 * h;
+            let gn = self.galley(&i.to_string(), 11.5, 400);
+            self.put(pos2(x + num_w - gn.size().x, y + (h - gn.size().y) / 2.0), &gn, m.on_surface_variant);
+            let bar = Rect::from_min_size(pos2(x + num_w + 6.0, y + (h - 8.0) / 2.0), vec2(cw - num_w - pct_w - 12.0, 8.0));
+            self.out.push(Shape::rect_filled(bar, CornerRadius::same(4), alpha(m.on_surface, 0.10)));
+            let mut bx = bar.min.x;
+            // У простаивающих ядер счётчик общей загрузки бывает ненулевым при нулевой раскладке:
+            // остаток рисуется нейтральным, чтобы полоса не расходилась с числом справа.
+            let rest = (c.total - c.user - c.kernel - c.io - c.low).max(0.0);
+            for (v, color) in [(c.user, m.user), (c.kernel, m.kernel), (c.io, m.io), (c.low, m.low), (rest, alpha(m.on_surface, 0.32))] {
+                let w = (v.clamp(0.0, 100.0) / 100.0 * bar.width()).min(bar.max.x - bx);
+                if w > 0.3 {
+                    self.out.push(Shape::rect_filled(Rect::from_min_size(pos2(bx, bar.min.y), vec2(w, 8.0)), CornerRadius::same(2), color));
+                }
+                bx += w;
+            }
+            let gp = self.galley(&format!("{:.0}%", c.total), 11.5, 400);
+            self.put(pos2(x + cw - gp.size().x, y + (h - gp.size().y) / 2.0), &gp, m.on_surface);
+        }
+        self.y += rows as f32 * h;
     }
 
     /// Месяц сеткой: неделя с понедельника, сегодня — закрашенный кружок.
-    fn month(&mut self, now: &DateTime<Local>) {
+    pub fn month(&mut self, now: &DateTime<Local>) {
         let m = self.m;
         let today = now.date_naive();
         self.label(&fmt::month_title(today.year(), today.month0() as usize));
@@ -393,7 +521,7 @@ impl Col<'_> {
     }
 }
 
-fn temp_color(cfg: &AppConfig, m: &M3, c: Option<f32>) -> Option<Color32> {
+pub fn temp_color(cfg: &AppConfig, m: &M3, c: Option<f32>) -> Option<Color32> {
     match c {
         Some(c) if c >= cfg.thresholds.temp_crit => Some(m.bad),
         Some(c) if c >= cfg.thresholds.temp_warn => Some(m.warn),
@@ -401,7 +529,7 @@ fn temp_color(cfg: &AppConfig, m: &M3, c: Option<f32>) -> Option<Color32> {
     }
 }
 
-fn gb_text(bytes: u64, digits: usize) -> String {
+pub fn gb_text(bytes: u64, digits: usize) -> String {
     format!("{}\u{a0}{}", fmt::gb(bytes, digits), t("ГБ"))
 }
 
@@ -446,7 +574,7 @@ fn content(c: &mut Col, i: &Input) {
             c.space(6.0);
             c.kv(&t("Процессы · потоки"), &format!("{} · {}", m.cpu.processes, m.cpu.threads), None);
             c.kv(&t("Средняя нагрузка 1 / 5 / 15 мин"), &m.cpu.load_avg.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>().join(" / "), None);
-            c.top_procs(&t("Кто нагружает процессор"), i.procs, |v| format!("{v:.1}%"));
+            c.top_procs(&t("Кто нагружает процессор"), i.procs, TOP_ROWS, |v| format!("{v:.1}%"));
         }
         SensorId::Gpu => {
             let Some(g) = g else {
@@ -490,7 +618,7 @@ fn content(c: &mut Col, i: &Input) {
             c.kv(&t("Доступно"), &gb_text(mem.available, 1), None);
             c.kv(&t("Выделено (commit)"), &format!("{} / {}", fmt::gb(mem.commit_used, 1), gb_text(mem.commit_limit, 0)), None);
             c.kv(&t("Файл подкачки"), &format!("{} / {}", fmt::gb(mem.pagefile_used, 1), gb_text(mem.pagefile_total, 0)), None);
-            c.top_procs(&t("Кто занимает память"), i.procs, fmt::bytes);
+            c.top_procs(&t("Кто занимает память"), i.procs, TOP_ROWS, fmt::bytes);
         }
         SensorId::Net | SensorId::Disk => {
             let net = i.kind == SensorId::Net;
@@ -565,5 +693,11 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let g = ctx.fonts_mut(|f| f.layout_no_wrap(glyph.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
     shapes.push(Shape::galley_with_override_text_color(pin.center() - g.size() / 2.0, g, if i.pinned { m.primary } else { m.on_surface_variant }));
 
-    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin }
+    let open = (i.kind != SensorId::Time).then(|| pin.translate(vec2(-30.0, 0.0)));
+    if let Some(r) = open {
+        let g = ctx.fonts_mut(|f| f.layout_no_wrap('\u{E8A7}'.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
+        shapes.push(Shape::galley_with_override_text_color(r.center() - g.size() / 2.0, g, m.on_surface_variant));
+    }
+
+    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open }
 }
