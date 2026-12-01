@@ -235,6 +235,10 @@ fn attach(win: HWND) {
             let _ = DwmSetWindowAttribute(win, DWMWA_WINDOW_CORNER_PREFERENCE, &corner as *const _ as *const _, 4);
             let none: u32 = 0xFFFF_FFFE; // DWMWA_COLOR_NONE
             let _ = DwmSetWindowAttribute(win, DWMWA_BORDER_COLOR, &none as *const _ as *const _, 4);
+            // без анимаций появления и скрытия: карточка должна возникать на месте, а не «выезжать»
+            let on: i32 = 1;
+            let r = DwmSetWindowAttribute(win, windows::Win32::Graphics::Dwm::DWMWA_TRANSITIONS_FORCEDISABLED, &on as *const _ as *const _, 4);
+            debug_log(&format!("window {:?}: caption removed, transitions disabled: {r:?}, visible now: {}", win.0, IsWindowVisible(win).as_bool()));
         }
     }
 }

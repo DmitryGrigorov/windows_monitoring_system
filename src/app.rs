@@ -519,17 +519,21 @@ impl App {
             .with_active(false)
             .with_always_on_top()
             .with_position([(right - size.x).round(), (bottom - size.y).round()])
-            .with_inner_size(size);
+            .with_inner_size(size)
+            // как и карточка: скрыто, пока с окна не снята рамка
+            .with_visible(self.notify_hwnd != 0);
         let m3 = self.m3.clone();
         let mut action = None;
         ctx.show_viewport_immediate(ViewportId::from_hash_of("notify"), builder, |ui, _class| {
             action = planner::notify_ui(ui, &m3, &self.notices);
         });
+        taskbar::make_tool_window(self.notify_hwnd);
         if self.notify_hwnd == 0 {
             self.notify_hwnd = platform::find_own_window(planner::NOTIFY_TITLE);
             if self.notify_hwnd != 0 {
                 platform::fix_mouse_reenter(self.notify_hwnd);
                 taskbar::make_tool_window(self.notify_hwnd);
+                ctx.request_repaint();
             }
         }
         let task_of = |n: &Notice| match n.kind {
@@ -681,14 +685,19 @@ impl App {
             self.close_card("click on its block");
             return;
         }
-        self.close_card("another block");
+        // Переход с карточки на карточку: окно то же самое (тот же viewport), оно уже без рамки —
+        // его HWND сохраняется, чтобы окно не пряталось на кадр.
+        let hwnd = self.card.as_ref().map(|c| c.hwnd).unwrap_or(0);
+        if self.card.is_some() {
+            self.card_log("close (another block)");
+        }
         self.card_log(&format!("open {kind:?}"));
         self.card = Some(CardState {
             kind,
             anchor: (zone.min.x, zone.width()),
             pinned: false,
             away_since: None,
-            hwnd: 0,
+            hwnd,
             rows: vec![],
             order: vec![],
             top_seq: 0,
@@ -810,7 +819,11 @@ impl App {
             .with_active(false)
             .with_always_on_top()
             .with_position([x.round(), y.round()])
-            .with_inner_size(scene.size);
+            .with_inner_size(scene.size)
+            // Окно создаётся скрытым и показывается со следующего кадра, когда с него уже сняты рамка
+            // и анимации Windows: иначе первый кадр был с тёмной «стеклянной» рамкой, а её исчезновение
+            // система анимировала — карточка будто выезжала сбоку.
+            .with_visible(c.hwnd != 0);
         let m3 = self.m3.clone();
         let mut toggle_pin = false;
         let mut open_monitor = false;
@@ -854,11 +867,15 @@ impl App {
         let Some(c) = &mut self.card else { return };
         // Окну карточки нужны те же стили, что и капсуле (без активации, без владельца): иначе щелчок
         // по карточке забирает фокус у панели задач и автоскрытая панель уезжает.
+        // winit при показе окна возвращает ему стиль заголовка — снимаем снова в том же кадре
+        // (проверка дешёвая: два чтения стиля), а не через четверть секунды в потоке `taskbar`
+        taskbar::make_tool_window(c.hwnd);
         if c.hwnd == 0 {
             c.hwnd = platform::find_own_window(CARD_TITLE);
             if c.hwnd != 0 {
                 platform::fix_mouse_reenter(c.hwnd);
                 taskbar::set_card(c.hwnd);
+                ctx.request_repaint(); // следующий кадр покажет окно
             }
         }
         match card_action {

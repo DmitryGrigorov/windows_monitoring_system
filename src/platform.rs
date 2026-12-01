@@ -166,15 +166,22 @@ use windows::core::w;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE};
 
+/// Имя объекта ядра для единственного экземпляра. `MHUD_INSTANCE=test` даёт отдельное имя: проверочный
+/// экземпляр запускается рядом с рабочим и не открывает у него настройки (см. «Как проверять»).
+fn instance_name(what: &str) -> Vec<u16> {
+    let suffix = std::env::var("MHUD_INSTANCE").map(|s| format!(".{s}")).unwrap_or_default();
+    format!("Local\\MaterialHudNative{suffix}.{what}").encode_utf16().chain(std::iter::once(0)).collect()
+}
+
 /// true — мы первый экземпляр. Иначе просим первый открыть настройки и выходим.
 pub fn claim_single_instance() -> bool {
     unsafe {
         // мьютекс живёт до конца процесса
-        let _m = CreateMutexW(None, false, w!("Local\\MaterialHudNative.SingleInstance"));
+        let _m = CreateMutexW(None, false, windows::core::PCWSTR(instance_name("SingleInstance").as_ptr()));
         if GetLastError() != ERROR_ALREADY_EXISTS {
             return true;
         }
-        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\MaterialHudNative.ShowSettings")) {
+        if let Ok(ev) = OpenEventW(EVENT_MODIFY_STATE, false, windows::core::PCWSTR(instance_name("ShowSettings").as_ptr())) {
             let _ = SetEvent(ev);
         }
         false
@@ -183,7 +190,7 @@ pub fn claim_single_instance() -> bool {
 
 /// Поток ждёт сигнала от повторного запуска и вызывает `on_signal`.
 pub fn listen_second_instance(on_signal: impl Fn() + Send + 'static) {
-    let Ok(ev) = (unsafe { CreateEventW(None, false, false, w!("Local\\MaterialHudNative.ShowSettings")) }) else { return };
+    let Ok(ev) = (unsafe { CreateEventW(None, false, false, windows::core::PCWSTR(instance_name("ShowSettings").as_ptr())) }) else { return };
     let ev = ev.0 as usize;
     std::thread::spawn(move || loop {
         unsafe { WaitForSingleObject(windows::Win32::Foundation::HANDLE(ev as *mut _), INFINITE) };
