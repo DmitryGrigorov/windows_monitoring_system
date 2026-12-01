@@ -1,20 +1,57 @@
-//! Окно настроек — окно в том же процессе (immediate viewport внутри `App::ui`): боковое меню
-//! разделов и содержимое справа. Раздел «Панель задач» начинается с Live Preview — той же сцены
-//! капсулы (`view::build`), что рисует окно в панели задач, на полосе цвета панели.
+//! Окно настроек — окно в том же процессе (immediate viewport внутри `App::ui`). Компоновка как у
+//! настроек World Clock: слева меню разделов по группам (значок + название), справа заголовок страницы
+//! и секции-карточки M3 (значок, заголовок, пояснение; строки «подпись слева — переключатель справа»).
+//! Разделы капсул начинаются с Live Preview — той же сцены (`view::build`), что рисует сама капсула.
 //! Изменения применяются сразу и сами сохраняются в `config.json` (`App::sync_config`).
 //!
 //! Параметры окна задаются только через `ViewportBuilder`: любая `ViewportCommand`, отправленная
 //! каждый кадр, будит следующий кадр и даёт бесконечную перерисовку.
 use crate::app::App;
 use crate::config::SensorId;
+use crate::fonts;
 use crate::i18n::t;
 use crate::theme::{self, alpha, M3};
 use crate::update;
-use egui::{pos2, vec2, CornerRadius, RichText, Sense, Ui, ViewportBuilder, ViewportId};
+use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui, ViewportBuilder, ViewportId};
 
-pub const TABS: [&str; 5] = ["taskbar", "sources", "look", "planner", "system"];
+/// Разделы: id (он же аргумент `--settings`), значок, название в меню, заголовок страницы.
+const PAGES: [(&str, char, &str, &str); 7] = [
+    ("taskbar", ic::TASKBAR, "Панель задач", "Капсула в панели задач"),
+    ("floating", ic::WINDOW, "Поверх окон", "Плавающая капсула"),
+    ("blocks", ic::LAYOUT, "Блоки", "Блоки и датчики"),
+    ("sources", ic::SENSORS, "Источники", "Источники данных"),
+    ("planner", ic::CALENDAR, "Планировщик", "Планировщик и Pomodoro"),
+    ("look", ic::PALETTE, "Внешний вид", "Цвет и шрифт"),
+    ("system", ic::SETTINGS, "Система", "Система и обновления"),
+];
+/// Меню слева — три группы разделов из `PAGES`.
+const GROUPS: [(&str, &[&str]); 3] = [("Капсулы", &["taskbar", "floating", "blocks"]), ("Данные", &["sources", "planner"]), ("Приложение", &["look", "system"])];
+
+pub const TABS: [&str; 7] = ["taskbar", "floating", "blocks", "sources", "planner", "look", "system"];
 
 const SEEDS: [(&str, &str); 6] = [("Indigo", "#3F51B5"), ("Teal", "#009688"), ("Emerald", "#2E7D5B"), ("Deep Purple", "#673AB7"), ("Amber", "#FFB300"), ("Rose", "#C2185B")];
+
+/// Значки Segoe Fluent Icons / MDL2 (семейство `icons`).
+mod ic {
+    pub const TASKBAR: char = '\u{E7F4}';
+    pub const WINDOW: char = '\u{E737}';
+    pub const LAYOUT: char = '\u{E80A}';
+    pub const SENSORS: char = '\u{E9D9}';
+    pub const CALENDAR: char = '\u{E787}';
+    pub const PALETTE: char = '\u{E790}';
+    pub const SETTINGS: char = '\u{E713}';
+    pub const GHOST: char = '\u{E7B3}';
+    pub const TUNE: char = '\u{E9E9}';
+    pub const CLOCK: char = '\u{E823}';
+    pub const OPACITY: char = '\u{E81E}';
+    pub const FONT: char = '\u{E8D2}';
+    pub const GLOBE: char = '\u{E774}';
+    pub const POWER: char = '\u{E7E8}';
+    pub const SYNC: char = '\u{E895}';
+    pub const FOLDER: char = '\u{E8B7}';
+    pub const UP: char = '\u{E74A}';
+    pub const DOWN: char = '\u{E74B}';
+}
 
 fn sensor_label(id: SensorId) -> String {
     match id {
@@ -29,17 +66,146 @@ fn sensor_label(id: SensorId) -> String {
     }
 }
 
-fn section(ui: &mut Ui, title: &str) {
+/* ───────────────────────────── элементы M3 ───────────────────────────── */
+
+fn icon(ui: &mut Ui, c: char, size: f32, color: Color32) {
+    ui.label(RichText::new(c.to_string()).font(FontId::new(size, fonts::icons())).color(color));
+}
+
+fn bold(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text.into()).size(size).family(fonts::ui_bold())
+}
+
+/// Карточка-секция M3: surface-container-low, обводка, скругление 16, заголовок со значком и пояснением.
+fn section(ui: &mut Ui, m: &M3, glyph: char, title: &str, subtitle: Option<&str>, add: impl FnOnce(&mut Ui)) {
+    Frame::new().fill(m.surface_container_low).stroke(Stroke::new(1.0, m.outline_variant)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(18)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            icon(ui, glyph, 20.0, m.primary);
+            ui.add_space(4.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(bold(t(title), 15.5));
+                if let Some(s) = subtitle {
+                    ui.label(RichText::new(t(s)).size(12.5).color(m.on_surface_variant));
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.spacing_mut().item_spacing.y = 12.0;
+        add(ui);
+    });
     ui.add_space(14.0);
-    ui.label(RichText::new(t(title)).size(14.0).strong());
-    ui.add_space(2.0);
 }
 
-fn hint(ui: &mut Ui, m3: &M3, text: &str) {
-    ui.label(RichText::new(t(text)).size(12.0).color(m3.on_surface_variant));
+/// Строка настройки: подпись и пояснение слева, элемент управления справа.
+fn row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        let w = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(w * 0.55, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(t(label)).size(14.0));
+            if let Some(h) = hint {
+                ui.label(RichText::new(t(h)).size(12.0).color(m.on_surface_variant));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), control);
+    });
 }
 
-/// Live Preview: сцена капсулы с живыми данными на полосе цвета панели задач.
+/// Переключатель M3.
+fn switch(ui: &mut Ui, m: &M3, on: &mut bool, enabled: bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(48.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let k = ui.ctx().animate_bool(resp.id, *on);
+    let mut p = ui.painter().clone();
+    if !enabled {
+        p.set_opacity(0.38);
+    }
+    let track = if *on { m.primary } else { m.surface_container_highest };
+    p.rect(rect, CornerRadius::same(14), track, Stroke::new(2.0, if *on { m.primary } else { m.outline }), egui::StrokeKind::Inside);
+    let r = 6.0 + 6.0 * k + if resp.hovered() && enabled { 1.0 } else { 0.0 };
+    let cx = rect.left() + 14.0 + (rect.width() - 28.0) * k;
+    p.circle_filled(pos2(cx, rect.center().y), r, if *on { m.on_primary } else { m.outline });
+    resp
+}
+
+fn switch_row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, on: &mut bool) -> bool {
+    switch_row_if(ui, m, label, hint, on, true)
+}
+
+fn switch_row_if(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, on: &mut bool, enabled: bool) -> bool {
+    let mut changed = false;
+    row(ui, m, label, hint, |ui| {
+        changed = switch(ui, m, on, enabled).changed();
+    });
+    changed
+}
+
+/// Сегментированные кнопки M3.
+fn seg<T: PartialEq + Clone>(ui: &mut Ui, m: &M3, value: &mut T, items: &[(T, String)]) -> bool {
+    let mut changed = false;
+    // внутри выравнивания вправо элементы идут справа налево — добавляем их с конца
+    let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let n = items.len();
+        let order: Vec<usize> = if rtl { (0..n).rev().collect() } else { (0..n).collect() };
+        for i in order {
+            let (v, label) = &items[i];
+            let sel = *value == *v;
+            let cr = CornerRadius { nw: if i == 0 { 18 } else { 0 }, sw: if i == 0 { 18 } else { 0 }, ne: if i == n - 1 { 18 } else { 0 }, se: if i == n - 1 { 18 } else { 0 } };
+            let text = if sel { RichText::new(label).color(m.on_secondary_container) } else { RichText::new(label) };
+            let b = Button::new(text).fill(if sel { m.secondary_container } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, m.outline)).corner_radius(cr).min_size(vec2(0.0, 32.0));
+            if ui.add(b).clicked() && !sel {
+                *value = v.clone();
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+fn str_items(items: &[(&str, &str)]) -> Vec<(String, String)> {
+    items.iter().map(|(v, l)| (v.to_string(), t(l))).collect()
+}
+
+/// Ползунок на всю ширину: подпись слева, значение цветом primary справа.
+fn slider_row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, unit: &str, enabled: bool) {
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t(label)).size(14.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let value = if v.fract().abs() > 0.01 { format!("{v:.1}") } else { format!("{}", *v as i64) };
+                    ui.label(bold(format!("{value}{unit}"), 13.5).color(m.primary));
+                });
+            });
+            if let Some(h) = hint {
+                ui.label(RichText::new(t(h)).size(12.0).color(m.on_surface_variant));
+            }
+            ui.spacing_mut().slider_width = ui.available_width();
+            ui.add(Slider::new(v, range).step_by(step).show_value(false));
+        });
+    });
+}
+
+fn caption(ui: &mut Ui, m: &M3, text: &str) {
+    ui.label(RichText::new(t(text)).size(12.0).color(m.on_surface_variant));
+}
+
+fn icon_button(ui: &mut Ui, glyph: char, tip: &str, enabled: bool) -> bool {
+    let b = Button::new(RichText::new(glyph.to_string()).family(fonts::icons())).frame(false);
+    ui.add_enabled(enabled, b).on_hover_text(t(tip)).clicked()
+}
+
+/* ───────────────────────────── Live Preview ───────────────────────────── */
+
+/// Капсула в панели задач: сцена с живыми данными на полосе цвета панели.
 fn preview(ui: &mut Ui, app: &App) {
     let tb = crate::taskbar::state();
     let scene = app.capsule_scene(ui.ctx(), &tb);
@@ -56,288 +222,391 @@ fn preview(ui: &mut Ui, app: &App) {
     }));
 }
 
-fn taskbar_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
-    preview(ui, app);
-    hint(ui, m3, "Так капсула выглядит в панели задач — с текущими данными.");
-    let tb = &mut app.cfg.taskbar;
-    section(ui, "Капсула");
-    ui.checkbox(&mut tb.enabled, t("Показывать капсулу в панели задач"));
-    ui.horizontal(|ui| {
-        ui.label(t("Место"));
-        for (id, label) in [("auto", "Авто"), ("left", "Слева"), ("tray", "У трея")] {
-            ui.selectable_value(&mut tb.position, id.to_string(), t(label));
-        }
-    });
-    hint(ui, m3, "Авто: у левого края, когда значки Windows 11 по центру, иначе перед треем.");
-    ui.add(egui::Slider::new(&mut tb.offset, 0.0..=64.0).step_by(1.0).text(t("Отступ, px")));
-
-    section(ui, "Плавающая капсула");
-    let f = &mut app.cfg.floating;
-    ui.checkbox(&mut f.enabled, t("Капсула поверх всех окон"));
-    hint(ui, m3, "Отдельная капсула с теми же блоками поверх всех окон, кроме полноэкранных игр. Перетащите её мышью куда удобно; щелчок по блоку — карточка.");
-    ui.add_enabled(f.enabled, egui::Slider::new(&mut f.opacity, 30.0..=100.0).step_by(1.0).text(t("Непрозрачность подложки, %")));
-    if ui.add_enabled(f.enabled && f.x.is_some(), egui::Button::new(t("Вернуть в правый верхний угол"))).clicked() {
-        f.x = None;
-        f.y = None;
+/// Плавающая капсула: таблетка на своей подложке, как на экране, — и рядом она же в тусклом состоянии.
+fn floating_preview(ui: &mut Ui, app: &App, m: &M3) {
+    let tb = crate::taskbar::state();
+    let own = crate::taskbar::TaskbarState { light: !m.dark, accent: None, thickness: 44.0, held: false, ..tb };
+    let scene = app.capsule_scene(ui.ctx(), &own);
+    let f = &app.cfg.floating;
+    let w = ui.available_width();
+    let ghost = f.ghost_on();
+    let rows = if ghost { 2.0 } else { 1.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(w, (scene.size.y + 16.0) * rows + 16.0), Sense::hover());
+    let p = ui.painter().with_clip_rect(rect);
+    // нейтральный «рабочий стол» под капсулой — видно и подложку, и прозрачность призрака
+    p.rect_filled(rect, CornerRadius::same(10), if m.dark { Color32::from_rgb(52, 60, 84) } else { Color32::from_rgb(178, 190, 214) });
+    let x = rect.min.x + ((w - scene.size.x) / 2.0).max(8.0);
+    let r = CornerRadius::same((scene.size.y / 2.0).min(255.0) as u8);
+    let draw = |top: f32, opacity: f32| {
+        let mut p = p.clone();
+        p.set_opacity(opacity);
+        let pill = egui::Rect::from_min_size(pos2(x, top), scene.size);
+        p.rect_filled(pill, r, alpha(m.surface_container_high, f.opacity / 100.0));
+        p.rect_stroke(pill, r, Stroke::new(1.0, alpha(m.outline_variant, 0.6 * f.opacity / 100.0)), egui::StrokeKind::Inside);
+        p.extend(scene.shapes.iter().cloned().map(|mut s| {
+            s.translate(vec2(x, top));
+            s
+        }));
+    };
+    draw(rect.min.y + 16.0, 1.0);
+    if ghost {
+        draw(rect.min.y + 32.0 + scene.size.y, f.ghost_opacity / 100.0);
     }
-    let tb = &mut app.cfg.taskbar;
-
-    section(ui, "Блоки ленты");
-    hint(ui, m3, "Порядок — стрелками. Блоки без данных (нет видеокарты, нет датчиков мощности) скрываются сами.");
-    let n = tb.sensors.len();
-    let mut swap = None;
-    for i in 0..n {
-        ui.horizontal(|ui| {
-            if ui.add_enabled(i > 0, egui::Button::new("▲").small()).clicked() {
-                swap = Some((i, i - 1));
-            }
-            if ui.add_enabled(i + 1 < n, egui::Button::new("▼").small()).clicked() {
-                swap = Some((i, i + 1));
-            }
-            let id = tb.sensors[i].id;
-            ui.checkbox(&mut tb.sensors[i].visible, sensor_label(id));
-        });
-    }
-    if let Some((a, b)) = swap {
-        tb.sensors.swap(a, b);
-    }
-
-    section(ui, "Время");
-    ui.checkbox(&mut tb.show_date, t("Дата"));
-    ui.checkbox(&mut tb.show_seconds, t("Секунды"));
-    ui.checkbox(&mut tb.hour12, t("12-часовой формат"));
-    hint(ui, m3, "Главный пояс и список поясов — в планировщике, вкладка «Часовые пояса».");
-
-    section(ui, "Датчики");
-    ui.checkbox(&mut tb.show_temps, t("Температуры"));
-    ui.horizontal(|ui| {
-        ui.label(t("Микро-график CPU"));
-        for (id, label) in [("breakdown", "Раскладка"), ("spark", "График"), ("none", "Нет")] {
-            ui.selectable_value(&mut tb.cpu_graph, id.to_string(), t(label));
-        }
-    });
-    let th = &mut app.cfg.thresholds;
-    ui.add(egui::Slider::new(&mut th.temp_warn, 50.0..=95.0).step_by(1.0).text(t("Жёлтый с, °C")));
-    ui.add(egui::Slider::new(&mut th.temp_crit, 60.0..=110.0).step_by(1.0).text(t("Красный с, °C")));
-    if th.temp_crit < th.temp_warn {
-        th.temp_crit = th.temp_warn;
-    }
-
-    let tb = &mut app.cfg.taskbar;
-    section(ui, "Разделители");
-    ui.checkbox(&mut tb.dividers, t("Линии между блоками"));
-    ui.add_enabled(tb.dividers, egui::Checkbox::new(&mut tb.edge_dividers, t("И по внешним краям капсулы")));
-    ui.add_enabled(tb.dividers, egui::Slider::new(&mut tb.divider_opacity, 10.0..=60.0).step_by(1.0).text(t("Непрозрачность, %")));
-    ui.add_enabled(tb.dividers, egui::Slider::new(&mut tb.divider_length, 30.0..=100.0).step_by(1.0).text(t("Длина, % высоты")));
 }
 
-/// Строка источника: слово состояния, одна строка о том, что это даёт, и что делать.
-fn source_row(ui: &mut Ui, m3: &M3, title: &str, ok: Option<bool>, works: &str, missing: &str) {
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(t(title)).strong());
+/* ───────────────────────────── разделы ───────────────────────────── */
+
+fn taskbar_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::OPACITY, "Live Preview", Some("Так капсула выглядит в панели задач — с текущими данными"), |ui| preview(ui, app));
+    let tb = &mut app.cfg.taskbar;
+    section(ui, m, ic::TASKBAR, "Капсула", None, |ui| {
+        switch_row(ui, m, "Показывать капсулу в панели задач", None, &mut tb.enabled);
+        row(ui, m, "Место", Some("Авто: у левого края, когда значки Windows 11 по центру, иначе перед треем"), |ui| {
+            seg(ui, m, &mut tb.position, &str_items(&[("auto", "Авто"), ("left", "Слева"), ("tray", "У трея")]));
+        });
+        slider_row(ui, m, "Отступ", None, &mut tb.offset, 0.0..=64.0, 1.0, " px", true);
+    });
+    section(ui, m, ic::TUNE, "Разделители", Some("Тонкие линии между блоками капсулы"), |ui| {
+        switch_row(ui, m, "Линии между блоками", None, &mut tb.dividers);
+        let on = tb.dividers;
+        switch_row_if(ui, m, "И по внешним краям капсулы", None, &mut tb.edge_dividers, on);
+        slider_row(ui, m, "Непрозрачность", None, &mut tb.divider_opacity, 10.0..=60.0, 1.0, " %", on);
+        slider_row(ui, m, "Длина", Some("Доля высоты капсулы"), &mut tb.divider_length, 30.0..=100.0, 1.0, " %", on);
+    });
+}
+
+fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::WINDOW, "Плавающая капсула", Some("Отдельная капсула с теми же блоками поверх всех окон, кроме полноэкранных игр"), |ui| {
+        let f = &mut app.cfg.floating;
+        switch_row(ui, m, "Капсула поверх всех окон", Some("То же — в меню значка в трее"), &mut f.enabled);
+        caption(ui, m, "Перетащите её мышью куда удобно; щелчок по блоку — карточка, двойной щелчок — Системный монитор, правый щелчок — меню.");
+        row(ui, m, "Место", Some("По умолчанию — правый верхний угол основного монитора"), |ui| {
+            if ui.add_enabled(f.x.is_some(), Button::new(t("Вернуть в угол"))).clicked() {
+                f.x = None;
+                f.y = None;
+            }
+        });
+    });
+    let on = app.cfg.floating.enabled;
+    section(ui, m, ic::OPACITY, "Вид", None, |ui| {
+        floating_preview(ui, app, m);
+        let f = &mut app.cfg.floating;
+        slider_row(ui, m, "Непрозрачность подложки", Some("Текст и графики остаются чёткими"), &mut f.opacity, 30.0..=100.0, 1.0, " %", on);
+    });
+    section(ui, m, ic::GHOST, "Призрак", Some("Капсула становится прозрачной и не мешает видеть то, что под ней"), |ui| {
+        let f = &mut app.cfg.floating;
+        ui.add_enabled_ui(on, |ui| {
+            ui.label(RichText::new(t("Когда капсула тусклая")).size(14.0));
+            seg(ui, m, &mut f.ghost, &str_items(&[("off", "Выключен"), ("ghost", "Под курсором"), ("fade", "Под курсором, щелчки насквозь"), ("away", "Пока курсор в стороне")]));
+            caption(
+                ui,
+                m,
+                match f.ghost.as_str() {
+                    "ghost" => "Под курсором капсула становится полупрозрачной, щелчки по ней работают. Зажмите Ctrl — она снова непрозрачная.",
+                    "fade" => "Под курсором капсула почти исчезает, а щелчки уходят в окно под ней. Зажмите Ctrl — капсула вернётся: её можно двигать и нажимать блоки.",
+                    "away" => "Капсула тусклая, пока курсор в стороне, и становится непрозрачной, когда вы на неё наводите.",
+                    _ => "Капсула всегда непрозрачная.",
+                },
+            );
+            if f.ghost_on() {
+                slider_row(ui, m, "Непрозрачность в тусклом состоянии", None, &mut f.ghost_opacity, 5.0..=90.0, 1.0, " %", true);
+            }
+        });
+    });
+}
+
+fn blocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    let tb = &mut app.cfg.taskbar;
+    section(ui, m, ic::LAYOUT, "Блоки ленты", Some("Общие для капсулы в панели задач и плавающей. Блоки без данных (нет видеокарты, нет датчиков мощности) скрываются сами"), |ui| {
+        let n = tb.sensors.len();
+        let mut swap = None;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for i in 0..n {
+            ui.horizontal(|ui| {
+                if icon_button(ui, ic::UP, "Выше", i > 0) {
+                    swap = Some((i, i - 1));
+                }
+                if icon_button(ui, ic::DOWN, "Ниже", i + 1 < n) {
+                    swap = Some((i, i + 1));
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new(sensor_label(tb.sensors[i].id)).size(14.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    switch(ui, m, &mut tb.sensors[i].visible, true);
+                });
+            });
+        }
+        if let Some((a, b)) = swap {
+            tb.sensors.swap(a, b);
+        }
+    });
+    section(ui, m, ic::CLOCK, "Время", Some("Главный пояс и список поясов — в планировщике, вкладка «Часовые пояса»"), |ui| {
+        switch_row(ui, m, "Дата", None, &mut tb.show_date);
+        switch_row(ui, m, "Секунды", None, &mut tb.show_seconds);
+        switch_row(ui, m, "12-часовой формат", None, &mut tb.hour12);
+    });
+    section(ui, m, ic::SENSORS, "Датчики", None, |ui| {
+        switch_row(ui, m, "Температуры", None, &mut tb.show_temps);
+        row(ui, m, "Микро-график CPU", None, |ui| {
+            seg(ui, m, &mut tb.cpu_graph, &str_items(&[("breakdown", "Раскладка"), ("spark", "График"), ("none", "Нет")]));
+        });
+        let th = &mut app.cfg.thresholds;
+        slider_row(ui, m, "Жёлтый с", None, &mut th.temp_warn, 50.0..=95.0, 1.0, " °C", true);
+        slider_row(ui, m, "Красный с", None, &mut th.temp_crit, 60.0..=110.0, 1.0, " °C", true);
+        if th.temp_crit < th.temp_warn {
+            th.temp_crit = th.temp_warn;
+        }
+    });
+}
+
+/// Строка источника: слово состояния справа, под названием — что это даёт или что делать.
+fn source_row(ui: &mut Ui, m: &M3, title: &str, ok: Option<bool>, works: &str, missing: &str) {
+    row(ui, m, title, Some(if ok == Some(false) { missing } else { works }), |ui| {
         let (word, color) = match ok {
-            Some(true) => (t("работает"), m3.good),
-            Some(false) => (t("нужно действие"), m3.warn),
-            None => ("…".to_string(), m3.on_surface_variant),
+            Some(true) => (t("работает"), m.good),
+            Some(false) => (t("нужно действие"), m.warn),
+            None => ("…".to_string(), m.on_surface_variant),
         };
-        ui.label(RichText::new(word).color(color));
+        ui.label(bold(word, 13.5).color(color));
     });
-    hint(ui, m3, if ok == Some(false) { missing } else { works });
 }
 
-fn sources_tab(ui: &mut Ui, app: &App, m3: &M3) {
-    let (m, _) = app.snapshot();
-    let s = m.as_ref().map(|m| &m.sensors);
-    hint(ui, m3, "Загрузка процессора и видеокарты, память, диск и сеть читаются из самой Windows и работают всегда. Ниже — источники, от которых зависят остальные показания.");
-    // Основной источник — LibreHardwareMonitor (бесплатный, открытый); AIDA64 — запасной, для тех, у кого она уже есть.
-    let works = match s {
-        Some(s) if s.lhm_wmi && s.aida => "Температура и мощность процессора приходят из LibreHardwareMonitor; чего в нём нет, дополняет AIDA64.",
-        Some(s) if s.aida && !s.lhm_wmi => "Температура и мощность процессора приходят из AIDA64. Бесплатная замена — LibreHardwareMonitor: если запустить его, данные будут браться из него.",
-        _ => "Температура и мощность процессора приходят из LibreHardwareMonitor.",
-    };
-    source_row(ui, m3, "Датчики процессора", s.map(|s| s.lhm), works, "Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor.");
-    if s.is_some_and(|s| !s.lhm_wmi) {
-        ui.horizontal(|ui| {
-            if ui.button(t("Скачать LibreHardwareMonitor")).on_hover_text(crate::platform::LHM_URL).clicked() {
-                crate::platform::open_url(crate::platform::LHM_URL);
-            }
-            ui.label(RichText::new(t("бесплатная программа с открытым кодом")).size(12.0).color(m3.on_surface_variant));
-        });
-        hint(ui, m3, "Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Material HUD подхватит датчики сам за несколько секунд.");
-    }
-    let gpu = m.as_ref().and_then(|m| m.gpu.as_ref());
-    match gpu {
-        Some(g) if g.vendor == "NVIDIA" => source_row(ui, m3, "Видеокарта NVIDIA", s.map(|s| s.nvml), "Загрузка, температура, мощность, вентилятор и видеопамять — из драйвера NVIDIA (NVML).", "Драйвер NVIDIA не отдаёт данные (NVML не найден): загрузка и видеопамять берутся из счётчиков Windows, температура и мощность — из AIDA64 / LibreHardwareMonitor."),
-        Some(g) => source_row(ui, m3, &format!("{} {}", t("Видеокарта"), g.vendor), Some(g.temp_c.is_some()), "Загрузка и видеопамять — из счётчиков Windows, температура и мощность — из AIDA64 / LibreHardwareMonitor.", "Загрузка и видеопамять есть (счётчики Windows). Для температуры и мощности запустите LibreHardwareMonitor или AIDA64."),
-        None if m.is_some() => hint(ui, m3, "Видеокарта не найдена — блок GPU скрыт."),
-        None => {}
-    }
-    source_row(ui, m3, "Права администратора", s.map(|s| s.elevated), "Приложение запущено от администратора.", "Без прав администратора не видна память защищённых процессов (dwm, csrss) и нельзя завершать чужие процессы. Всё остальное работает.");
+fn sources_page(ui: &mut Ui, app: &App, m: &M3) {
+    let (mt, _) = app.snapshot();
+    let s = mt.as_ref().map(|m| &m.sensors);
+    section(ui, m, ic::SENSORS, "Датчики", Some("Загрузка процессора и видеокарты, память, диск и сеть читаются из самой Windows и работают всегда. Ниже — источники, от которых зависят остальные показания"), |ui| {
+        // Основной источник — LibreHardwareMonitor (бесплатный, открытый); AIDA64 — запасной, для тех, у кого она уже есть.
+        let works = match s {
+            Some(s) if s.lhm_wmi && s.aida => "Температура и мощность процессора приходят из LibreHardwareMonitor; чего в нём нет, дополняет AIDA64.",
+            Some(s) if s.aida && !s.lhm_wmi => "Температура и мощность процессора приходят из AIDA64. Бесплатная замена — LibreHardwareMonitor: если запустить его, данные будут браться из него.",
+            _ => "Температура и мощность процессора приходят из LibreHardwareMonitor.",
+        };
+        source_row(ui, m, "Датчики процессора", s.map(|s| s.lhm), works, "Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor.");
+        if s.is_some_and(|s| !s.lhm_wmi) {
+            row(ui, m, "LibreHardwareMonitor", Some("Бесплатная программа с открытым кодом"), |ui| {
+                if ui.button(t("Скачать LibreHardwareMonitor")).on_hover_text(crate::platform::LHM_URL).clicked() {
+                    crate::platform::open_url(crate::platform::LHM_URL);
+                }
+            });
+            caption(ui, m, "Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Material HUD подхватит датчики сам за несколько секунд.");
+        }
+        let gpu = mt.as_ref().and_then(|m| m.gpu.as_ref());
+        match gpu {
+            Some(g) if g.vendor == "NVIDIA" => source_row(ui, m, "Видеокарта NVIDIA", s.map(|s| s.nvml), "Загрузка, температура, мощность, вентилятор и видеопамять — из драйвера NVIDIA (NVML).", "Драйвер NVIDIA не отдаёт данные (NVML не найден): загрузка и видеопамять берутся из счётчиков Windows, температура и мощность — из AIDA64 / LibreHardwareMonitor."),
+            Some(g) => source_row(ui, m, &format!("{} {}", t("Видеокарта"), g.vendor), Some(g.temp_c.is_some()), "Загрузка и видеопамять — из счётчиков Windows, температура и мощность — из AIDA64 / LibreHardwareMonitor.", "Загрузка и видеопамять есть (счётчики Windows). Для температуры и мощности запустите LibreHardwareMonitor или AIDA64."),
+            None if mt.is_some() => caption(ui, m, "Видеокарта не найдена — блок GPU скрыт."),
+            None => {}
+        }
+        source_row(ui, m, "Права администратора", s.map(|s| s.elevated), "Приложение запущено от администратора.", "Без прав администратора не видна память защищённых процессов (dwm, csrss) и нельзя завершать чужие процессы. Всё остальное работает.");
+    });
 }
 
-fn look_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
-    section(ui, "Цвет Material You");
-    hint(ui, m3, "Из одного цвета строится вся палитра карточек, монитора и планировщика. Текст капсулы следует теме панели задач Windows.");
-    ui.horizontal(|ui| {
-        for (name, hex) in SEEDS {
-            let color = egui::Color32::from_hex(hex).unwrap_or(m3.primary);
-            let (r, resp) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::click());
-            ui.painter().circle_filled(r.center(), 13.0, color);
-            if app.cfg.theme.seed.eq_ignore_ascii_case(hex) {
-                ui.painter().circle_stroke(r.center(), 16.0, egui::Stroke::new(2.0, m3.on_surface));
-            }
-            if resp.on_hover_text(name).clicked() {
-                app.cfg.theme.seed = hex.to_string();
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.label(t("Свой цвет, #RRGGBB"));
-        ui.add(egui::TextEdit::singleline(&mut app.cfg.theme.seed).desired_width(90.0));
-    });
-    // образцы ролей — видно, что получится
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        for c in [m3.primary, m3.tertiary, m3.secondary_container, m3.surface_container_high, m3.good, m3.warn, m3.bad] {
-            let (r, _) = ui.allocate_exact_size(vec2(46.0, 22.0), Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(6), c);
-        }
-    });
-    section(ui, "Шрифт капсулы");
-    ui.add(egui::Slider::new(&mut app.cfg.taskbar.font_size, 10.0..=18.0).step_by(0.5).text(t("Размер, px")));
-    ui.horizontal(|ui| {
-        ui.label(t("Семейство"));
-        ui.add(egui::TextEdit::singleline(&mut app.cfg.taskbar.font).desired_width(180.0));
-    });
-    hint(ui, m3, "Любой шрифт, установленный в Windows; если такого нет — Segoe UI.");
-}
-
-fn planner_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
-    section(ui, "Напоминания");
-    let n = &mut app.cfg.notifications;
-    ui.checkbox(&mut n.enabled, t("Напоминать о задачах со временем"));
-    ui.add_enabled(n.enabled, egui::Slider::new(&mut n.minutes_before, 0..=60).text(t("За сколько минут")));
-    section(ui, "Pomodoro");
-    let p = &mut app.cfg.pomodoro;
-    for prof in &crate::pomodoro::PROFILES {
-        ui.radio_value(&mut p.profile_id, prof.id.to_string(), format!("{} — {} / {} / {} {}", t(prof.name), prof.work, prof.short, prof.long, t("мин")));
-    }
-    ui.checkbox(&mut p.auto_start_breaks, t("Перерыв начинается сам"));
-    ui.checkbox(&mut p.auto_start_work, t("Фокус после перерыва начинается сам"));
-    ui.checkbox(&mut p.sound, t("Звук в конце фазы"));
-    ui.add_space(8.0);
-    if ui.button(t("Открыть планировщик")).clicked() {
-        app.open_planner(None);
-    }
-    hint(ui, m3, "Задачи, календарь и часовые пояса — в окне планировщика.");
-}
-
-fn system_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
-    section(ui, "Язык интерфейса");
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut app.cfg.system.language, "ru".to_string(), "Русский");
-        ui.selectable_value(&mut app.cfg.system.language, "en".to_string(), "English");
-    });
-    section(ui, "Запуск и опрос");
-    let mut auto = crate::platform::autostart_enabled();
-    if ui.checkbox(&mut auto, t("Автозапуск с Windows")).changed() {
-        let _ = crate::platform::set_autostart(auto);
-        app.sync_tray_autostart();
-    }
-    ui.add(egui::Slider::new(&mut app.cfg.system.interval_ms, 250..=5000).step_by(250.0).text(t("Период опроса датчиков, мс")));
-    hint(ui, m3, "Чем реже опрос, тем меньше нагрузка от самого монитора.");
-
-    section(ui, "Обновления");
-    ui.checkbox(&mut app.cfg.system.updates.check, t("Проверять новые версии"));
-    let st = update::state();
-    let status = if st.checking {
-        t("Проверяем…")
-    } else if let Some(e) = &st.error {
-        format!("{}: {e}", t("Не удалось проверить"))
-    } else {
-        match &st.latest {
-            Some(v) if st.newer => format!("{} {v}", t("Доступна версия")),
-            Some(_) => t("Установлена последняя версия"),
-            None => t("Проверка ещё не выполнялась"),
-        }
-    };
-    ui.label(format!("{} {} — {status}", t("Версия"), st.current));
-    ui.horizontal(|ui| {
-        if ui.add_enabled(!st.checking, egui::Button::new(t("Проверить сейчас"))).clicked() {
-            app.check_update_now();
-        }
-        if st.newer && ui.button(t("Открыть страницу версии")).clicked() {
-            crate::platform::open_url(st.url.as_deref().unwrap_or_default());
-        }
-    });
-    if !app.cfg.system.updates.skipped.is_empty() {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{}: {}", t("Пропущена версия"), app.cfg.system.updates.skipped)).color(m3.on_surface_variant));
-            if ui.small_button(t("Вернуть")).clicked() {
-                app.cfg.system.updates.skipped.clear();
+fn planner_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::CALENDAR, "Напоминания", Some("Задачи, календарь и часовые пояса — в окне планировщика"), |ui| {
+        let n = &mut app.cfg.notifications;
+        switch_row(ui, m, "Напоминать о задачах со временем", None, &mut n.enabled);
+        let mut minutes = n.minutes_before as f32;
+        slider_row(ui, m, "За сколько минут", None, &mut minutes, 0.0..=60.0, 1.0, &format!(" {}", t("мин")), n.enabled);
+        n.minutes_before = minutes as _;
+        row(ui, m, "Планировщик", None, |ui| {
+            if ui.button(t("Открыть планировщик")).clicked() {
+                app.open_planner(None);
             }
         });
-    }
-    hint(ui, m3, "Только уведомление: ничего не скачивается и не устанавливается. Запрос идёт на api.github.com, данные о вас не передаются.");
-
-    section(ui, "Файлы");
-    if ui.button(t("Открыть папку настроек")).clicked() {
-        let _ = std::process::Command::new("explorer").arg(crate::config::data_dir()).spawn();
-    }
+    });
+    section(ui, m, ic::CLOCK, "Pomodoro", Some("Щелчок по кольцу в капсуле — старт / пауза, колесо мыши — ± минуты"), |ui| {
+        let p = &mut app.cfg.pomodoro;
+        ui.spacing_mut().item_spacing.y = 6.0;
+        for prof in &crate::pomodoro::PROFILES {
+            ui.radio_value(&mut p.profile_id, prof.id.to_string(), format!("{} — {} / {} / {} {}", t(prof.name), prof.work, prof.short, prof.long, t("мин")));
+        }
+        ui.add_space(6.0);
+        switch_row(ui, m, "Перерыв начинается сам", None, &mut p.auto_start_breaks);
+        switch_row(ui, m, "Фокус после перерыва начинается сам", None, &mut p.auto_start_work);
+        switch_row(ui, m, "Звук в конце фазы", None, &mut p.sound);
+    });
 }
+
+fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::PALETTE, "Цвет Material You", Some("Из одного цвета строится вся палитра карточек, монитора и планировщика. Текст капсулы в панели задач следует теме Windows"), |ui| {
+        ui.horizontal(|ui| {
+            for (name, hex) in SEEDS {
+                let color = Color32::from_hex(hex).unwrap_or(m.primary);
+                let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                ui.painter().circle_filled(r.center(), 13.0, color);
+                if app.cfg.theme.seed.eq_ignore_ascii_case(hex) {
+                    ui.painter().circle_stroke(r.center(), 16.5, Stroke::new(2.0, m.on_surface));
+                }
+                if resp.on_hover_text(name).clicked() {
+                    app.cfg.theme.seed = hex.to_string();
+                }
+            }
+        });
+        row(ui, m, "Свой цвет", Some("#RRGGBB"), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.cfg.theme.seed).desired_width(90.0));
+        });
+        // образцы ролей — видно, что получится
+        ui.horizontal(|ui| {
+            for c in [m.primary, m.tertiary, m.secondary_container, m.surface_container_high, m.good, m.warn, m.bad] {
+                let (r, _) = ui.allocate_exact_size(vec2(46.0, 22.0), Sense::hover());
+                ui.painter().rect_filled(r, CornerRadius::same(6), c);
+            }
+        });
+    });
+    section(ui, m, ic::FONT, "Шрифт капсулы", Some("Любой шрифт, установленный в Windows; если такого нет — Segoe UI"), |ui| {
+        slider_row(ui, m, "Размер", None, &mut app.cfg.taskbar.font_size, 10.0..=18.0, 0.5, " px", true);
+        row(ui, m, "Семейство", None, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut app.cfg.taskbar.font).desired_width(200.0));
+        });
+    });
+}
+
+fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::POWER, "Запуск и опрос", None, |ui| {
+        let mut auto = crate::platform::autostart_enabled();
+        if switch_row(ui, m, "Автозапуск с Windows", None, &mut auto) {
+            let _ = crate::platform::set_autostart(auto);
+            app.sync_tray_autostart();
+        }
+        let mut ms = app.cfg.system.interval_ms as f32;
+        slider_row(ui, m, "Период опроса датчиков", Some("Чем реже опрос, тем меньше нагрузка от самого монитора"), &mut ms, 250.0..=5000.0, 250.0, &format!(" {}", t("мс")), true);
+        app.cfg.system.interval_ms = ms as _;
+    });
+    section(ui, m, ic::SYNC, "Обновления", Some("Только уведомление: ничего не скачивается и не устанавливается. Запрос идёт на api.github.com, данные о вас не передаются"), |ui| {
+        switch_row(ui, m, "Проверять новые версии", None, &mut app.cfg.system.updates.check);
+        let st = update::state();
+        let status = if st.checking {
+            t("Проверяем…")
+        } else if let Some(e) = &st.error {
+            format!("{}: {e}", t("Не удалось проверить"))
+        } else {
+            match &st.latest {
+                Some(v) if st.newer => format!("{} {v}", t("Доступна версия")),
+                Some(_) => t("Установлена последняя версия"),
+                None => t("Проверка ещё не выполнялась"),
+            }
+        };
+        let label = format!("{} {}", t("Версия"), st.current);
+        row(ui, m, &label, Some(&status), |ui| {
+            if st.newer && ui.button(t("Открыть страницу версии")).clicked() {
+                crate::platform::open_url(st.url.as_deref().unwrap_or_default());
+            }
+            if ui.add_enabled(!st.checking, Button::new(t("Проверить сейчас"))).clicked() {
+                app.check_update_now();
+            }
+        });
+        if !app.cfg.system.updates.skipped.is_empty() {
+            let label = format!("{}: {}", t("Пропущена версия"), app.cfg.system.updates.skipped);
+            row(ui, m, &label, None, |ui| {
+                if ui.button(t("Вернуть")).clicked() {
+                    app.cfg.system.updates.skipped.clear();
+                }
+            });
+        }
+    });
+    section(ui, m, ic::FOLDER, "Файлы", None, |ui| {
+        row(ui, m, "Папка настроек", Some("config.json, задачи, Pomodoro и журнал log.txt"), |ui| {
+            if ui.button(t("Открыть")).clicked() {
+                let _ = std::process::Command::new("explorer").arg(crate::config::data_dir()).spawn();
+            }
+        });
+    });
+}
+
+/* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Настройки Material HUD")).with_inner_size([860.0, 640.0]).with_min_inner_size([720.0, 480.0]);
+    let builder = ViewportBuilder::default().with_title(t("Настройки Material HUD")).with_inner_size([960.0, 700.0]).with_min_inner_size([760.0, 480.0]);
     ctx.show_viewport_immediate(ViewportId::from_hash_of("settings"), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             *open = false;
         }
-        let m3 = app.m3().clone();
+        let m = app.m3().clone();
         let mut tab = app.settings_tab.clone();
         if !TABS.contains(&tab.as_str()) {
             tab = "taskbar".into();
         }
-        egui::Panel::left("settings-menu").exact_size(210.0).resizable(false).frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(8)).show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-            for (id, label) in [("taskbar", "Панель задач"), ("sources", "Источники данных"), ("look", "Внешний вид"), ("planner", "Планировщик и Pomodoro"), ("system", "Система и обновления")] {
-                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                let active = tab == id;
-                let fg = if active {
-                    ui.painter().rect_filled(rect, CornerRadius::same(10), m3.secondary_container);
-                    m3.on_secondary_container
-                } else {
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(m3.on_surface, 0.06));
-                    }
-                    m3.on_surface
-                };
-                ui.painter().text(pos2(rect.min.x + 12.0, rect.center().y), egui::Align2::LEFT_CENTER, t(label), egui::FontId::proportional(13.5), fg);
-                if resp.clicked() {
-                    tab = id.to_string();
-                }
+        egui::Panel::left("settings-menu")
+            .exact_size(212.0)
+            .resizable(false)
+            .frame(Frame::new().fill(m.surface_container).inner_margin(Margin { left: 10, right: 10, top: 14, bottom: 12 }))
+            .show(ui, |ui| rail(ui, app, &mut tab, &m));
+        egui::CentralPanel::default().frame(Frame::new().fill(m.surface)).show(ui, |ui| {
+            let mut area = ScrollArea::vertical().auto_shrink([false, false]);
+            // MHUD_SETTINGS_SCROLL=<px> — открыть раздел прокрученным (проверка снимком низа длинной страницы)
+            if let Some(off) = std::env::var("MHUD_SETTINGS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+                area = area.vertical_scroll_offset(off);
             }
-            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                ui.add_space(6.0);
+            area.show(ui, |ui| {
+                ui.add_space(22.0);
+                // содержимое не шире 820: поля по 18, место под полосу прокрутки
+                let avail = ui.available_width();
+                let w = (avail - 62.0).clamp(200.0, 820.0);
+                let pad = ((avail - w) / 2.0 - 13.0).max(18.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(format!("Material HUD {}", update::current())).size(11.5).color(m3.on_surface_variant));
+                    ui.add_space(pad);
+                    ui.vertical(|ui| {
+                        ui.set_width(w);
+                        ui.set_max_width(w);
+                        let title = PAGES.iter().find(|p| p.0 == tab).map(|p| p.3).unwrap_or_default();
+                        ui.label(RichText::new(t(title)).size(24.0));
+                        ui.add_space(12.0);
+                        match tab.as_str() {
+                            "floating" => floating_page(ui, app, &m),
+                            "blocks" => blocks_page(ui, app, &m),
+                            "sources" => sources_page(ui, app, &m),
+                            "planner" => planner_page(ui, app, &m),
+                            "look" => look_page(ui, app, &m),
+                            "system" => system_page(ui, app, &m),
+                            _ => taskbar_page(ui, app, &m),
+                        }
+                        ui.add_space(8.0);
+                    });
                 });
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(egui::Margin::symmetric(20, 12))).show(ui, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
-                match tab.as_str() {
-                    "sources" => sources_tab(ui, app, &m3),
-                    "look" => look_tab(ui, app, &m3),
-                    "planner" => planner_tab(ui, app, &m3),
-                    "system" => system_tab(ui, app, &m3),
-                    _ => taskbar_tab(ui, app, &m3),
-                }
-                ui.add_space(12.0);
-            });
-        });
         app.settings_tab = tab;
+    });
+}
+
+/// Меню разделов по группам; внизу — язык интерфейса и версия.
+fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
+    ui.spacing_mut().item_spacing.y = 4.0;
+    for (gi, (group, ids)) in GROUPS.iter().enumerate() {
+        if gi > 0 {
+            ui.add_space(10.0);
+        }
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.label(bold(t(group), 12.0).color(m.on_surface_variant));
+        });
+        for id in ids.iter() {
+            let Some(&(_, glyph, label, _)) = PAGES.iter().find(|p| p.0 == *id) else { continue };
+            let sel = tab == id;
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+            let col = if sel { m.on_secondary_container } else { m.on_surface_variant };
+            if sel {
+                ui.painter().rect_filled(r, CornerRadius::same(21), m.secondary_container);
+            } else if resp.hovered() {
+                ui.painter().rect_filled(r, CornerRadius::same(21), m.surface_container_high);
+            }
+            ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::CENTER_CENTER, glyph, FontId::new(17.0, fonts::icons()), col);
+            let font = if sel { FontId::new(14.0, fonts::ui_bold()) } else { FontId::proportional(14.0) };
+            ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, t(label), font, if sel { col } else { m.on_surface });
+            if resp.clicked() {
+                *tab = id.to_string();
+            }
+        }
+    }
+    ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Material HUD {}", update::current())).size(12.0).color(m.on_surface_variant));
+        ui.add_space(4.0);
+        // язык интерфейса — здесь, на виду в любом разделе
+        ui.horizontal(|ui| {
+            ui.add_space((ui.available_width() - 96.0).max(0.0) / 2.0);
+            icon(ui, ic::GLOBE, 16.0, m.on_surface_variant);
+            seg(ui, m, &mut app.cfg.system.language, &[("ru".into(), "RU".into()), ("en".into(), "EN".into())]);
+        });
     });
 }

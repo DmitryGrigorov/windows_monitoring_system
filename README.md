@@ -19,6 +19,8 @@ No WebView, no Node.js: one small exe (about 8 MB), one process.
   split, a month calendar with today's tasks. A card can be pinned.
 - **Floating capsule** (optional, tray menu or settings): the same blocks in a pill on top of all
   windows, dragged anywhere with the mouse, with the same cards; hidden while a full-screen game runs.
+  Ghost mode dims it under the cursor (optionally letting clicks through to the window beneath) or
+  while the cursor is away; hold Ctrl to bring it back.
 
 ![Floating capsule with a card](docs/floating-card-en.png)
 

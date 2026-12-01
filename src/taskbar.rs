@@ -30,7 +30,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, INPUT, INPUT_MOUSE, VK_CONTROL, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
@@ -166,6 +166,37 @@ pub fn set_floating(hwnd: isize) {
 }
 
 static FLOATING: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Режим призрака плавающей капсулы включён: поток `taskbar` каждые 50 мс смотрит, над ней ли курсор и
+/// зажат ли Ctrl, и будит кадр только при изменении. Своё окно этого не знает: в режиме `fade` оно
+/// пропускает мышь насквозь, а клавиатурный фокус у него не бывает.
+pub fn set_ghost_watch(on: bool) {
+    GHOST_WATCH.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// (курсор над плавающей капсулой, зажат Ctrl) — по последнему опросу потока `taskbar`.
+pub fn ghost_input() -> (bool, bool) {
+    let g = GHOST.load(std::sync::atomic::Ordering::Relaxed);
+    (g & 1 != 0, g & 2 != 0)
+}
+
+static GHOST_WATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GHOST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+fn poll_ghost(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let floating = FLOATING.load(Relaxed);
+    let now = if GHOST_WATCH.load(Relaxed) && floating != 0 {
+        let over = rect_of(HWND(floating as *mut _)).is_some_and(cursor_on);
+        let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000 != 0;
+        over as u8 | (ctrl as u8) << 1
+    } else {
+        0
+    };
+    if GHOST.swap(now, Relaxed) != now {
+        ctx.request_repaint();
+    }
+}
 
 /// Нажата левая или правая кнопка мыши (для закрытия карточки щелчком в стороне).
 pub fn mouse_pressed() -> bool {
@@ -473,8 +504,9 @@ pub fn spawn(band: isize, ctx: egui::Context) {
                             last_other = fg.0 as isize;
                         }
                     }
+                    poll_ghost(&ctx);
                     let card = with(|s| s.card);
-                    let card_open = card != 0 && unsafe { IsWindowVisible(HWND(card as *mut _)) }.as_bool();
+                    let card_open =card != 0 && unsafe { IsWindowVisible(HWND(card as *mut _)) }.as_bool();
                     if !card_open {
                         card_since = None;
                     }

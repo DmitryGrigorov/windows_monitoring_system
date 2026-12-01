@@ -1016,6 +1016,7 @@ impl App {
     /// Перетаскивается мышью (порог 4 px, иначе это щелчок по блоку), место запоминается.
     /// Прячется при полноэкранном приложении.
     fn floating_ui(&mut self, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
+        taskbar::set_ghost_watch(self.cfg.floating.enabled && self.cfg.floating.ghost_on());
         if !self.cfg.floating.enabled || tb.fullscreen {
             if self.float_hwnd != 0 {
                 if matches!(self.card.as_ref().map(|c| c.origin), Some(Origin::Floating(_))) {
@@ -1054,8 +1055,24 @@ impl App {
                 }
             }
         }
+        // Режим призрака. Где курсор и зажат ли Ctrl, опрашивает поток `taskbar` (в режиме `fade` окно
+        // пропускает мышь и само ничего не знает о курсоре), кадр он будит только при изменении.
+        let fl = &self.cfg.floating;
+        let (over, ctrl) = taskbar::ghost_input();
+        let own_card = self.card.as_ref().is_some_and(|c| matches!(c.origin, Origin::Floating(_)));
+        let dim = self.float_drag.is_none()
+            && match fl.ghost.as_str() {
+                "ghost" | "fade" => over && !ctrl,
+                "away" => !over && !ctrl && !own_card,
+                _ => false,
+            };
+        // в режиме `fade` щелчки уходят в окно под капсулой; с зажатым Ctrl её можно двигать и нажимать
+        let passthrough = fl.ghost == "fade" && !ctrl;
+        let fade = ctx.animate_value_with_time(egui::Id::unique("floating-ghost"), if dim { fl.ghost_opacity / 100.0 } else { 1.0 }, 0.15);
         let builder = ViewportBuilder::default()
             .with_title(FLOAT_TITLE)
+            // egui шлёт окну команду только при изменении — не каждый кадр
+            .with_mouse_passthrough(passthrough)
             .with_transparent(true)
             .with_decorations(false)
             .with_taskbar(false)
@@ -1078,7 +1095,8 @@ impl App {
         ctx.show_viewport_immediate(ViewportId::from_hash_of("floating"), builder, |ui, _class| {
             let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
             let r = CornerRadius::same((scene.size.y / 2.0).min(255.0) as u8);
-            let p = ui.painter().clone();
+            let mut p = ui.painter().clone();
+            p.set_opacity(fade);
             p.add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) }.as_shape(pill, r));
             p.rect_filled(pill, r, alpha(m3.surface_container_high, opacity));
             p.rect_stroke(pill, r, egui::Stroke::new(1.0, alpha(m3.outline_variant, 0.6 * opacity)), egui::StrokeKind::Inside);

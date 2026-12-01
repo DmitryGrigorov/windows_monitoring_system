@@ -149,11 +149,24 @@ pub struct Floating {
     pub y: Option<f32>,
     /// Непрозрачность подложки, %.
     pub opacity: f32,
+    /// Режим призрака: `off`; `ghost` — под курсором полупрозрачная, щелчки работают; `fade` — под курсором
+    /// почти исчезает и пропускает щелчки в окно под ней (Ctrl возвращает); `away` — тусклая, пока курсор в стороне.
+    pub ghost: String,
+    /// Непрозрачность капсулы в тусклом состоянии, %.
+    pub ghost_opacity: f32,
 }
 
 impl Default for Floating {
     fn default() -> Self {
-        Self { enabled: false, x: None, y: None, opacity: 92.0 }
+        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0 }
+    }
+}
+
+impl Floating {
+    pub const GHOST_MODES: [&str; 4] = ["off", "ghost", "fade", "away"];
+
+    pub fn ghost_on(&self) -> bool {
+        self.ghost != "off"
     }
 }
 
@@ -289,6 +302,10 @@ impl AppConfig {
         }
         cfg.notifications.minutes_before = cfg.notifications.minutes_before.clamp(0, 120);
         cfg.floating.opacity = cfg.floating.opacity.clamp(30.0, 100.0);
+        cfg.floating.ghost_opacity = cfg.floating.ghost_opacity.clamp(5.0, 90.0);
+        if !Floating::GHOST_MODES.contains(&cfg.floating.ghost.as_str()) {
+            cfg.floating.ghost = "off".into();
+        }
         Ok(cfg)
     }
 
