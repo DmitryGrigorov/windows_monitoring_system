@@ -50,6 +50,10 @@ pub enum NoticeKind {
     Task(u64),
     /// Сообщение Pomodoro — закрывается само.
     Pomo,
+    /// Вышла новая версия (её номер).
+    Update(String),
+    /// Нет источника датчиков процессора — предложение скачать LibreHardwareMonitor.
+    Sensors,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +69,11 @@ pub enum NoticeAction {
     Dismiss(usize),
     Done(usize),
     Snooze(usize),
+    /// Открыть страницу новой версии / больше не напоминать об этой версии.
+    OpenUpdate(usize),
+    SkipUpdate(usize),
+    /// Открыть страницу загрузки LibreHardwareMonitor.
+    GetSensors(usize),
 }
 
 const CARD_W: f32 = 340.0;
@@ -105,16 +114,28 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
         if resp.clicked() {
             action = Some(NoticeAction::Dismiss(i));
         }
-        if let NoticeKind::Task(_) = n.kind {
+        let buttons = match n.kind {
+            NoticeKind::Task(_) => vec![(t("Готово"), 0), (t("Отложить на 10 минут"), 1)],
+            NoticeKind::Update(_) => vec![(t("Что нового"), 2), (t("Пропустить версию"), 3)],
+            NoticeKind::Sensors => vec![(t("Скачать LibreHardwareMonitor"), 4)],
+            NoticeKind::Pomo => vec![],
+        };
+        {
             let mut x = r.min.x + 24.0;
-            for (label, act) in [(t("Готово"), 0), (t("Отложить на 10 минут"), 1)] {
+            for (label, act) in buttons {
                 let w = p.layout_no_wrap(label.clone(), FontId::proportional(12.5), Color32::WHITE).size().x + 24.0;
                 let b = Rect::from_min_size(pos2(x, r.max.y - 38.0), vec2(w, 28.0));
                 let resp = ui.interact(b, ui.scope_id().with(("b", i, act)), Sense::click());
                 p.rect_stroke(b, CornerRadius::same(14), Stroke::new(1.0, if resp.hovered() { m3.primary } else { m3.outline }), StrokeKind::Inside);
                 p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), m3.on_surface);
                 if resp.clicked() {
-                    action = Some(if act == 0 { NoticeAction::Done(i) } else { NoticeAction::Snooze(i) });
+                    action = Some(match act {
+                        0 => NoticeAction::Done(i),
+                        1 => NoticeAction::Snooze(i),
+                        2 => NoticeAction::OpenUpdate(i),
+                        4 => NoticeAction::GetSensors(i),
+                        _ => NoticeAction::SkipUpdate(i),
+                    });
                 }
                 x += w + 8.0;
             }

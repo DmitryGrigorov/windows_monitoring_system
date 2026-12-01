@@ -36,12 +36,31 @@ pub struct System {
     pub language: String,
     /// Период опроса метрик.
     pub interval_ms: u64,
+    pub updates: Updates,
+    /// Подсказка «нет датчиков процессора — скачайте LibreHardwareMonitor» уже показана (один раз).
+    pub sensors_hint_shown: bool,
+}
+
+/// Проверка новой версии.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Updates {
+    /// Проверять автоматически (через минуту после старта и каждые 6 часов).
+    pub check: bool,
+    /// Версия, о которой больше не напоминать.
+    pub skipped: String,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Self { check: true, skipped: String::new() }
+    }
 }
 
 impl Default for System {
     fn default() -> Self {
         // По умолчанию русский, как в версии на Tauri; язык Windows не используется (так просил автор).
-        Self { language: "ru".into(), interval_ms: 1000 }
+        Self { language: "ru".into(), interval_ms: 1000, updates: Updates::default(), sensors_hint_shown: false }
     }
 }
 

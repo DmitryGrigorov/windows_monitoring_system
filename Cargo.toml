@@ -9,6 +9,8 @@ build = "build.rs"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.37"
 tray-icon = "0.27"
+# только проверка новой версии на GitHub; TLS — системный (как в шаблоне виджетов)
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 material-colors = "0.5"

@@ -10,6 +10,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 pub enum TrayAction {
     Monitor,
     Planner,
+    Update,
     Settings,
     Autostart,
     Quit,
@@ -20,6 +21,9 @@ pub struct Tray {
     menu: Menu,
     monitor: MenuItem,
     planner: MenuItem,
+    update: MenuItem,
+    /// Версия, о которой сообщает пункт обновления (пусто — «проверить обновления»).
+    update_version: String,
     settings: MenuItem,
     autostart: CheckMenuItem,
     quit: MenuItem,
@@ -38,11 +42,12 @@ impl Tray {
     pub fn new(ctx: egui::Context) -> Option<Self> {
         let monitor = MenuItem::with_id("monitor", t("Системный монитор"), true, None);
         let planner = MenuItem::with_id("planner", t("Планировщик"), true, None);
+        let update = MenuItem::with_id("update", t("Проверить обновления"), true, None);
         let settings = MenuItem::with_id("settings", t("Настройки…"), true, None);
         let autostart = CheckMenuItem::with_id("autostart", t("Автозапуск с Windows"), true, autostart_enabled(), None);
         let quit = MenuItem::with_id("quit", t("Выход"), true, None);
         let menu = Menu::new();
-        menu.append_items(&[&monitor, &planner, &settings, &PredefinedMenuItem::separator(), &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        menu.append_items(&[&monitor, &planner, &settings, &PredefinedMenuItem::separator(), &update, &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let (rgba, w, h) = icon_rgba(include_bytes!("../assets/tray.png"));
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
@@ -60,6 +65,7 @@ impl Tray {
             let a = match e.id().as_ref() {
                 "monitor" => TrayAction::Monitor,
                 "planner" => TrayAction::Planner,
+                "update" => TrayAction::Update,
                 "settings" => TrayAction::Settings,
                 "autostart" => TrayAction::Autostart,
                 "quit" => TrayAction::Quit,
@@ -75,7 +81,7 @@ impl Tray {
                 ctx.request_repaint();
             }
         }));
-        Some(Self { icon, menu, monitor, planner, settings, autostart, quit, rx, lang_en: None })
+        Some(Self { icon, menu, monitor, planner, update, update_version: String::new(), settings, autostart, quit, rx, lang_en: None })
     }
 
     pub fn set_autostart(&self, v: bool) {
@@ -90,10 +96,27 @@ impl Tray {
         self.lang_en = Some(en);
         self.monitor.set_text(t("Системный монитор"));
         self.planner.set_text(t("Планировщик"));
+        self.update.set_text(self.update_text());
         self.settings.set_text(t("Настройки…"));
         self.autostart.set_text(t("Автозапуск с Windows"));
         self.quit.set_text(t("Выход"));
         let _ = self.icon.set_tooltip(Some(t("Material HUD — системный монитор")));
+    }
+
+    fn update_text(&self) -> String {
+        if self.update_version.is_empty() {
+            t("Проверить обновления")
+        } else {
+            format!("{} {}", t("Доступна версия"), self.update_version)
+        }
+    }
+
+    /// Пункт обновления: «Доступна версия X» (открывает страницу релиза) или «Проверить обновления».
+    pub fn set_update(&mut self, version: &str) {
+        if self.update_version != version {
+            self.update_version = version.to_string();
+            self.update.set_text(self.update_text());
+        }
     }
 
     /// Меню трея у курсора — по правому щелчку на капсуле. Вызывать на главном потоке;
@@ -229,6 +252,20 @@ pub fn find_own_window(title: &str) -> isize {
         } else {
             0
         }
+    }
+}
+
+/// Официальная страница загрузки LibreHardwareMonitor (бесплатная программа, MPL-2.0).
+pub const LHM_URL: &str = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest";
+
+/// Открыть страницу в браузере по умолчанию. Только https: адрес приходит из сети.
+pub fn open_url(url: &str) {
+    if !url.starts_with("https://") {
+        return;
+    }
+    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
     }
 }
 

@@ -11,6 +11,7 @@ use crate::monitor::{self, MonitorUi};
 use crate::planner::{self, Notice, NoticeAction, NoticeKind, PlannerUi, PomoCmd};
 use crate::pomodoro;
 use crate::tasks;
+use crate::update;
 use crate::zones;
 use crate::procman;
 use crate::platform::{self, Tray, TrayAction};
@@ -194,6 +195,12 @@ pub struct App {
     tray_lang: String,
     open_settings: Arc<AtomicBool>,
     settings_open: bool,
+    /// Открытый раздел настроек.
+    pub settings_tab: String,
+    /// Проверка новой версии: настройка для потока, канал «проверить сейчас», о какой версии уже сообщили.
+    update_enabled: Arc<AtomicBool>,
+    update_tx: Sender<()>,
+    update_notified: String,
     card: Option<CardState>,
     hwnd: isize,
     last_content: egui::Vec2,
@@ -201,7 +208,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, settings: bool, monitor: Option<Option<String>>, filter: String, planner_tab: Option<Option<String>>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: Option<Option<String>>, monitor: Option<Option<String>>, filter: String, planner_tab: Option<Option<String>>) -> Self {
         let mut cfg = config::load();
         if let Some(Some(tab)) = &planner_tab {
             cfg.planner_tab = tab.clone();
@@ -228,6 +235,8 @@ impl App {
         }
         let tray = Tray::new(cc.egui_ctx.clone());
         let pomo = pomodoro::Store::load();
+        let update_enabled = Arc::new(AtomicBool::new(cfg.system.updates.check));
+        let update_tx = update::spawn(cc.egui_ctx.clone(), update_enabled.clone());
         let tasks = tasks::Store::load();
         let hwnd = platform::hwnd_of(cc);
         platform::fix_mouse_reenter(hwnd);
@@ -263,7 +272,11 @@ impl App {
             tray,
             tray_lang: String::new(),
             open_settings,
-            settings_open: settings,
+            settings_open: settings.is_some(),
+            settings_tab: settings.flatten().unwrap_or_else(|| "taskbar".into()),
+            update_enabled,
+            update_tx,
+            update_notified: String::new(),
             card: None,
             hwnd,
             last_content: egui::Vec2::ZERO,
@@ -308,6 +321,58 @@ impl App {
         }
         self.monitor_focus = self.monitor_open;
         self.monitor_open = true;
+    }
+
+    /// Сцена капсулы с текущими данными — для окна в панели задач и для Live Preview в настройках.
+    pub fn capsule_scene(&self, ctx: &egui::Context, tb: &taskbar::TaskbarState) -> view::Scene {
+        let s = self.shared.lock().unwrap();
+        let utc = chrono::Utc::now();
+        let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
+        let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
+        let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
+        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo })
+    }
+
+    pub fn sync_tray_autostart(&self) {
+        if let Some(tr) = &self.tray {
+            tr.set_autostart(platform::autostart_enabled());
+        }
+    }
+
+    pub fn check_update_now(&self) {
+        let _ = self.update_tx.send(());
+    }
+
+    /// Новая версия: пункт в меню трея и одна карточка на версию (пока её не пропустили).
+    fn sync_update(&mut self) {
+        let st = update::state();
+        let version = st.latest.clone().filter(|v| st.newer && *v != self.cfg.system.updates.skipped).unwrap_or_default();
+        if let Some(tr) = &mut self.tray {
+            tr.set_update(&version);
+        }
+        if !version.is_empty() && self.update_notified != version {
+            self.update_notified = version.clone();
+            let notes = st.notes.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{} {}", i18n::t("Сейчас установлена"), st.current));
+            self.notices.push(Notice { kind: NoticeKind::Update(version.clone()), title: format!("Material HUD {version} — {}", i18n::t("новая версия")), text: notes, at: Instant::now() });
+        }
+    }
+
+    /// Нет ни LibreHardwareMonitor, ни AIDA64: один раз за всё время предлагаем скачать
+    /// LibreHardwareMonitor. Не раньше чем через 20 с после старта — источник мог ещё не запуститься.
+    fn sync_sensors_hint(&mut self) {
+        if self.cfg.system.sensors_hint_shown || self.started.elapsed() < Duration::from_secs(20) {
+            return;
+        }
+        let missing = self.shared.lock().unwrap().metrics.as_ref().map(|m| !m.sensors.lhm);
+        match missing {
+            Some(true) => {
+                self.cfg.system.sensors_hint_shown = true;
+                self.notices.push(Notice { kind: NoticeKind::Sensors, title: i18n::t("Нет датчиков процессора"), text: i18n::t("Температуру и мощность даёт бесплатный LibreHardwareMonitor"), at: Instant::now() });
+            }
+            // источник есть — подсказка не нужна и в будущем: пользователь уже знает, откуда данные
+            Some(false) => self.cfg.system.sensors_hint_shown = true,
+            None => {}
+        }
     }
 
     pub fn tasks(&self) -> &tasks::Store {
@@ -469,7 +534,7 @@ impl App {
         }
         let task_of = |n: &Notice| match n.kind {
             NoticeKind::Task(id) => Some(id),
-            NoticeKind::Pomo => None,
+            _ => None,
         };
         match action {
             Some(NoticeAction::Dismiss(i)) if i < self.notices.len() => {
@@ -478,6 +543,22 @@ impl App {
             Some(NoticeAction::Done(i)) if i < self.notices.len() => {
                 if let Some(t) = task_of(&self.notices[i]).and_then(|id| self.tasks.get_mut(id)) {
                     t.done = true;
+                }
+                self.notices.remove(i);
+            }
+            Some(NoticeAction::OpenUpdate(i)) if i < self.notices.len() => {
+                platform::open_url(update::state().url.as_deref().unwrap_or_default());
+                self.notices.remove(i);
+            }
+            Some(NoticeAction::GetSensors(i)) if i < self.notices.len() => {
+                platform::open_url(platform::LHM_URL);
+                self.settings_tab = "sources".into();
+                self.settings_open = true;
+                self.notices.remove(i);
+            }
+            Some(NoticeAction::SkipUpdate(i)) if i < self.notices.len() => {
+                if let NoticeKind::Update(v) = &self.notices[i].kind {
+                    self.cfg.system.updates.skipped = v.clone();
                 }
                 self.notices.remove(i);
             }
@@ -498,11 +579,6 @@ impl App {
             self.procs_want = want;
             let _ = self.procs_tx.send(want);
         }
-    }
-
-    /// (датчики процессора, NVML) — для окна настроек; `None` до первого замера.
-    pub fn sensor_status(&self) -> Option<(bool, bool)> {
-        self.shared.lock().unwrap().metrics.as_ref().map(|m| (m.sensors.lhm, m.sensors.nvml))
     }
 
     /// Капсула следует теме панели задач; пересчёт только при смене темы или seed-цвета.
@@ -533,6 +609,7 @@ impl App {
                 let _ = self.tx.send(Cmd::Interval(self.cfg.system.interval_ms));
             }
             taskbar::set_opts(taskbar_opts(&self.cfg));
+            self.update_enabled.store(self.cfg.system.updates.check, Ordering::Relaxed);
             self.saved = self.cfg.clone();
             self.save_at = Some(Instant::now() + Duration::from_millis(400));
         }
@@ -551,6 +628,17 @@ impl App {
             match a {
                 TrayAction::Monitor => self.open_monitor(None),
                 TrayAction::Planner => self.open_planner(None),
+                TrayAction::Update => {
+                    let st = update::state();
+                    if st.newer {
+                        platform::open_url(st.url.as_deref().unwrap_or_default());
+                    } else {
+                        // результат виден в настройках, раздел «Система и обновления»
+                        self.check_update_now();
+                        self.settings_tab = "system".into();
+                        self.settings_open = true;
+                    }
+                }
                 TrayAction::Settings => self.settings_open = true,
                 TrayAction::Autostart => {
                     let _ = platform::set_autostart(!platform::autostart_enabled());
@@ -792,14 +880,7 @@ impl App {
     }
 
     fn capsule_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
-        let scene = {
-            let s = self.shared.lock().unwrap();
-            let utc = chrono::Utc::now();
-            let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
-            let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
-            let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
-            view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo })
-        };
+        let scene = self.capsule_scene(ctx, tb);
         // Размер окна задаёт поток `taskbar` (одним SetWindowPos вместе с позицией) — ему нужен
         // только размер содержимого. Никаких ViewportCommand::InnerSize отсюда.
         if scene.size != self.last_content {
@@ -868,6 +949,8 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray();
         self.watch_card(ctx);
+        self.sync_update();
+        self.sync_sensors_hint();
         self.tick_planner(ctx);
         self.sync_config();
         if self.save_at.is_some() {

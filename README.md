@@ -2,7 +2,7 @@
 
 A Windows 10/11 system monitor that lives in the taskbar — a native port of
 [Material HUD](https://github.com/DmitryGrigorov/windows_monitoring_system) to pure Rust + egui.
-No WebView, no Node.js: one small exe (about 5.5 MB), one process.
+No WebView, no Node.js: one small exe (about 8 MB), one process.
 
 ![Capsule in the taskbar](docs/capsule-en.png)
 
@@ -16,8 +16,11 @@ No WebView, no Node.js: one small exe (about 5.5 MB), one process.
   full-screen apps, survives an Explorer restart.
 - Metrics: CPU load / clock / temperature / power, GPU (NVML for NVIDIA; DXGI + Windows counters
   for AMD / Intel), RAM with memory pressure, disk and network throughput.
-- Sensor sources for CPU temperature and power: LibreHardwareMonitor (WMI) or AIDA64 shared
-  memory. Without a source those labels are hidden. AIDA64 is not bundled.
+- Sensor sources for CPU temperature and power: LibreHardwareMonitor (free, the recommended
+  one) or AIDA64 shared memory. Without a source those labels are hidden and the app offers
+  a link to the LibreHardwareMonitor download page. Nothing is bundled or downloaded by the app.
+- Settings window with a side menu and a live preview of the capsule; a new-version notice
+  (notification only, checks GitHub releases).
 - A card per block: click a block to see details — a two-minute graph, a core heat map and
   the processes that load the processor or memory, GPU memory and clocks, memory pressure,
   power split, a month calendar. A card can be pinned; with an auto-hiding taskbar the taskbar
@@ -39,12 +42,14 @@ No WebView, no Node.js: one small exe (about 5.5 MB), one process.
 
 ![Planner](docs/planner-pomodoro-en.png)
 
+![Settings](docs/settings-en.png)
+
 ![System monitor](docs/monitor-cpu-en.png)
 
 ## Not ported yet
 
 Per-process network traffic, CPU affinity and the process inspector, .ics subscriptions and
-holiday calendars, custom Pomodoro profiles and ambient sounds, full settings with a live preview, the new-version notice, FPS,
+holiday calendars, custom Pomodoro profiles and ambient sounds, FPS,
 the floating overlay, hotkeys, a vertical taskbar.
 
 ## Build

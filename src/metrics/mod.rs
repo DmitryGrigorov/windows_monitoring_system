@@ -256,6 +256,8 @@ impl Collector {
             power,
             sensors: SensorStatus {
                 lhm: self.lhm.available() || self.aida_ok,
+                lhm_wmi: self.lhm.available(),
+                aida: self.aida_ok,
                 nvml: self.gpu.has_nvml(),
                 elevated: self.elevated,
             },

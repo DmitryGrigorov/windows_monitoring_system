@@ -125,8 +125,12 @@ pub struct PowerMetrics {
 #[derive(Serialize, Clone, Default, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct SensorStatus {
-    /// LibreHardwareMonitor / OpenHardwareMonitor WMI provider detected.
+    /// A sensor source for the processor is present: LibreHardwareMonitor or AIDA64.
     pub lhm: bool,
+    /// LibreHardwareMonitor / OpenHardwareMonitor WMI provider answers (the preferred source).
+    pub lhm_wmi: bool,
+    /// AIDA64 shared memory is published (fills the gaps left by LibreHardwareMonitor).
+    pub aida: bool,
     pub nvml: bool,
     pub elevated: bool,
 }

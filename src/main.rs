@@ -19,6 +19,7 @@ mod taskbar;
 mod tasks;
 mod taskbar_layout;
 mod theme;
+mod update;
 mod view;
 mod zones;
 
@@ -79,8 +80,8 @@ fn main() -> eframe::Result {
         .with_position([-32000.0, -32000.0])
         .with_inner_size([400.0, 48.0])
         .with_icon(egui::IconData { rgba, width, height });
-    // --settings — сразу открыть окно настроек
-    let settings = args.iter().any(|a| a == "--settings");
+    // --settings [раздел] — сразу открыть окно настроек (taskbar, sources, look, planner, system)
+    let settings = args.iter().position(|a| a == "--settings").map(|i| args.get(i + 1).filter(|t| settings::TABS.contains(&t.as_str())).cloned());
     // --monitor [раздел] — сразу открыть Системный монитор (cpu, gpu, ram, net, disk, power, processes)
     let monitor = args.iter().position(|a| a == "--monitor").map(|i| args.get(i + 1).filter(|t| monitor::TABS.contains(&t.as_str())).cloned());
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
