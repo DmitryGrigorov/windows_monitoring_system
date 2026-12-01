@@ -10,43 +10,46 @@ No WebView, no Node.js: one small exe (about 8 MB), one process.
 
 ## What works
 
-- Capsule in the Windows taskbar: time with a quiet zone code, CPU, GPU, RAM, power, disk and
-  network blocks, optional dividers (also at the outer edges). Widths are reserved, so nothing jumps.
-- Placement in the free space of the taskbar (UI Automation), follows auto-hide, hides for
-  full-screen apps, survives an Explorer restart.
-- Metrics: CPU load / clock / temperature / power, GPU (NVML for NVIDIA; DXGI + Windows counters
-  for AMD / Intel), RAM with memory pressure, disk and network throughput.
-- Sensor sources for CPU temperature and power: LibreHardwareMonitor (free, the recommended
-  one) or AIDA64 shared memory. Without a source those labels are hidden and the app offers
-  a link to the LibreHardwareMonitor download page. Nothing is bundled or downloaded by the app.
-- Floating capsule (optional, tray menu or settings): the same blocks in a pill on top of all
-  windows, draggable, hidden while a full-screen game runs.
-- Settings window with a side menu and a live preview of the capsule; a new-version notice
-  (notification only, checks GitHub releases).
-- A card per block: click a block to see details — a two-minute graph, a core heat map and
-  the processes that load the processor or memory, GPU memory and clocks, memory pressure,
-  power split, a month calendar. A card can be pinned; with an auto-hiding taskbar the taskbar
-  stays up while a card is open.
-- Tray icon and menu (also on right-click on the capsule), single instance, autostart,
-  Russian / English.
+- **Capsule in the Windows taskbar**: time with a quiet zone code, a Pomodoro ring, CPU, GPU, RAM,
+  power, disk and network blocks, optional dividers. Widths are reserved, so nothing jumps. It sits in
+  the free space of the taskbar (UI Automation), follows auto-hide, hides for full-screen apps and
+  survives an Explorer restart.
+- **A card per block**: click a block for a two-minute graph and details — a core heat map and the
+  processes that load the processor or memory, GPU memory and clocks, memory pressure, the power
+  split, a month calendar with today's tasks. A card can be pinned.
+- **Floating capsule** (optional, tray menu or settings): the same blocks in a pill on top of all
+  windows, dragged anywhere with the mouse, with the same cards; hidden while a full-screen game runs.
 
-- System monitor window (double-click a block, the button on a card, or the tray menu): a rail
-  with live resources, a detailed page per resource and a process manager in the spirit of
-  htop — tree or flat list, CPU / RAM / VRAM per process, a column chooser, sorting, search and
-  filters (mine / system, active, using video memory), end task / end tree / close window,
-  priority.
-
-- Planner window: a calendar with tasks for each day and reminders, Pomodoro (ring in the
-  capsule: click to start / pause, wheel for ± minutes) and world clocks — the capsule shows
-  the main zone, the mouse wheel on the clock switches it.
+![Floating capsule with a card](docs/floating-card-en.png)
 
 ![Graphics card](docs/card-gpu-en.png) ![Power card](docs/card-power-en.png)
 
-![Planner](docs/planner-pomodoro-en.png)
+- **System monitor** (double-click a block, the button on a card, or the tray menu): a rail with live
+  resources, a page per resource and a process manager in the spirit of htop — tree or flat list,
+  CPU / RAM / VRAM per process, a column chooser, sorting, search and filters, end task / end tree /
+  close window, priority.
+
+![System monitor](docs/monitor-gpu-en.png)
+
+- **Planner**: a calendar with tasks for each day and reminders, Pomodoro (click the ring in the
+  capsule to start / pause, the mouse wheel for ± minutes) and world clocks — the capsule shows the
+  main zone, the mouse wheel on the clock switches it.
+
+![Planner](docs/planner-en.png)
+
+- **Settings** with a side menu and a live preview of the capsule; a new-version notice
+  (notification only, checks GitHub releases); tray icon and menu (also on right-click on the
+  capsule), single instance, autostart, Russian / English.
 
 ![Settings](docs/settings-en.png)
 
-![System monitor](docs/monitor-gpu-en.png)
+- **Sensors**: CPU load / clock / temperature / power, GPU (NVML for NVIDIA; DXGI + Windows counters
+  for AMD / Intel), RAM with memory pressure, disk and network throughput. CPU temperature and power
+  need LibreHardwareMonitor (free, recommended) or AIDA64 shared memory; without a source those
+  labels are hidden and the app offers a link to the LibreHardwareMonitor download page. Nothing is
+  bundled or downloaded by the app.
+- If the app stops unexpectedly (for example when the graphics driver resets during a game), it
+  restarts itself; `%APPDATA%\com.materialhud.native\log.txt` records why it stopped.
 
 ## Not ported yet
 
