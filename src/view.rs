@@ -13,7 +13,6 @@ use crate::i18n::t;
 use crate::metrics::model::Metrics;
 use crate::taskbar::TaskbarState;
 use crate::theme::{alpha, taskbar_fg, M3};
-use chrono::{DateTime, Local};
 use egui::epaint::{PathShape, PathStroke};
 use egui::{pos2, vec2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Shape, Vec2};
 use std::sync::Arc;
@@ -26,8 +25,25 @@ pub struct Input<'a> {
     pub cpu_hist: &'a [f32],
     pub power_hist: &'a [f32],
     pub tb: &'a TaskbarState,
-    pub now: DateTime<Local>,
+    /// Время в главном поясе виджета.
+    pub zone: &'a crate::zones::ZoneTime,
+    pub pomo: &'a Pomo,
 }
+
+/// Состояние Pomodoro для кольца в капсуле.
+#[derive(Clone, Debug, Default)]
+pub struct Pomo {
+    pub idle: bool,
+    pub running: bool,
+    pub is_break: bool,
+    /// 0..1.
+    pub progress: f32,
+    /// «24:15».
+    pub text: String,
+}
+
+/// Ширина кольца Pomodoro в блоке: щелчок по нему — старт / пауза, по остальному блоку — карточка.
+pub const POMO_RING: f32 = 22.0;
 
 pub struct Scene {
     pub shapes: Vec<Shape>,
@@ -195,7 +211,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
     // подписи скрыты. До первого замера считаем, что источник есть, — чтобы блок не прыгал.
     let cpu_sensors = m.is_none_or(|m| m.sensors.lhm || m.cpu.temp_c.is_some());
     Some(match id {
-        SensorId::Time => return None,
+        SensorId::Time | SensorId::Pomodoro => return None,
         SensorId::Cpu => {
             let mut bottom = vec![];
             if cfg.taskbar.show_temps && cpu_sensors {
@@ -296,12 +312,53 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
     })
 }
 
+/// Кольцо Pomodoro: покой — контур с ▶, фокус — primary, перерыв — tertiary, пауза — приглушено с ‖.
+fn pomo_ring(p: &Pomo, color: Color32, fg: Color32) -> Item {
+    let (size, r) = (POMO_RING, 9.0);
+    let (idle, running, progress) = (p.idle, p.running, p.progress);
+    Item {
+        size: vec2(size, size),
+        draw: Box::new(move |pos, out| {
+            let c = pos + vec2(size / 2.0, size / 2.0);
+            out.push(Shape::circle_stroke(c, r, egui::Stroke::new(2.2, if idle { alpha(fg, 0.35) } else { alpha(color, 0.25) })));
+            if !idle && progress > 0.0 {
+                let n = ((progress * 48.0).ceil() as usize).max(2);
+                let pts: Vec<Pos2> = (0..=n).map(|k| {
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * progress * k as f32 / n as f32;
+                    c + vec2(a.cos(), a.sin()) * r
+                }).collect();
+                out.push(Shape::Path(PathShape::line(pts, PathStroke::new(2.2, if running { color } else { alpha(color, 0.55) }))));
+            }
+            if running {
+                return; // состояние видно по цвету; значок появляется только когда таймер стоит
+            }
+            if idle {
+                out.push(Shape::convex_polygon(vec![c + vec2(-2.4, -3.8), c + vec2(3.8, 0.0), c + vec2(-2.4, 3.8)], fg, egui::Stroke::NONE));
+            } else {
+                for dx in [-2.8, 0.8] {
+                    out.push(Shape::rect_filled(Rect::from_min_size(c + vec2(dx, -3.5), vec2(2.0, 7.0)), CornerRadius::same(1), color));
+                }
+            }
+        }),
+    }
+}
+
+/// Блок Pomodoro: кольцо и время одной строкой. Подписи нет: значок показывает состояние, цвет — фазу.
+fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
+    let p = i.pomo;
+    let color = if p.is_break { i.m3.tertiary } else { i.m3.primary };
+    let text_color = if !p.idle && p.running { color } else { alpha(c.fg, 0.7) };
+    let items = vec![pomo_ring(p, color, c.fg), c.text(&p.text, c.top_size(), 600, text_color, 5.0, false)];
+    Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
+}
+
 /// Блок времени: «09:43 МСК» над датой; с секундами код пояса уходит во вторую строку.
 /// Код пояса — тихий текст, не плашка; названий городов в капсуле нет.
 fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let tb = &i.cfg.taskbar;
-    let time = fmt::time_text(&i.now, tb.hour12, tb.show_seconds);
-    let code = fmt::zone_code(&i.now);
+    let now = &i.zone.wall;
+    let time = fmt::time_text(now, tb.hour12, tb.show_seconds);
+    let code = i.zone.code.clone();
     let time_ch = if tb.hour12 && tb.show_seconds {
         11.0
     } else if tb.hour12 || tb.show_seconds {
@@ -314,7 +371,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     if one_line {
         let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, 0.0, false)];
         if tb.show_date {
-            items.push(c.text(&fmt::date_text(&i.now, false), c.em * 0.92, 400, dim, 0.0, false));
+            items.push(c.text(&fmt::date_text(now, false), c.em * 0.92, 400, dim, 0.0, false));
         }
         return Cell { top: Line { items, gap: 8.0, height: c.em * LINE_K }, bottom: None, min_w: 0.0, spread: false };
     }
@@ -326,7 +383,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     }
     let mut bottom = vec![];
     if tb.show_date {
-        bottom.push(c.text(&fmt::date_text(&i.now, badge), c.em * 0.92, 400, dim, 0.0, false));
+        bottom.push(c.text(&fmt::date_text(now, badge), c.em * 0.92, 400, dim, 0.0, false));
     }
     if badge {
         // ширина зарезервирована: коды поясов разной длины
@@ -352,6 +409,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     for slot in tb.sensors.iter().filter(|s| s.visible) {
         let cell = match slot.id {
             SensorId::Time => Some(time_cell(&c, i, one_line)),
+            SensorId::Pomodoro => Some(pomo_cell(&c, i)),
             id => sensor_cell(&c, id, i),
         };
         if let Some(cell) = cell {

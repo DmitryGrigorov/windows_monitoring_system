@@ -9,14 +9,18 @@ mod format;
 mod i18n;
 mod metrics;
 mod monitor;
+mod planner;
 mod platform;
+mod pomodoro;
 mod procman;
 mod procs;
 mod settings;
 mod taskbar;
+mod tasks;
 mod taskbar_layout;
 mod theme;
 mod view;
+mod zones;
 
 /// `--dump-metrics <файл>` — два замера с паузой в секунду, второй пишется в файл как JSON.
 /// Для проверки сборщика без окна; не требует единственного экземпляра.
@@ -80,7 +84,9 @@ fn main() -> eframe::Result {
     // --monitor [раздел] — сразу открыть Системный монитор (cpu, gpu, ram, net, disk, power, processes)
     let monitor = args.iter().position(|a| a == "--monitor").map(|i| args.get(i + 1).filter(|t| monitor::TABS.contains(&t.as_str())).cloned());
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
+    // --planner [вкладка] — сразу открыть планировщик (calendar, pomodoro, zones)
+    let planner_tab = args.iter().position(|a| a == "--planner").map(|i| args.get(i + 1).filter(|t| planner::TABS.contains(&t.as_str())).cloned());
     // --filter <текст> — начальный фильтр списка процессов (для проверок)
     let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
-    eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter)))))
+    eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))))
 }

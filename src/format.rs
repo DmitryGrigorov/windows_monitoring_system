@@ -31,7 +31,7 @@ pub fn temp(c: Option<f32>) -> String {
     }
 }
 
-pub fn time_text(now: &DateTime<Local>, hour12: bool, seconds: bool) -> String {
+pub fn time_text(now: &(impl Timelike + ?Sized), hour12: bool, seconds: bool) -> String {
     let (h, m, s) = (now.hour(), now.minute(), now.second());
     let sec = if seconds { format!(":{s:02}") } else { String::new() };
     if hour12 {
@@ -48,7 +48,7 @@ const MON_RU: [&str; 12] = ["янв.", "февр.", "мар.", "апр.", "ма�
 const MON_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// «вс, 29 нояб.» / «Sun, Nov 29»; `short` — «вс, 29» (когда в строке даты ещё и код пояса).
-pub fn date_text(now: &DateTime<Local>, short: bool) -> String {
+pub fn date_text(now: &impl Datelike, short: bool) -> String {
     let wd = now.weekday().num_days_from_monday() as usize;
     let mon = now.month0() as usize;
     let day = now.day();
@@ -162,7 +162,7 @@ const MON_NOM_RU: [&str; 12] = ["Январь", "Февраль", "Март", "�
 const MON_LONG_EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// «Воскресенье, 29 ноября» / «Sunday, November 29».
-pub fn long_date(now: &DateTime<Local>) -> String {
+pub fn long_date(now: &impl Datelike) -> String {
     let wd = now.weekday().num_days_from_monday() as usize;
     let mon = now.month0() as usize;
     if is_en() {
@@ -200,7 +200,7 @@ mod tests {
 
     #[test]
     fn speeds() {
-        crate::i18n::set_lang("en");
+        let _lang = crate::i18n::lock_lang("en");
         assert_eq!(speed(0.0), "0\u{a0}B/s");
         assert_eq!(speed(25.0 * 1024.0), "25\u{a0}KB/s");
         assert_eq!(speed(3.25 * MB), "3.2\u{a0}MB/s");

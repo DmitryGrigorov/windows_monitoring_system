@@ -123,6 +123,13 @@ pub fn set_card(hwnd: isize) {
     with(|s| s.card = hwnd);
 }
 
+/// Окну-спутнику (напоминания) — те же стили, что у капсулы: без активации, без владельца, без кнопок заголовка.
+pub fn make_tool_window(hwnd: isize) {
+    if hwnd != 0 {
+        attach(HWND(hwnd as *mut _));
+    }
+}
+
 /// (капсула, рабочая область монитора) в физических пикселях: `[left, top, right, bottom]`.
 pub fn geometry() -> ([i32; 4], [i32; 4]) {
     let a = |r: RECT| [r.left, r.top, r.right, r.bottom];

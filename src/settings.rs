@@ -12,6 +12,7 @@ use egui::{RichText, ViewportBuilder, ViewportId};
 fn sensor_label(id: SensorId) -> String {
     match id {
         SensorId::Time => t("Время"),
+        SensorId::Pomodoro => "Pomodoro".into(),
         SensorId::Cpu => "CPU".into(),
         SensorId::Gpu => "GPU".into(),
         SensorId::Ram => "RAM".into(),

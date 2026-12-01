@@ -9,6 +9,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIc
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     Monitor,
+    Planner,
     Settings,
     Autostart,
     Quit,
@@ -18,6 +19,7 @@ pub struct Tray {
     icon: TrayIcon,
     menu: Menu,
     monitor: MenuItem,
+    planner: MenuItem,
     settings: MenuItem,
     autostart: CheckMenuItem,
     quit: MenuItem,
@@ -35,11 +37,12 @@ impl Tray {
     /// Создаётся после старта цикла событий (на главном потоке).
     pub fn new(ctx: egui::Context) -> Option<Self> {
         let monitor = MenuItem::with_id("monitor", t("Системный монитор"), true, None);
+        let planner = MenuItem::with_id("planner", t("Планировщик"), true, None);
         let settings = MenuItem::with_id("settings", t("Настройки…"), true, None);
         let autostart = CheckMenuItem::with_id("autostart", t("Автозапуск с Windows"), true, autostart_enabled(), None);
         let quit = MenuItem::with_id("quit", t("Выход"), true, None);
         let menu = Menu::new();
-        menu.append_items(&[&monitor, &settings, &PredefinedMenuItem::separator(), &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
+        menu.append_items(&[&monitor, &planner, &settings, &PredefinedMenuItem::separator(), &autostart, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let (rgba, w, h) = icon_rgba(include_bytes!("../assets/tray.png"));
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
@@ -56,6 +59,7 @@ impl Tray {
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             let a = match e.id().as_ref() {
                 "monitor" => TrayAction::Monitor,
+                "planner" => TrayAction::Planner,
                 "settings" => TrayAction::Settings,
                 "autostart" => TrayAction::Autostart,
                 "quit" => TrayAction::Quit,
@@ -71,7 +75,7 @@ impl Tray {
                 ctx.request_repaint();
             }
         }));
-        Some(Self { icon, menu, monitor, settings, autostart, quit, rx, lang_en: None })
+        Some(Self { icon, menu, monitor, planner, settings, autostart, quit, rx, lang_en: None })
     }
 
     pub fn set_autostart(&self, v: bool) {
@@ -85,6 +89,7 @@ impl Tray {
         }
         self.lang_en = Some(en);
         self.monitor.set_text(t("Системный монитор"));
+        self.planner.set_text(t("Планировщик"));
         self.settings.set_text(t("Настройки…"));
         self.autostart.set_text(t("Автозапуск с Windows"));
         self.quit.set_text(t("Выход"));
@@ -224,6 +229,13 @@ pub fn find_own_window(title: &str) -> isize {
         } else {
             0
         }
+    }
+}
+
+/// Короткий системный звук: конец фазы Pomodoro, напоминание.
+pub fn chime() {
+    unsafe {
+        let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK);
     }
 }
 

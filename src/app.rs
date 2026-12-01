@@ -8,6 +8,10 @@ use crate::i18n;
 use crate::metrics::model::Metrics;
 use crate::metrics::Collector;
 use crate::monitor::{self, MonitorUi};
+use crate::planner::{self, Notice, NoticeAction, NoticeKind, PlannerUi, PomoCmd};
+use crate::pomodoro;
+use crate::tasks;
+use crate::zones;
 use crate::procman;
 use crate::platform::{self, Tray, TrayAction};
 use crate::procs::{self, By, Row, Top};
@@ -144,7 +148,7 @@ fn tab_of(kind: SensorId) -> &'static str {
         SensorId::Net => "net",
         SensorId::Disk => "disk",
         SensorId::Power => "power",
-        SensorId::Time => "processes",
+        SensorId::Time | SensorId::Pomodoro => "processes",
     }
 }
 
@@ -172,6 +176,17 @@ pub struct App {
     monitor_open: bool,
     /// Окно монитора нужно вывести вперёд (его открыли повторно).
     monitor_focus: bool,
+    /// Pomodoro (состояние и история) и задачи планировщика; пишутся на диск при изменении.
+    pomo: pomodoro::Store,
+    pomo_saved: pomodoro::State,
+    tasks: tasks::Store,
+    tasks_saved: tasks::Store,
+    planner: PlannerUi,
+    planner_open: bool,
+    planner_focus: bool,
+    /// Карточки напоминаний (новые в конце) и HWND их окна (0 — окна нет).
+    notices: Vec<Notice>,
+    notify_hwnd: isize,
     m3: M3,
     m3_key: String,
     fonts_family: String,
@@ -186,8 +201,11 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, settings: bool, monitor: Option<Option<String>>, filter: String) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, settings: bool, monitor: Option<Option<String>>, filter: String, planner_tab: Option<Option<String>>) -> Self {
         let mut cfg = config::load();
+        if let Some(Some(tab)) = &planner_tab {
+            cfg.planner_tab = tab.clone();
+        }
         if let Some(Some(tab)) = &monitor {
             cfg.monitor.tab = tab.clone();
         }
@@ -209,6 +227,8 @@ impl App {
             });
         }
         let tray = Tray::new(cc.egui_ctx.clone());
+        let pomo = pomodoro::Store::load();
+        let tasks = tasks::Store::load();
         let hwnd = platform::hwnd_of(cc);
         platform::fix_mouse_reenter(hwnd);
         taskbar::set_opts(taskbar_opts(&cfg));
@@ -231,6 +251,15 @@ impl App {
             monitor: MonitorUi::with_filter(filter),
             monitor_open: monitor.is_some(),
             monitor_focus: false,
+            pomo_saved: pomo.state.clone(),
+            pomo,
+            tasks_saved: tasks.clone(),
+            tasks,
+            planner: PlannerUi::default(),
+            planner_open: planner_tab.is_some(),
+            planner_focus: false,
+            notices: vec![],
+            notify_hwnd: 0,
             tray,
             tray_lang: String::new(),
             open_settings,
@@ -279,6 +308,187 @@ impl App {
         }
         self.monitor_focus = self.monitor_open;
         self.monitor_open = true;
+    }
+
+    pub fn tasks(&self) -> &tasks::Store {
+        &self.tasks
+    }
+
+    pub fn tasks_mut(&mut self) -> &mut tasks::Store {
+        &mut self.tasks
+    }
+
+    pub fn pomo(&self) -> &pomodoro::Store {
+        &self.pomo
+    }
+
+    pub fn take_planner(&mut self) -> PlannerUi {
+        std::mem::take(&mut self.planner)
+    }
+
+    pub fn put_planner(&mut self, p: PlannerUi) {
+        self.planner = p;
+    }
+
+    /// Открыть планировщик (на вкладке `tab`, если она задана) и вывести окно вперёд.
+    pub fn open_planner(&mut self, tab: Option<&str>) {
+        if let Some(tab) = tab {
+            self.cfg.planner_tab = tab.to_string();
+        }
+        self.planner_focus = self.planner_open;
+        self.planner_open = true;
+    }
+
+    /// «3 сессии · 75 мин фокуса» за сегодня.
+    pub fn pomo_today(&self) -> String {
+        let midnight = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|d| d.and_local_timezone(chrono::Local).single()).map(|d| d.timestamp_millis()).unwrap_or(0);
+        let (n, min) = self.pomo.stats_since(midnight);
+        format!("{}: {n} · {min} {}", i18n::t("Сессий фокуса"), i18n::t("мин"))
+    }
+
+    /// Команда Pomodoro из капсулы, карточки или планировщика.
+    pub fn pomo_cmd(&mut self, cmd: PomoCmd) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let cfg = self.cfg.pomodoro.clone();
+        let event = match cmd {
+            PomoCmd::Toggle => {
+                self.pomo.state.toggle(&cfg, now);
+                None
+            }
+            PomoCmd::Reset => {
+                self.pomo.state.reset();
+                None
+            }
+            PomoCmd::Plus => {
+                self.pomo.state.adjust(true, now);
+                None
+            }
+            PomoCmd::Minus => {
+                self.pomo.state.adjust(false, now);
+                None
+            }
+            // пропуск фазы: следующая начинается, но незаконченный фокус в историю не идёт
+            PomoCmd::Skip => self.pomo.state.advance(&cfg, now, false, &mut self.pomo.history),
+        };
+        // о пропуске сообщать незачем — пользователь сам нажал кнопку
+        let _ = event;
+    }
+
+    fn pomo_event(&mut self, ev: pomodoro::Event) {
+        let p = pomodoro::profile(&self.cfg.pomodoro.profile_id);
+        let (title, text) = match ev {
+            pomodoro::Event::WorkDone(next) => (i18n::t("Фокус завершён"), format!("{} · {} {}", i18n::t(next.label()), if next == pomodoro::Phase::Long { p.long } else { p.short }, i18n::t("мин"))),
+            pomodoro::Event::BreakDone => (i18n::t("Перерыв закончился"), i18n::t("Пора вернуться к фокусу")),
+        };
+        self.notices.retain(|n| n.kind != NoticeKind::Pomo);
+        self.notices.push(Notice { kind: NoticeKind::Pomo, title, text, at: Instant::now() });
+        if self.cfg.pomodoro.sound {
+            platform::chime();
+        }
+    }
+
+    /// Раз в такт: конец фазы Pomodoro, напоминания о задачах, запись изменений на диск.
+    fn tick_planner(&mut self, ctx: &egui::Context) {
+        let now = chrono::Utc::now().timestamp_millis();
+        let cfg = self.cfg.pomodoro.clone();
+        if let Some(ev) = self.pomo.state.tick(&cfg, now, &mut self.pomo.history) {
+            self.pomo_event(ev);
+        }
+        if self.pomo.state != self.pomo_saved {
+            self.pomo_saved = self.pomo.state.clone();
+            self.pomo.save(now);
+        }
+        if self.cfg.notifications.enabled {
+            let local = chrono::Local::now().naive_local();
+            for id in self.tasks.due(local, self.cfg.notifications.minutes_before) {
+                if let Some(t) = self.tasks.tasks.iter().find(|t| t.id == id) {
+                    let time = t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default();
+                    self.notices.push(Notice { kind: NoticeKind::Task(id), title: t.title.clone(), text: format!("{} {time}", i18n::t("Сегодня в")), at: Instant::now() });
+                    platform::chime();
+                }
+            }
+        }
+        if self.tasks != self.tasks_saved {
+            self.tasks.save();
+            self.tasks_saved = self.tasks.clone();
+        }
+        // сообщение Pomodoro закрывается само, напоминание о задаче ждёт ответа
+        self.notices.retain(|n| n.kind != NoticeKind::Pomo || n.at.elapsed() < Duration::from_secs(12));
+        if self.notices.len() > 4 {
+            let extra = self.notices.len() - 4;
+            self.notices.drain(..extra);
+        }
+        if !self.notices.is_empty() {
+            // Окна напоминаний ещё нет, а капсула может быть скрыта вместе с панелью задач — тогда
+            // `ui()` не вызывается. Один кадр «вслепую» создаёт окно; дальше оно само держит `ui()`.
+            if self.notify_hwnd == 0 {
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+            }
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        if self.pomo.state.running {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+    }
+
+    fn notify_ui(&mut self, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
+        if self.notices.is_empty() {
+            self.notify_hwnd = 0;
+            return;
+        }
+        let size = planner::notify_size(self.notices.len());
+        // правый нижний угол рабочей области, но не ниже верхнего края панели задач
+        let (band, work) = taskbar::geometry();
+        let scale = tb.scale.max(1.0);
+        let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
+        let (right, mut bottom) = if work[2] > work[0] { (work[2] as f32 / scale, work[3] as f32 / scale) } else { (monitor.x, monitor.y - 48.0) };
+        if band[3] > band[1] && tb.edge == taskbar::Edge::Bottom {
+            bottom = bottom.min(band[1] as f32 / scale);
+        }
+        let builder = ViewportBuilder::default()
+            .with_title(planner::NOTIFY_TITLE)
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_taskbar(false)
+            .with_resizable(false)
+            .with_active(false)
+            .with_always_on_top()
+            .with_position([(right - size.x).round(), (bottom - size.y).round()])
+            .with_inner_size(size);
+        let m3 = self.m3.clone();
+        let mut action = None;
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("notify"), builder, |ui, _class| {
+            action = planner::notify_ui(ui, &m3, &self.notices);
+        });
+        if self.notify_hwnd == 0 {
+            self.notify_hwnd = platform::find_own_window(planner::NOTIFY_TITLE);
+            if self.notify_hwnd != 0 {
+                platform::fix_mouse_reenter(self.notify_hwnd);
+                taskbar::make_tool_window(self.notify_hwnd);
+            }
+        }
+        let task_of = |n: &Notice| match n.kind {
+            NoticeKind::Task(id) => Some(id),
+            NoticeKind::Pomo => None,
+        };
+        match action {
+            Some(NoticeAction::Dismiss(i)) if i < self.notices.len() => {
+                self.notices.remove(i);
+            }
+            Some(NoticeAction::Done(i)) if i < self.notices.len() => {
+                if let Some(t) = task_of(&self.notices[i]).and_then(|id| self.tasks.get_mut(id)) {
+                    t.done = true;
+                }
+                self.notices.remove(i);
+            }
+            Some(NoticeAction::Snooze(i)) if i < self.notices.len() => {
+                if let Some(t) = task_of(&self.notices[i]).and_then(|id| self.tasks.get_mut(id)) {
+                    t.snooze_until = Some(chrono::Local::now().naive_local() + chrono::Duration::minutes(10));
+                }
+                self.notices.remove(i);
+            }
+            _ => {}
+        }
     }
 
     /// Топ процессов нужен открытой карточке или странице монитора; карточка важнее.
@@ -340,6 +550,7 @@ impl App {
         for a in actions {
             match a {
                 TrayAction::Monitor => self.open_monitor(None),
+                TrayAction::Planner => self.open_planner(None),
                 TrayAction::Settings => self.settings_open = true,
                 TrayAction::Autostart => {
                     let _ = platform::set_autostart(!platform::autostart_enabled());
@@ -349,6 +560,8 @@ impl App {
                 }
                 TrayAction::Quit => {
                     config::save(&self.cfg);
+                    self.tasks.save();
+                    self.pomo.save(chrono::Utc::now().timestamp_millis());
                     std::process::exit(0);
                 }
             }
@@ -456,7 +669,39 @@ impl App {
         let Some(c) = &self.card else { return };
         let scene = {
             let s = self.shared.lock().unwrap();
-            card::build(ctx, &card::Input { kind: c.kind, cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), hist: &s.hist, cores: &c.cores, procs: &c.rows, now: chrono::Local::now(), pinned: c.pinned })
+            // время, остальные пояса, задачи на сегодня и Pomodoro — для карточек времени и Pomodoro
+            let utc = chrono::Utc::now();
+            let active = zones::active(&self.cfg.clocks);
+            let zone = zones::at(&active, utc);
+            let hour12 = self.cfg.taskbar.hour12;
+            let others: Vec<(String, String, String, String)> = self
+                .cfg
+                .clocks
+                .zones
+                .iter()
+                .filter(|z| z.id != active.id)
+                .map(|z| {
+                    let zt = zones::at(z, utc);
+                    (zt.name.clone(), crate::format::time_text(&zt.wall, hour12, false), zones::diff_text(zt.offset_min - zone.offset_min), zones::day_text(&zt, &zone))
+                })
+                .collect();
+            let today = chrono::Local::now().date_naive();
+            let agenda: Vec<(String, String)> = self.tasks.on(today).iter().filter(|t| !t.done).map(|t| (t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default(), t.title.clone())).collect();
+            let tasks = &self.tasks;
+            let busy = |d: chrono::NaiveDate| tasks.has_open(d);
+            let ms = utc.timestamp_millis();
+            let st = &self.pomo.state;
+            let pomo = card::PomoCard {
+                idle: st.phase == pomodoro::Phase::Idle,
+                running: st.running,
+                is_break: st.phase.is_break(),
+                progress: st.progress(ms),
+                text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)),
+                phase: i18n::t(st.phase.label()),
+                today: self.pomo_today(),
+                profile: i18n::t(pomodoro::profile(&self.cfg.pomodoro.profile_id).name),
+            };
+            card::build(ctx, &card::Input { kind: c.kind, cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), hist: &s.hist, cores: &c.cores, procs: &c.rows, zone: &zone, others: &others, agenda: &agenda, busy: &busy, pomo: &pomo, pinned: c.pinned })
         };
         // Место: по центру своего блока, над нижней панелью задач (под верхней), в пределах рабочей
         // области. Позиция и размер идут через ViewportBuilder: egui шлёт команды окну только при изменении.
@@ -481,6 +726,7 @@ impl App {
         let m3 = self.m3.clone();
         let mut toggle_pin = false;
         let mut open_monitor = false;
+        let mut card_action = None;
         let mut close = false;
         let pinned = c.pinned;
         let kind = c.kind;
@@ -495,12 +741,20 @@ impl App {
                 painter.circle_filled(scene.pin.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             toggle_pin = resp.clicked();
-            if let Some(r) = scene.open {
-                let resp = ui.interact(r, ui.scope_id().with("open"), Sense::click()).on_hover_text(i18n::t("Подробнее в Системном мониторе"));
+            let planner_card = matches!(kind, SensorId::Time | SensorId::Pomodoro);
+            let resp = ui.interact(scene.open, ui.scope_id().with("open"), Sense::click()).on_hover_text(i18n::t(if planner_card { "Открыть планировщик" } else { "Подробнее в Системном мониторе" }));
+            if resp.hovered() {
+                painter.circle_filled(scene.open.center(), 14.0, alpha(m3.on_surface, 0.08));
+            }
+            open_monitor = resp.clicked();
+            for (k, (r, a)) in scene.actions.iter().enumerate() {
+                let resp = ui.interact(*r, ui.scope_id().with(("act", k)), Sense::click());
                 if resp.hovered() {
-                    painter.circle_filled(r.center(), 14.0, alpha(m3.on_surface, 0.08));
+                    painter.rect_filled(*r, CornerRadius::same(16), alpha(m3.on_surface, 0.08));
                 }
-                open_monitor = resp.clicked();
+                if resp.clicked() {
+                    card_action = Some(*a);
+                }
             }
         });
         let Some(c) = &mut self.card else { return };
@@ -519,9 +773,19 @@ impl App {
                 taskbar::set_card(c.hwnd);
             }
         }
+        match card_action {
+            Some(card::Action::PomoToggle) => self.pomo_cmd(PomoCmd::Toggle),
+            Some(card::Action::PomoSkip) => self.pomo_cmd(PomoCmd::Skip),
+            Some(card::Action::PomoReset) => self.pomo_cmd(PomoCmd::Reset),
+            None => {}
+        }
         if open_monitor {
-            self.close_card("opened the monitor");
-            self.open_monitor(Some(tab_of(kind)));
+            self.close_card("opened a window");
+            match kind {
+                SensorId::Time => self.open_planner(Some("calendar")),
+                SensorId::Pomodoro => self.open_planner(Some("pomodoro")),
+                _ => self.open_monitor(Some(tab_of(kind))),
+            }
         } else if close {
             self.close_card("window closed");
         }
@@ -530,7 +794,11 @@ impl App {
     fn capsule_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
         let scene = {
             let s = self.shared.lock().unwrap();
-            view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, now: chrono::Local::now() })
+            let utc = chrono::Utc::now();
+            let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
+            let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
+            let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
+            view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo })
         };
         // Размер окна задаёт поток `taskbar` (одним SetWindowPos вместе с позицией) — ему нужен
         // только размер содержимого. Никаких ViewportCommand::InnerSize отсюда.
@@ -555,17 +823,35 @@ impl App {
         let double = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
         if double {
             if let Some((_, id)) = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
-                if *id != SensorId::Time {
-                    self.close_card("double click");
-                    self.open_monitor(Some(tab_of(*id)));
-                    return;
+                let id = *id;
+                self.close_card("double click");
+                match id {
+                    SensorId::Time => self.open_planner(Some("calendar")),
+                    SensorId::Pomodoro => self.open_planner(Some("pomodoro")),
+                    _ => self.open_monitor(Some(tab_of(id))),
                 }
+                return;
             }
         }
-        // щелчок по блоку — его карточка
+        // колесо мыши: на времени — следующий пояс, на Pomodoro — ± минуты
+        let wheel: f32 = ctx.input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
+        if wheel != 0.0 {
+            match hover.and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))).map(|(_, id)| *id) {
+                Some(SensorId::Time) => self.cfg.clocks.active_id = zones::next_id(&self.cfg.clocks, if wheel < 0.0 { 1 } else { -1 }),
+                Some(SensorId::Pomodoro) => self.pomo_cmd(if wheel > 0.0 { PomoCmd::Plus } else { PomoCmd::Minus }),
+                _ => {}
+            }
+        }
+        // щелчок по блоку — его карточка; по кольцу Pomodoro — старт / пауза
         if ctx.input(|i| i.pointer.primary_clicked()) {
-            if let Some((zone, id)) = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
-                self.toggle_card(*id, *zone);
+            let pos = ctx.input(|i| i.pointer.interact_pos());
+            if let Some((zone, id)) = pos.and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
+                let on_ring = *id == SensorId::Pomodoro && pos.is_some_and(|p| p.x < zone.min.x + 6.0 + view::POMO_RING + 3.0);
+                if on_ring {
+                    self.pomo_cmd(PomoCmd::Toggle);
+                } else {
+                    self.toggle_card(*id, *zone);
+                }
             }
         }
         // правый щелчок в любом месте капсулы — меню трея прямо здесь
@@ -582,6 +868,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray();
         self.watch_card(ctx);
+        self.tick_planner(ctx);
         self.sync_config();
         if self.save_at.is_some() {
             ctx.request_repaint_after(Duration::from_millis(450));
@@ -610,6 +897,15 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd_to(monitor::viewport_id(), ViewportCommand::Focus);
             }
         }
+        if self.planner_open {
+            let mut open = true;
+            planner::show(&ctx, self, &mut open);
+            self.planner_open = open;
+            if std::mem::take(&mut self.planner_focus) {
+                ctx.send_viewport_cmd_to(planner::viewport_id(), ViewportCommand::Focus);
+            }
+        }
+        self.notify_ui(&ctx, &tb);
         self.sync_procs_want();
         if self.settings_open {
             let mut open = true;
@@ -629,5 +925,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         config::save(&self.cfg);
+        self.tasks.save();
+        self.pomo.save(chrono::Utc::now().timestamp_millis());
     }
 }

@@ -11,6 +11,7 @@ pub const APP_ID: &str = "com.materialhud.native";
 #[serde(rename_all = "camelCase")]
 pub enum SensorId {
     Time,
+    Pomodoro,
     Cpu,
     Gpu,
     Ram,
@@ -19,7 +20,7 @@ pub enum SensorId {
     Disk,
 }
 
-pub const SENSOR_IDS: [SensorId; 7] = [SensorId::Time, SensorId::Cpu, SensorId::Gpu, SensorId::Ram, SensorId::Power, SensorId::Disk, SensorId::Net];
+pub const SENSOR_IDS: [SensorId; 8] = [SensorId::Time, SensorId::Pomodoro, SensorId::Cpu, SensorId::Gpu, SensorId::Ram, SensorId::Power, SensorId::Disk, SensorId::Net];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +120,69 @@ impl Default for Taskbar {
     }
 }
 
+/// Часы: зона «local» — пояс Windows, остальные — идентификаторы IANA.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClockZone {
+    pub id: String,
+    pub time_zone: String,
+    /// Своё название; пусто — город из идентификатора.
+    #[serde(default)]
+    pub label: String,
+}
+
+impl ClockZone {
+    pub fn local() -> Self {
+        Self { id: "z-local".into(), time_zone: "local".into(), label: String::new() }
+    }
+}
+
+/// Мировые часы. Активная зона — главный пояс виджета (время в капсуле).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Clocks {
+    pub zones: Vec<ClockZone>,
+    pub active_id: String,
+}
+
+impl Default for Clocks {
+    fn default() -> Self {
+        Self { zones: vec![ClockZone::local(), ClockZone { id: "z-moscow".into(), time_zone: "Europe/Moscow".into(), label: String::new() }], active_id: "z-local".into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Pomodoro {
+    /// Встроенный профиль: "classic" | "deep50" | "deep90".
+    pub profile_id: String,
+    pub auto_start_breaks: bool,
+    pub auto_start_work: bool,
+    /// Звук в конце фазы.
+    pub sound: bool,
+}
+
+impl Default for Pomodoro {
+    fn default() -> Self {
+        Self { profile_id: "classic".into(), auto_start_breaks: true, auto_start_work: false, sound: true }
+    }
+}
+
+/// Напоминания о задачах со временем.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Notifications {
+    pub enabled: bool,
+    /// За сколько минут до времени задачи напоминать.
+    pub minutes_before: i64,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self { enabled: true, minutes_before: 10 }
+    }
+}
+
 /// Окно «Системный монитор».
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -156,6 +220,11 @@ pub struct AppConfig {
     pub theme: Theme,
     pub taskbar: Taskbar,
     pub monitor: Monitor,
+    pub clocks: Clocks,
+    pub pomodoro: Pomodoro,
+    pub notifications: Notifications,
+    /// Открытая вкладка планировщика: "calendar" | "pomodoro" | "zones".
+    pub planner_tab: String,
 }
 
 impl AppConfig {
@@ -173,6 +242,14 @@ impl AppConfig {
         }
         cfg.system.interval_ms = cfg.system.interval_ms.clamp(250, 10_000);
         cfg.monitor.refresh_ms = cfg.monitor.refresh_ms.clamp(500, 10_000);
+        // без зон часы показать нечего; активная зона должна существовать
+        if cfg.clocks.zones.is_empty() {
+            cfg.clocks.zones.push(ClockZone::local());
+        }
+        if !cfg.clocks.zones.iter().any(|z| z.id == cfg.clocks.active_id) {
+            cfg.clocks.active_id = cfg.clocks.zones[0].id.clone();
+        }
+        cfg.notifications.minutes_before = cfg.notifications.minutes_before.clamp(0, 120);
         Ok(cfg)
     }
 

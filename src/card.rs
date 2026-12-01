@@ -12,7 +12,7 @@ use crate::i18n::t;
 use crate::metrics::model::Metrics;
 use crate::procs::Row;
 use crate::theme::{alpha, M3};
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::{Datelike, NaiveDate};
 use egui::epaint::{Mesh, PathShape, PathStroke, Shadow};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{pos2, vec2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
@@ -60,8 +60,38 @@ pub struct Input<'a> {
     pub cores: &'a Cores,
     /// Строки списка «кто нагружает» (уже в спокойном порядке).
     pub procs: &'a [Row],
-    pub now: DateTime<Local>,
+    /// Время в главном поясе виджета и остальные пояса: (название, время, разница, день).
+    pub zone: &'a crate::zones::ZoneTime,
+    pub others: &'a [(String, String, String, String)],
+    /// Несделанные задачи на сегодня: (время или пусто, название).
+    pub agenda: &'a [(String, String)],
+    /// Дни с несделанными задачами — точки в календаре.
+    pub busy: &'a dyn Fn(NaiveDate) -> bool,
+    pub pomo: &'a PomoCard,
     pub pinned: bool,
+}
+
+/// Pomodoro для карточки.
+#[derive(Clone, Debug, Default)]
+pub struct PomoCard {
+    pub idle: bool,
+    pub running: bool,
+    pub is_break: bool,
+    pub progress: f32,
+    /// «24:15».
+    pub text: String,
+    /// Подпись фазы и строка «сегодня».
+    pub phase: String,
+    pub today: String,
+    pub profile: String,
+}
+
+/// Кнопки внутри карточки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    PomoToggle,
+    PomoSkip,
+    PomoReset,
 }
 
 pub struct Scene {
@@ -70,8 +100,10 @@ pub struct Scene {
     pub size: Vec2,
     /// Кнопка «закрепить» в координатах окна.
     pub pin: Rect,
-    /// Кнопка «подробнее в Системном мониторе» (у карточки времени её нет).
-    pub open: Option<Rect>,
+    /// Кнопка «открыть окно»: Системный монитор у датчиков, планировщик у времени и Pomodoro.
+    pub open: Rect,
+    /// Кнопки внутри карточки (Pomodoro).
+    pub actions: Vec<(Rect, Action)>,
 }
 
 pub fn width(kind: SensorId) -> f32 {
@@ -79,6 +111,7 @@ pub fn width(kind: SensorId) -> f32 {
         SensorId::Cpu => 360.0,
         SensorId::Gpu | SensorId::Ram | SensorId::Net => 340.0,
         SensorId::Time | SensorId::Disk | SensorId::Power => 320.0,
+        SensorId::Pomodoro => 300.0,
     }
 }
 
@@ -91,11 +124,13 @@ pub struct Col<'a> {
     pub w: f32,
     pub y: f32,
     pub out: Vec<Shape>,
+    /// Кнопки, нарисованные столбцом.
+    pub actions: Vec<(Rect, Action)>,
 }
 
 impl<'a> Col<'a> {
     pub fn new(egui: &'a egui::Context, m: &'a M3, x: f32, y: f32, w: f32) -> Self {
-        Col { egui, m, x, w, y, out: vec![] }
+        Col { egui, m, x, w, y, out: vec![], actions: vec![] }
     }
 
     pub fn galley(&self, text: &str, size: f32, weight: u32) -> Arc<Galley> {
@@ -489,9 +524,8 @@ impl<'a> Col<'a> {
     }
 
     /// Месяц сеткой: неделя с понедельника, сегодня — закрашенный кружок.
-    pub fn month(&mut self, now: &DateTime<Local>) {
+    pub fn month(&mut self, today: NaiveDate, busy: &dyn Fn(NaiveDate) -> bool) {
         let m = self.m;
-        let today = now.date_naive();
         self.label(&fmt::month_title(today.year(), today.month0() as usize));
         let cw = self.w / 7.0;
         for (i, wd) in fmt::weekdays_short().iter().enumerate() {
@@ -516,6 +550,10 @@ impl<'a> Col<'a> {
                 alpha(m.on_surface_variant, 0.5)
             };
             self.put(center - g.size() / 2.0, &g, color);
+            // точка под числом — на этот день есть несделанные задачи
+            if d != today && busy(d) {
+                self.out.push(Shape::circle_filled(center + vec2(0.0, 10.5), 1.6, m.tertiary));
+            }
         }
         self.y += 6.0 * h;
     }
@@ -533,14 +571,98 @@ pub fn gb_text(bytes: u64, digits: usize) -> String {
     format!("{}\u{a0}{}", fmt::gb(bytes, digits), t("ГБ"))
 }
 
+/// Карточка Pomodoro: большое кольцо со временем, фаза, кнопки и итог за сегодня.
+fn pomo_content(c: &mut Col, p: &PomoCard) {
+    let m = c.m;
+    let color = if p.is_break { m.tertiary } else { m.primary };
+    c.line("Pomodoro", 15.0, 600, m.on_surface, 1.4);
+    c.line(&p.profile, 12.0, 400, m.on_surface_variant, 1.4);
+    c.space(10.0);
+    let (r, center) = (58.0, pos2(c.x + c.w / 2.0, c.y + 66.0));
+    c.out.push(Shape::circle_stroke(center, r, Stroke::new(8.0, if p.idle { alpha(m.on_surface, 0.12) } else { alpha(color, 0.22) })));
+    if !p.idle && p.progress > 0.0 {
+        let n = ((p.progress * 120.0).ceil() as usize).max(2);
+        let pts: Vec<Pos2> = (0..=n).map(|k| {
+            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * p.progress * k as f32 / n as f32;
+            center + vec2(a.cos(), a.sin()) * r
+        }).collect();
+        c.out.push(Shape::Path(PathShape::line(pts, PathStroke::new(8.0, if p.running { color } else { alpha(color, 0.55) }))));
+    }
+    let gt = c.galley(&p.text, 28.0, 400);
+    c.put(center - gt.size() / 2.0 - vec2(0.0, 6.0), &gt, m.on_surface);
+    let gp = c.elided(&p.phase, 11.5, 400, r * 1.7);
+    c.put(pos2(center.x - gp.size().x / 2.0, center.y + 14.0), &gp, if p.idle { m.on_surface_variant } else { color });
+    c.y += 132.0;
+    c.space(14.0);
+    // кнопки одной строкой, равной ширины: подписи разной длины не двигают соседей
+    let labels = [(if p.idle { t("Старт") } else if p.running { t("Пауза") } else { t("Продолжить") }, Action::PomoToggle, true), (t("Пропустить"), Action::PomoSkip, !p.idle), (t("Сброс"), Action::PomoReset, !p.idle)];
+    let (gap, h) = (8.0, 32.0);
+    let bw = (c.w - gap * 2.0) / 3.0;
+    for (k, (label, action, enabled)) in labels.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(c.x + k as f32 * (bw + gap), c.y), vec2(bw, h));
+        let primary = action == Action::PomoToggle;
+        if primary {
+            c.out.push(Shape::rect_filled(r, CornerRadius::same(16), color));
+        } else {
+            c.out.push(Shape::rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0, alpha(m.outline, if enabled { 1.0 } else { 0.4 })), StrokeKind::Inside));
+        }
+        let g = c.elided(&label, 12.5, 600, bw - 12.0);
+        let fg = if primary { m.on_primary } else if enabled { m.on_surface } else { alpha(m.on_surface, 0.38) };
+        c.put(r.center() - g.size() / 2.0, &g, fg);
+        if enabled {
+            c.actions.push((r, action));
+        }
+    }
+    c.y += h;
+    c.space(12.0);
+    c.line(&p.today, 12.0, 400, m.on_surface_variant, 1.4);
+}
+
 fn content(c: &mut Col, i: &Input) {
     let (m3, cfg, h) = (i.m3, i.cfg, i.hist);
     if i.kind == SensorId::Time {
         let tb = &cfg.taskbar;
-        c.line(&fmt::time_text(&i.now, tb.hour12, false), 38.0, 300, m3.on_surface, 1.15);
-        c.line(&fmt::long_date(&i.now), 13.0, 400, m3.on_surface, 1.5);
-        c.line(&format!("{} · {}", fmt::zone_code(&i.now), t("время Windows")), 12.0, 400, m3.on_surface_variant, 1.4);
-        c.month(&i.now);
+        let now = &i.zone.wall;
+        c.line(&fmt::time_text(now, tb.hour12, false), 38.0, 300, m3.on_surface, 1.15);
+        c.line(&fmt::long_date(now), 13.0, 400, m3.on_surface, 1.5);
+        c.line(&format!("{} · {}", i.zone.code, i.zone.name), 12.0, 400, m3.on_surface_variant, 1.4);
+        // остальные пояса: время и разница с главным («+3 ч · Завтра»)
+        if !i.others.is_empty() {
+            c.space(8.0);
+            for (name, time, diff, day) in i.others {
+                let note = if day.is_empty() { diff.clone() } else { format!("{diff} · {day}") };
+                let h = 12.5 * 1.7;
+                let gt = c.galley(time, 12.5, 600);
+                let gd = c.galley(&note, 12.0, 400);
+                let gn = c.elided(name, 12.5, 400, c.w - gt.size().x - gd.size().x - 20.0);
+                c.put(pos2(c.x, c.y + (h - gn.size().y) / 2.0), &gn, m3.on_surface);
+                c.put(pos2(c.x + c.w - gt.size().x, c.y + (h - gt.size().y) / 2.0), &gt, m3.on_surface);
+                c.put(pos2(c.x + c.w - gt.size().x - 10.0 - gd.size().x, c.y + (h - gd.size().y) / 2.0), &gd, m3.on_surface_variant);
+                c.y += h;
+            }
+        }
+        c.month(now.date(), i.busy);
+        c.label(&t("Сегодня"));
+        if i.agenda.is_empty() {
+            c.line(&t("Задач на сегодня нет"), 12.5, 400, m3.on_surface_variant, 1.7);
+        }
+        for (time, title) in i.agenda.iter().take(4) {
+            let h = 12.5 * 1.7;
+            let gt = c.galley(time, 12.5, 600);
+            // время в колонке постоянной ширины: названия стоят ровно
+            let tw = c.galley("00:00", 12.5, 600).size().x + 10.0;
+            let gn = c.elided(title, 12.5, 400, c.w - tw);
+            c.put(pos2(c.x, c.y + (h - gt.size().y) / 2.0), &gt, m3.primary);
+            c.put(pos2(c.x + tw, c.y + (h - gn.size().y) / 2.0), &gn, m3.on_surface);
+            c.y += h;
+        }
+        if i.agenda.len() > 4 {
+            c.line(&format!("{} {}", t("и ещё"), i.agenda.len() - 4), 12.0, 400, m3.on_surface_variant, 1.6);
+        }
+        return;
+    }
+    if i.kind == SensorId::Pomodoro {
+        pomo_content(c, i.pomo);
         return;
     }
     let Some(m) = i.metrics else {
@@ -550,7 +672,7 @@ fn content(c: &mut Col, i: &Input) {
     let w = format!("\u{a0}{}", t("Вт"));
     let g = m.gpu.as_ref();
     match i.kind {
-        SensorId::Time => {}
+        SensorId::Time | SensorId::Pomodoro => {}
         SensorId::Cpu => {
             let b = m.cpu.total_breakdown;
             let has = m.sensors.lhm;
@@ -675,7 +797,7 @@ fn content(c: &mut Col, i: &Input) {
 pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let m = i.m3;
     let w = width(i.kind);
-    let mut col = Col { egui: ctx, m, x: MARGIN + PAD, w: w - PAD * 2.0, y: MARGIN + PAD, out: vec![] };
+    let mut col = Col::new(ctx, m, MARGIN + PAD, MARGIN + PAD, w - PAD * 2.0);
     content(&mut col, i);
     let height = (col.y + PAD - MARGIN).ceil();
     let card = Rect::from_min_size(pos2(MARGIN, MARGIN), vec2(w, height));
@@ -685,6 +807,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
         Shape::rect_filled(card, CornerRadius::same(12), m.surface_container),
         Shape::rect_stroke(card, CornerRadius::same(12), Stroke::new(1.0, alpha(m.outline_variant, 0.7)), StrokeKind::Inside),
     ];
+    let actions = std::mem::take(&mut col.actions);
     shapes.extend(col.out);
 
     // кнопка «закрепить»: закреплённая карточка не закрывается, когда курсор уходит
@@ -693,11 +816,9 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let g = ctx.fonts_mut(|f| f.layout_no_wrap(glyph.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
     shapes.push(Shape::galley_with_override_text_color(pin.center() - g.size() / 2.0, g, if i.pinned { m.primary } else { m.on_surface_variant }));
 
-    let open = (i.kind != SensorId::Time).then(|| pin.translate(vec2(-30.0, 0.0)));
-    if let Some(r) = open {
-        let g = ctx.fonts_mut(|f| f.layout_no_wrap('\u{E8A7}'.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
-        shapes.push(Shape::galley_with_override_text_color(r.center() - g.size() / 2.0, g, m.on_surface_variant));
-    }
+    let open = pin.translate(vec2(-30.0, 0.0));
+    let g = ctx.fonts_mut(|f| f.layout_no_wrap('\u{E8A7}'.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
+    shapes.push(Shape::galley_with_override_text_color(open.center() - g.size() / 2.0, g, m.on_surface_variant));
 
-    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open }
+    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open, actions }
 }

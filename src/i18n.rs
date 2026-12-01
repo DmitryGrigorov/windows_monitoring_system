@@ -15,6 +15,15 @@ pub fn is_en() -> bool {
     EN_ON.load(Ordering::Relaxed)
 }
 
+/// Тесты, которым важен язык, берут эту блокировку: язык глобальный, а тесты идут параллельно.
+#[cfg(test)]
+pub fn lock_lang(lang: &str) -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_lang(lang);
+    g
+}
+
 fn dict() -> &'static HashMap<&'static str, &'static str> {
     static D: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
     D.get_or_init(|| EN.iter().copied().collect())
@@ -177,6 +186,54 @@ const EN: &[(&str, &str)] = &[
     ("Будут завершены процесс и все его дочерние процессы. Несохранённые данные пропадут.", "The process and all its child processes will be ended. Unsaved data will be lost."),
     ("Несохранённые данные этой программы пропадут.", "Unsaved data of this program will be lost."),
     ("Отмена", "Cancel"),
+    // планировщик, пояса, Pomodoro, напоминания
+    ("Планировщик", "Planner"),
+    ("Планировщик — Material HUD", "Planner — Material HUD"),
+    ("Открыть планировщик", "Open the planner"),
+    ("Время Windows", "Windows time"),
+    ("ч", "h"),
+    ("Завтра", "Tomorrow"),
+    ("Вчера", "Yesterday"),
+    ("дн.", "d"),
+    ("Сегодня", "Today"),
+    ("Задач на сегодня нет", "No tasks for today"),
+    ("и ещё", "and"),
+    ("Готов к фокусу", "Ready to focus"),
+    ("Фокус", "Focus"),
+    ("Короткий перерыв", "Short break"),
+    ("Длинный перерыв", "Long break"),
+    ("Классика 25/5", "Classic 25/5"),
+    ("Глубокая работа 50/10", "Deep work 50/10"),
+    ("Ультрадиан 90/20", "Ultradian 90/20"),
+    ("Старт", "Start"),
+    ("Продолжить", "Resume"),
+    ("Пропустить", "Skip"),
+    ("Сброс", "Reset"),
+    ("Сессий фокуса", "Focus sessions"),
+    ("мин", "min"),
+    ("Фокус завершён", "Focus finished"),
+    ("Перерыв закончился", "The break is over"),
+    ("Пора вернуться к фокусу", "Time to get back to focus"),
+    ("Сегодня в", "Today at"),
+    ("Готово", "Done"),
+    ("Отложить на 10 минут", "Snooze 10 minutes"),
+    ("Новая задача, время можно в конце: «Созвон 14:30»", "New task; a time may follow: “Call 14:30”"),
+    ("Добавить", "Add"),
+    ("На этот день задач нет", "No tasks for this day"),
+    ("Удалить", "Delete"),
+    ("Профиль", "Profile"),
+    ("Перерыв начинается сам", "Breaks start on their own"),
+    ("Фокус после перерыва начинается сам", "Focus starts on its own after a break"),
+    ("Звук в конце фазы", "Sound at the end of a phase"),
+    ("До длинного перерыва", "Until the long break"),
+    ("В капсуле: щелчок по кольцу — старт / пауза, колесо мыши — ± минуты.", "In the capsule: click the ring to start / pause, mouse wheel for ± minutes."),
+    ("Главный пояс показывается в капсуле; разница считается от него.", "The main zone is shown in the capsule; differences are counted from it."),
+    ("Сделать главным", "Make it the main zone"),
+    ("Своё название", "Custom name"),
+    ("Добавить город", "Add a city"),
+    ("Город или пояс: Токио, Berlin, America/…", "City or zone: Tokyo, Berlin, America/…"),
+    ("Календарь и задачи", "Calendar and tasks"),
+    ("Часовые пояса", "Time zones"),
     // окно настроек (заготовка)
     ("Настройки Material HUD", "Material HUD settings"),
     ("Язык интерфейса", "Interface language"),

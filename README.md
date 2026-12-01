@@ -31,14 +31,20 @@ No WebView, no Node.js: one small exe (about 5.5 MB), one process.
   filters (mine / system, active, using video memory), end task / end tree / close window,
   priority.
 
+- Planner window: a calendar with tasks for each day and reminders, Pomodoro (ring in the
+  capsule: click to start / pause, wheel for ± minutes) and world clocks — the capsule shows
+  the main zone, the mouse wheel on the clock switches it.
+
 ![Processor card](docs/card-cpu-en.png) ![Memory card](docs/card-ram-en.png)
+
+![Planner](docs/planner-pomodoro-en.png)
 
 ![System monitor](docs/monitor-cpu-en.png)
 
 ## Not ported yet
 
-Per-process network traffic, CPU affinity and the process inspector, planner / Pomodoro /
-time zones, reminder cards, full settings with a live preview, the new-version notice, FPS,
+Per-process network traffic, CPU affinity and the process inspector, .ics subscriptions and
+holiday calendars, custom Pomodoro profiles and ambient sounds, full settings with a live preview, the new-version notice, FPS,
 the floating overlay, hotkeys, a vertical taskbar.
 
 ## Build
