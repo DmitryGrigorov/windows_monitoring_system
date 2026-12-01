@@ -178,6 +178,7 @@ impl App {
         }
         let tray = Tray::new(cc.egui_ctx.clone());
         let hwnd = platform::hwnd_of(cc);
+        platform::fix_mouse_reenter(hwnd);
         taskbar::set_opts(taskbar_opts(&cfg));
         crate::taskbar_layout::spawn();
         taskbar::spawn(hwnd, cc.egui_ctx.clone());
@@ -420,6 +421,7 @@ impl App {
         if c.hwnd == 0 {
             c.hwnd = platform::find_own_window(CARD_TITLE);
             if c.hwnd != 0 {
+                platform::fix_mouse_reenter(c.hwnd);
                 taskbar::set_card(c.hwnd);
             }
         }

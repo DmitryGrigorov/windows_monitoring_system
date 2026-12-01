@@ -164,6 +164,47 @@ pub fn hwnd_of(h: &impl raw_window_handle::HasWindowHandle) -> isize {
     }
 }
 
+thread_local! {
+    /// Окна, с которых ушёл курсор (для `fix_mouse_reenter`).
+    static MOUSE_LEFT: std::cell::RefCell<std::collections::HashSet<isize>> = Default::default();
+}
+
+const WM_MOUSEMOVE: u32 = 0x0200;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_NCDESTROY: u32 = 0x0082;
+
+unsafe extern "system" fn reenter_proc(hwnd: windows::Win32::Foundation::HWND, msg: u32, wparam: windows::Win32::Foundation::WPARAM, lparam: windows::Win32::Foundation::LPARAM, id: usize, _data: usize) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    let key = hwnd.0 as isize;
+    match msg {
+        WM_MOUSELEAVE => MOUSE_LEFT.with(|m| {
+            m.borrow_mut().insert(key);
+        }),
+        WM_MOUSEMOVE if MOUSE_LEFT.with(|m| m.borrow_mut().remove(&key)) => {
+            // сначала то же движение со сдвигом на пиксель: позиция гарантированно «новая»
+            let x = (lparam.0 & 0xFFFF) as i16;
+            let shifted = (lparam.0 & !0xFFFF) | (x.wrapping_add(1) as u16 as isize);
+            unsafe { DefSubclassProc(hwnd, msg, wparam, windows::Win32::Foundation::LPARAM(shifted)) };
+        }
+        WM_NCDESTROY => {
+            MOUSE_LEFT.with(|m| m.borrow_mut().remove(&key));
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(reenter_proc), id) };
+        }
+        _ => {}
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
+}
+
+/// Обход особенности winit + egui: winit помнит последнюю позицию курсора и после ухода с окна,
+/// поэтому при возврате ровно в тот же пиксель не сообщает о движении; egui же после ухода считает,
+/// что указателя над окном нет, и отбрасывает нажатия — щелчок по неподвижному курсору терялся.
+/// После ухода курсора первое движение дублируется со сдвигом на пиксель. Вызывать на потоке окна.
+pub fn fix_mouse_reenter(hwnd: isize) {
+    if hwnd != 0 {
+        let _ = unsafe { windows::Win32::UI::Shell::SetWindowSubclass(windows::Win32::Foundation::HWND(hwnd as *mut _), Some(reenter_proc), 1, 0) };
+    }
+}
+
 /// HWND видимого окна нашего процесса с таким заголовком (0 — не найдено). Нужен для окон,
 /// созданных egui как дополнительные viewport'ы: их дескриптор egui не отдаёт.
 pub fn find_own_window(title: &str) -> isize {

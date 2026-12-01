@@ -18,13 +18,19 @@ No WebView, no Node.js: one small exe (about 5.5 MB), one process.
   for AMD / Intel), RAM with memory pressure, disk and network throughput.
 - Sensor sources for CPU temperature and power: LibreHardwareMonitor (WMI) or AIDA64 shared
   memory. Without a source those labels are hidden. AIDA64 is not bundled.
+- A card per block: click a block to see details — a two-minute graph, a core heat map and
+  the processes that load the processor or memory, GPU memory and clocks, memory pressure,
+  power split, a month calendar. A card can be pinned; with an auto-hiding taskbar the taskbar
+  stays up while a card is open.
 - Tray icon and menu (also on right-click on the capsule), single instance, autostart,
   Russian / English.
 
+![Processor card](docs/card-cpu-en.png) ![Memory card](docs/card-ram-en.png)
+
 ## Not ported yet
 
-Cards per block, the System monitor window with the process manager, planner / Pomodoro /
-time zones, reminder cards, full settings with a live preview, the new-version notice, FPS,
+The System monitor window with the process manager, per-process network traffic, planner /
+Pomodoro / time zones, reminder cards, full settings with a live preview, the new-version notice, FPS,
 the floating overlay, hotkeys, a vertical taskbar.
 
 ## Build

@@ -287,6 +287,13 @@ struct TaskbarFocusHold {
     last_real: isize,
 }
 
+/// MHUD_DEBUG_CARD=1 — печатать в stderr удержание и возврат фокуса панели задач.
+fn debug_log(msg: &str) {
+    if std::env::var_os("MHUD_DEBUG_CARD").is_some() {
+        eprintln!("taskbar: {msg}");
+    }
+}
+
 /// Наши собственные неактивируемые окна (капсула, карточка).
 fn is_own_tool_window(h: HWND) -> bool {
     unsafe {
@@ -322,7 +329,9 @@ impl TaskbarFocusHold {
                 (true, None) => {
                     let fg = GetForegroundWindow();
                     let back = if fg == taskbar || is_own_tool_window(fg) { self.last_real } else { fg.0 as isize };
-                    if fg == taskbar || set_foreground(taskbar) {
+                    let ok = fg == taskbar || set_foreground(taskbar);
+                    debug_log(&format!("focus hold: foreground {:?} -> taskbar, ok={ok}, give back to {back:#x}", fg.0));
+                    if ok {
                         self.prev = Some(back);
                     } else {
                         // Не повторяем каждые 50 мс; остаётся собственное удержание капсулы.
@@ -333,9 +342,10 @@ impl TaskbarFocusHold {
                     self.prev = None;
                     let prev = HWND(prev as *mut _);
                     // Только если пользователь за это время не перевёл фокус сам.
-                    if !prev.0.is_null() && GetForegroundWindow() == taskbar && IsWindow(Some(prev)).as_bool() {
-                        set_foreground(prev);
-                    }
+                    let fg = GetForegroundWindow();
+                    let back = !prev.0.is_null() && fg == taskbar && IsWindow(Some(prev)).as_bool();
+                    let ok = back && set_foreground(prev);
+                    debug_log(&format!("focus release: foreground {:?} (taskbar: {}), give back to {:?}: tried={back} ok={ok}", fg.0, fg == taskbar, prev.0));
                 }
                 _ => {}
             }
