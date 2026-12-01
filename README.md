@@ -6,7 +6,8 @@ No WebView, no Node.js: one small exe (about 8 MB), one process.
 
 ![Capsule in the taskbar](docs/capsule-en.png)
 
-**Status: early port.** The Tauri version stays the released one until this port catches up.
+Since 0.3.0 this native version is the main one. The previous Tauri version (0.2.9) lives in the
+[`tauri` branch](https://github.com/DmitryGrigorov/windows_monitoring_system/tree/tauri).
 
 ## What works
 
