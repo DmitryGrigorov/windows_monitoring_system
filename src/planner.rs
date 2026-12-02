@@ -387,7 +387,7 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
     let builder = ViewportBuilder::default().with_title(t("Планировщик — Material HUD")).with_inner_size([780.0, 500.0]).with_min_inner_size([700.0, 460.0]);
     let mut st = app.take_planner();
-    ctx.show_viewport_immediate(viewport_id(), builder, |ui, _class| {
+    crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             *open = false;
         }

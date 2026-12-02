@@ -35,27 +35,34 @@ fn dump_metrics(path: &str) {
     let _ = std::fs::write(path, serde_json::to_string_pretty(&m).unwrap_or_default());
 }
 
-/// MHUD_DEBUG_LOG=1 — печатать в stderr предупреждения и ошибки egui / eframe / winit
-/// (у них нет другого выхода: без логгера они пропадают молча).
-struct StderrLog;
+/// Ошибки egui / eframe / winit (например, «Failed to initialize a window») — в журнал, не чаще раза в
+/// минуту на строку; MHUD_DEBUG_LOG=1 — ещё и предупреждения в stderr. Без логгера они пропадают молча.
+struct AppLog;
 
-impl log::Log for StderrLog {
+static LOG_STDERR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+impl log::Log for AppLog {
     fn enabled(&self, m: &log::Metadata) -> bool {
         m.level() <= log::Level::Warn
     }
     fn log(&self, r: &log::Record) {
-        if self.enabled(r.metadata()) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        if LOG_STDERR.load(std::sync::atomic::Ordering::Relaxed) {
             eprintln!("[{}] {}: {}", r.level(), r.target(), r.args());
+        }
+        if r.level() == log::Level::Error {
+            journal::write_limited(&format!("error {}: {}", r.target(), r.args()));
         }
     }
     fn flush(&self) {}
 }
 
 fn main() -> eframe::Result {
-    if std::env::var_os("MHUD_DEBUG_LOG").is_some() {
-        let _ = log::set_logger(&StderrLog);
-        log::set_max_level(log::LevelFilter::Warn);
-    }
+    LOG_STDERR.store(std::env::var_os("MHUD_DEBUG_LOG").is_some(), std::sync::atomic::Ordering::Relaxed);
+    let _ = log::set_logger(&AppLog);
+    log::set_max_level(log::LevelFilter::Warn);
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--dump-metrics") {
         dump_metrics(args.get(i + 1).map(String::as_str).unwrap_or("metrics.json"));
@@ -72,7 +79,8 @@ fn main() -> eframe::Result {
     if !platform::claim_single_instance() {
         return Ok(());
     }
-    journal::start();
+    let _ = STARTED.set((std::time::Instant::now(), restarts));
+    journal::start(restart_self);
     let (rgba, width, height) = platform::icon_rgba(include_bytes!("../assets/icon.png"));
     // Окно капсулы: прозрачное, без рамки и кнопки на панели задач, поверх всех окон, не забирает
     // фокус. Создаётся видимым за пределами экрана: поток `taskbar` ставит его на место, как
@@ -98,7 +106,6 @@ fn main() -> eframe::Result {
     let planner_tab = args.iter().position(|a| a == "--planner").map(|i| args.get(i + 1).filter(|t| planner::TABS.contains(&t.as_str())).cloned());
     // --filter <текст> — начальный фильтр списка процессов (для проверок)
     let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
-    let started = std::time::Instant::now();
     let result = eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
     // run_native возвращается, когда eframe остановился: выход из трея уже записан, всё остальное — здесь
     match &result {
@@ -106,20 +113,37 @@ fn main() -> eframe::Result {
         Err(e) => journal::write(&format!("exit: eframe error: {e}")),
     }
     // Выход из трея сюда не доходит (`process::exit`). Значит, приложение остановилось само — например,
-    // видеодрайвер сбросил OpenGL во время полноэкранной игры. Запускаемся заново, но не при выходе из
-    // Windows и не по кругу: после 5 перезапусков подряд (каждый прожил меньше 10 минут) — стоп.
+    // видеодрайвер сбросил OpenGL во время полноэкранной игры.
+    restart_self();
+    result
+}
+
+static STARTED: std::sync::OnceLock<(std::time::Instant, u32)> = std::sync::OnceLock::new();
+
+/// Запустить приложение заново после неожиданной остановки (eframe вернулся сам или паника — её хук
+/// зовёт это перед завершением). Не при выходе из Windows и не по кругу: после 5 перезапусков подряд
+/// (каждый прожил меньше 10 минут) — стоп. Окна, открытые аргументами (`--settings` и т. п.), не повторяются.
+fn restart_self() {
+    let Some(&(started, restarts)) = STARTED.get() else { return };
     let restarts = if started.elapsed() > std::time::Duration::from_secs(600) { 0 } else { restarts };
     if platform::session_ending() {
         journal::write("not restarting: Windows is shutting down");
     } else if restarts >= 5 {
         journal::write("not restarting: 5 restarts in a row");
     } else if let Ok(exe) = std::env::current_exe() {
-        let r = std::process::Command::new(exe)
-            .args(args.iter().skip(1).filter(|a| !a.starts_with("--settings") && !a.starts_with("--monitor") && !a.starts_with("--planner")))
-            .env("MHUD_RESTARTS", (restarts + 1).to_string())
-            .env("MHUD_WAIT_PID", std::process::id().to_string())
-            .spawn();
+        let mut args = Vec::new();
+        let mut it = std::env::args().skip(1).peekable();
+        while let Some(a) = it.next() {
+            if matches!(a.as_str(), "--settings" | "--monitor" | "--planner" | "--filter") {
+                // значение флага (раздел, фильтр) — тоже пропустить
+                if it.peek().is_some_and(|v| !v.starts_with("--")) {
+                    it.next();
+                }
+                continue;
+            }
+            args.push(a);
+        }
+        let r = std::process::Command::new(exe).args(args).env("MHUD_RESTARTS", (restarts + 1).to_string()).env("MHUD_WAIT_PID", std::process::id().to_string()).spawn();
         journal::write(&format!("restart #{}: {}", restarts + 1, if r.is_ok() { "started" } else { "failed" }));
     }
-    result
 }

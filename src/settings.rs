@@ -517,7 +517,7 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
     let builder = ViewportBuilder::default().with_title(t("Настройки Material HUD")).with_inner_size([960.0, 700.0]).with_min_inner_size([760.0, 480.0]);
-    ctx.show_viewport_immediate(ViewportId::from_hash_of("settings"), builder, |ui, _class| {
+    crate::app::show_child(ctx, ViewportId::from_hash_of("settings"), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             *open = false;
         }

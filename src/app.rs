@@ -543,7 +543,7 @@ impl App {
             .with_visible(self.notify_hwnd != 0);
         let m3 = self.m3.clone();
         let mut action = None;
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("notify"), builder, |ui, _class| {
+        crate::app::show_child(ctx, ViewportId::from_hash_of("notify"), builder, |ui, _class| {
             action = planner::notify_ui(ui, &m3, &self.notices);
         });
         taskbar::make_tool_window(self.notify_hwnd);
@@ -873,7 +873,7 @@ impl App {
         let mut close = false;
         let pinned = c.pinned;
         let kind = c.kind;
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("card"), builder, |ui, _class| {
+        crate::app::show_child(ctx, ViewportId::from_hash_of("card"), builder, |ui, _class| {
             if ui.ctx().input(|i| i.viewport().close_requested()) {
                 close = true;
             }
@@ -1092,7 +1092,7 @@ impl App {
         let dragged = self.float_drag.is_some_and(|d| d.2);
         let rect = egui::Rect::from_min_size(pos + egui::vec2(M, M), scene.size);
         let hwnd = self.float_hwnd;
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("floating"), builder, |ui, _class| {
+        crate::app::show_child(ctx, ViewportId::from_hash_of("floating"), builder, |ui, _class| {
             let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
             let r = CornerRadius::same((scene.size.y / 2.0).min(255.0) as u8);
             let mut p = ui.painter().clone();
@@ -1147,6 +1147,39 @@ impl App {
     }
 }
 
+/// Окно-спутник (immediate viewport). Если Windows не дала создать окно или его OpenGL-контекст (во
+/// время игры, при сбросе видеодрайвера), eframe пропускает кадр, не вызывая `add`, а egui на это
+/// паникует — раньше от этого закрывалось всё приложение. Здесь окно просто пропускает кадр и
+/// пробует снова через секунду; причину eframe пишет в журнал (`error eframe…`).
+pub fn show_child<T>(ctx: &egui::Context, id: ViewportId, builder: ViewportBuilder, add: impl FnMut(&mut egui::Ui, egui::ViewportClass) -> T) -> Option<T> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Debug: MHUD_TEST_SKIP_VIEWPORT=<n> — первые n кадров каждого окна-спутника «не создаются», как при сбое OpenGL
+        #[cfg(debug_assertions)]
+        if let Some(n) = std::env::var("MHUD_TEST_SKIP_VIEWPORT").ok().and_then(|v| v.parse::<u32>().ok()) {
+            static SKIPS: std::sync::Mutex<Vec<(ViewportId, u32)>> = std::sync::Mutex::new(Vec::new());
+            let mut skips = SKIPS.lock().unwrap();
+            let i = skips.iter().position(|s| s.0 == id).unwrap_or_else(|| {
+                skips.push((id, 0));
+                skips.len() - 1
+            });
+            if skips[i].1 < n {
+                skips[i].1 += 1;
+                drop(skips);
+                std::panic::panic_any(format!("test: {}", crate::journal::SKIPPED_VIEWPORT));
+            }
+        }
+        ctx.show_viewport_immediate(id, builder, add)
+    })) {
+        Ok(v) => Some(v),
+        Err(e) if crate::journal::panic_message(&*e).contains(crate::journal::SKIPPED_VIEWPORT) => {
+            crate::journal::write_limited(&format!("window {id:?} was not created, frame skipped"));
+            ctx.request_repaint_after(Duration::from_secs(1));
+            None
+        }
+        Err(e) => std::panic::resume_unwind(e),
+    }
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Закрыть капсулу нельзя — выход только из трея. Проверка здесь, а не в `ui()`: пока капсула скрыта
@@ -1158,6 +1191,11 @@ impl eframe::App for App {
         let test_exit = std::env::var("MHUD_TEST_EXIT_AFTER").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|s| self.started.elapsed().as_secs() >= s);
         #[cfg(not(debug_assertions))]
         let test_exit = false;
+        // Debug: MHUD_TEST_PANIC_AFTER=<сек> — паника в главном потоке (проверка журнала и перезапуска)
+        #[cfg(debug_assertions)]
+        if std::env::var("MHUD_TEST_PANIC_AFTER").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|s| self.started.elapsed().as_secs() >= s) {
+            panic!("test panic (MHUD_TEST_PANIC_AFTER)");
+        }
         if test_exit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if ctx.input(|i| i.viewport().close_requested()) {
