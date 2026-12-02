@@ -15,19 +15,21 @@ use crate::update;
 use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui, ViewportBuilder, ViewportId};
 
 /// Разделы: id (он же аргумент `--settings`), значок, название в меню, заголовок страницы.
-const PAGES: [(&str, char, &str, &str); 7] = [
+const PAGES: [(&str, char, &str, &str); 9] = [
     ("taskbar", ic::TASKBAR, "Панель задач", "Капсула в панели задач"),
     ("floating", ic::WINDOW, "Поверх окон", "Плавающая капсула"),
     ("blocks", ic::LAYOUT, "Блоки", "Блоки и датчики"),
+    ("pomodoro", ic::TIMER, "Pomodoro", "Pomodoro"),
+    ("clocks", ic::GLOBE, "Часы", "Часы и часовые пояса"),
+    ("calendar", ic::CALENDAR, "Календарь", "Календарь и задачи"),
     ("sources", ic::SENSORS, "Источники", "Источники данных"),
-    ("planner", ic::CALENDAR, "Планировщик", "Планировщик и Pomodoro"),
     ("look", ic::PALETTE, "Внешний вид", "Цвет и шрифт"),
     ("system", ic::SETTINGS, "Система", "Система и обновления"),
 ];
 /// Меню слева — три группы разделов из `PAGES`.
-const GROUPS: [(&str, &[&str]); 3] = [("Капсулы", &["taskbar", "floating", "blocks"]), ("Данные", &["sources", "planner"]), ("Приложение", &["look", "system"])];
+const GROUPS: [(&str, &[&str]); 3] = [("Капсулы", &["taskbar", "floating", "blocks"]), ("Мини-приложения", &["pomodoro", "clocks", "calendar"]), ("Приложение", &["sources", "look", "system"])];
 
-pub const TABS: [&str; 7] = ["taskbar", "floating", "blocks", "sources", "planner", "look", "system"];
+pub const TABS: [&str; 9] = ["taskbar", "floating", "blocks", "pomodoro", "clocks", "calendar", "sources", "look", "system"];
 
 const SEEDS: [(&str, &str); 6] = [("Indigo", "#3F51B5"), ("Teal", "#009688"), ("Emerald", "#2E7D5B"), ("Deep Purple", "#673AB7"), ("Amber", "#FFB300"), ("Rose", "#C2185B")];
 
@@ -46,6 +48,7 @@ mod ic {
     pub const OPACITY: char = '\u{E81E}';
     pub const FONT: char = '\u{E8D2}';
     pub const GLOBE: char = '\u{E774}';
+    pub const TIMER: char = '\u{E916}';
     pub const POWER: char = '\u{E7E8}';
     pub const SYNC: char = '\u{E895}';
     pub const FOLDER: char = '\u{E8B7}';
@@ -388,11 +391,6 @@ fn blocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
             tb.sensors.swap(a, b);
         }
     });
-    section(ui, m, ic::CLOCK, "Время", Some("Главный пояс и список поясов — в планировщике, вкладка «Часовые пояса»"), |ui| {
-        switch_row(ui, m, "Дата", None, &mut tb.show_date);
-        switch_row(ui, m, "Секунды", None, &mut tb.show_seconds);
-        switch_row(ui, m, "12-часовой формат", None, &mut tb.hour12);
-    });
     section(ui, m, ic::SENSORS, "Датчики", None, |ui| {
         switch_row(ui, m, "Температуры", None, &mut tb.show_temps);
         row(ui, m, "Микро-график CPU", None, |ui| {
@@ -449,21 +447,12 @@ fn sources_page(ui: &mut Ui, app: &App, m: &M3) {
     });
 }
 
-fn planner_page(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::CALENDAR, "Напоминания", Some("Задачи, календарь и часовые пояса — в окне планировщика"), |ui| {
-        let n = &mut app.cfg.notifications;
-        switch_row(ui, m, "Напоминать о задачах со временем", None, &mut n.enabled);
-        let mut minutes = n.minutes_before as f32;
-        slider_row(ui, m, "За сколько минут", None, &mut minutes, 0.0..=60.0, 1.0, &format!(" {}", t("мин")), n.enabled);
-        n.minutes_before = minutes as _;
-        row(ui, m, "Планировщик", None, |ui| {
-            if ui.button(t("Открыть планировщик")).clicked() {
-                app.open_planner(None);
-            }
-        });
-    });
-    section(ui, m, ic::CLOCK, "Pomodoro", Some("Щелчок по кольцу в капсуле — старт / пауза, колесо мыши — ± минуты"), |ui| {
+/* ───────────────────────────── мини-приложения ───────────────────────────── */
+
+fn pomodoro_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::TIMER, "Pomodoro", Some("Щелчок по кольцу в капсуле — старт / пауза, колесо мыши — ± минуты, двойной щелчок — окно Pomodoro"), |ui| {
         let p = &mut app.cfg.pomodoro;
+        ui.label(RichText::new(t("Профиль: фокус / перерыв / длинный перерыв")).size(14.0));
         ui.spacing_mut().item_spacing.y = 6.0;
         for prof in &crate::pomodoro::PROFILES {
             ui.radio_value(&mut p.profile_id, prof.id.to_string(), format!("{} — {} / {} / {} {}", t(prof.name), prof.work, prof.short, prof.long, t("мин")));
@@ -472,6 +461,71 @@ fn planner_page(ui: &mut Ui, app: &mut App, m: &M3) {
         switch_row(ui, m, "Перерыв начинается сам", None, &mut p.auto_start_breaks);
         switch_row(ui, m, "Фокус после перерыва начинается сам", None, &mut p.auto_start_work);
         switch_row(ui, m, "Звук в конце фазы", None, &mut p.sound);
+        row(ui, m, "Таймер и история сессий", None, |ui| {
+            if ui.button(t("Открыть Pomodoro")).clicked() {
+                app.open_planner(Some("pomodoro"));
+            }
+        });
+    });
+}
+
+fn clocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::GLOBE, "Часовые пояса", Some("Капсула показывает время главного пояса; колесо мыши на времени — следующий пояс"), |ui| {
+        let now = chrono::Utc::now();
+        let main = crate::zones::at(&crate::zones::active(&app.cfg.clocks), now);
+        let hour12 = app.cfg.taskbar.hour12;
+        let mut make_main = None;
+        for z in &app.cfg.clocks.zones {
+            let zt = crate::zones::at(z, now);
+            let is_main = z.id == app.cfg.clocks.active_id;
+            let time = zt.wall.format(if hour12 { "%I:%M %p" } else { "%H:%M" }).to_string();
+            let mut hint = format!("{time} · {}", zt.code);
+            if !is_main {
+                hint = format!("{hint} · {}", crate::zones::diff_text(zt.offset_min - main.offset_min));
+                let day = crate::zones::day_text(&zt, &main);
+                if !day.is_empty() {
+                    hint = format!("{hint} · {day}");
+                }
+            }
+            row(ui, m, &zt.name, Some(&hint), |ui| {
+                if is_main {
+                    ui.label(bold(t("главный"), 13.5).color(m.primary));
+                } else if ui.button(t("Сделать главным")).clicked() {
+                    make_main = Some(z.id.clone());
+                }
+            });
+        }
+        if let Some(id) = make_main {
+            app.cfg.clocks.active_id = id;
+        }
+        row(ui, m, "Добавить или убрать пояс", Some("Поиск по городам всей базы часовых поясов"), |ui| {
+            if ui.button(t("Открыть часовые пояса")).clicked() {
+                app.open_planner(Some("zones"));
+            }
+        });
+        // время в списке идёт — обновлять раз в 10 секунд достаточно
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(10));
+    });
+    let tb = &mut app.cfg.taskbar;
+    section(ui, m, ic::CLOCK, "Время в капсуле", None, |ui| {
+        switch_row(ui, m, "Дата", None, &mut tb.show_date);
+        switch_row(ui, m, "Секунды", None, &mut tb.show_seconds);
+        switch_row(ui, m, "12-часовой формат", None, &mut tb.hour12);
+    });
+}
+
+fn calendar_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::CALENDAR, "Напоминания", Some("Карточка в правом нижнем углу экрана перед задачей со временем"), |ui| {
+        let n = &mut app.cfg.notifications;
+        switch_row(ui, m, "Напоминать о задачах со временем", None, &mut n.enabled);
+        let mut minutes = n.minutes_before as f32;
+        slider_row(ui, m, "За сколько минут", None, &mut minutes, 0.0..=60.0, 1.0, &format!(" {}", t("мин")), n.enabled);
+        n.minutes_before = minutes as _;
+        row(ui, m, "Календарь и задачи", Some("Двойной щелчок по времени в капсуле открывает его тоже"), |ui| {
+            if ui.button(t("Открыть календарь")).clicked() {
+                app.open_planner(Some("calendar"));
+            }
+        });
     });
 }
 
@@ -490,8 +544,14 @@ fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
                 }
             }
         });
-        row(ui, m, "Свой цвет", Some("#RRGGBB"), |ui| {
+        row(ui, m, "Свой цвет", Some("Палитра или #RRGGBB"), |ui| {
+            // справа налево: поле HEX, левее — образец, по щелчку открывает палитру egui (оттенок / насыщенность / яркость)
             ui.add(egui::TextEdit::singleline(&mut app.cfg.theme.seed).desired_width(90.0));
+            let mut c = Color32::from_hex(app.cfg.theme.seed.trim()).unwrap_or(m.primary);
+            ui.spacing_mut().interact_size = vec2(46.0, 30.0);
+            if egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque).changed() {
+                app.cfg.theme.seed = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
+            }
         });
         // образцы ролей — видно, что получится
         ui.horizontal(|ui| {
@@ -603,7 +663,9 @@ pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
                             "floating" => floating_page(ui, app, &m),
                             "blocks" => blocks_page(ui, app, &m),
                             "sources" => sources_page(ui, app, &m),
-                            "planner" => planner_page(ui, app, &m),
+                            "pomodoro" => pomodoro_page(ui, app, &m),
+                            "clocks" => clocks_page(ui, app, &m),
+                            "calendar" => calendar_page(ui, app, &m),
                             "look" => look_page(ui, app, &m),
                             "system" => system_page(ui, app, &m),
                             _ => taskbar_page(ui, app, &m),

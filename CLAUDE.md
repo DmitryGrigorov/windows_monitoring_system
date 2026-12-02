@@ -19,7 +19,7 @@
 
 ```powershell
 cargo run                                   # капсула (debug, с консолью)
-cargo run -- --settings system              # сразу открыть настройки (taskbar, floating, blocks, sources, planner, look, system)
+cargo run -- --settings system              # сразу открыть настройки (taskbar, floating, blocks, pomodoro, clocks, calendar, sources, look, system)
 cargo run -- --monitor cpu                  # сразу открыть Системный монитор (cpu, gpu, ram, net, disk, power, processes)
 cargo run -- --monitor processes --filter 1234   # … с начальным фильтром списка процессов (для проверок)
 cargo run -- --planner pomodoro             # сразу открыть планировщик (calendar, pomodoro, zones)
@@ -140,8 +140,10 @@ cargo build --release                       # target\release\material-hud-native
   AMD / Intel), `lhm.rs` (LibreHardwareMonitor через WMI), `aida.rs` (shared memory `AIDA64_SensorValues`),
   `model.rs` (снимок `Metrics`, camelCase как в версии на Tauri). Не перенесён FPS (ETW / RTSS).
 - `settings.rs` — окно настроек как **immediate viewport** внутри `App::ui`, скомпоновано как настройки World Clock:
-  слева меню по группам (`GROUPS`: «Капсулы» — панель задач, поверх окон, блоки; «Данные» — источники, планировщик;
-  «Приложение» — внешний вид, система), внизу язык RU / EN и версия; справа заголовок страницы и секции-карточки M3
+  слева меню по группам (`GROUPS`: «Капсулы» — панель задач, поверх окон, блоки; «Мини-приложения» — Pomodoro,
+  Часы (список поясов с «Сделать главным», время в капсуле), Календарь (напоминания) — у каждого кнопка, открывающая
+  свою вкладку планировщика; «Приложение» — источники, внешний вид (образцы, палитра egui
+  `color_edit_button_srgba` и поле HEX), система), внизу язык RU / EN и версия; справа заголовок страницы и секции-карточки M3
   (`section`: значок Segoe Fluent, заголовок, пояснение) со строками `row` / `switch_row` / `seg` / `slider_row`
   (переключатель и сегментированные кнопки нарисованы сами, как в World Clock). Ширина содержимого — до 820.
   «Панель задач» и «Блоки» начинаются с **Live Preview** обеих капсул (`live_preview`) — той же сцены
