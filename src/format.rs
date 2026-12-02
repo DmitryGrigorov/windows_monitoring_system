@@ -14,12 +14,18 @@ pub fn gb(bytes: u64, digits: usize) -> String {
 
 /// Полные единицы («25 КБ/с»): одиночные буквы («25К») читались плохо.
 pub fn speed(bps: f64) -> String {
+    let (n, unit) = speed_parts(bps);
+    format!("{n}{NBSP}{unit}")
+}
+
+/// Число и единица отдельно (узкий столбик плавающей капсулы ставит их друг под другом).
+pub fn speed_parts(bps: f64) -> (String, String) {
     if bps >= MB {
-        format!("{:.1}{NBSP}{}", bps / MB, t("МБ/с"))
+        (format!("{:.1}", bps / MB), t("МБ/с"))
     } else if bps >= 1024.0 {
-        format!("{:.0}{NBSP}{}", bps / 1024.0, t("КБ/с"))
+        (format!("{:.0}", bps / 1024.0), t("КБ/с"))
     } else {
-        format!("{:.0}{NBSP}{}", bps.max(0.0), t("Б/с"))
+        (format!("{:.0}", bps.max(0.0)), t("Б/с"))
     }
 }
 

@@ -853,8 +853,13 @@ impl App {
             Origin::Floating(r) => {
                 let z = c.anchor.translate(-egui::vec2(FLOAT_MARGIN, FLOAT_MARGIN));
                 if self.cfg.floating.vertical {
-                    let right = r.max.x + gap;
-                    let x = if right + scene.size.x <= wr { right } else { r.min.x - scene.size.x - gap };
+                    let (right, left) = (r.max.x + gap, r.min.x - scene.size.x - gap);
+                    let x = match self.cfg.floating.card_side.as_str() {
+                        "left" => left,
+                        "right" => right,
+                        _ if right + scene.size.x <= wr => right,
+                        _ => left,
+                    };
                     (x, r.min.y + z.center().y - scene.size.y / 2.0)
                 } else {
                     let above = r.min.y - scene.size.y - gap;
@@ -1111,7 +1116,7 @@ impl App {
         let vertical = self.cfg.floating.vertical;
         crate::app::show_child(ctx, ViewportId::from_hash_of("floating"), builder, |ui, _class| {
             let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
-            let r = CornerRadius::same((scene.size.min_elem() / 2.0).min(255.0) as u8);
+            let r = crate::view::radius(scene.size);
             let mut p = ui.painter().clone();
             p.set_opacity(fade);
             p.add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) }.as_shape(pill, r));

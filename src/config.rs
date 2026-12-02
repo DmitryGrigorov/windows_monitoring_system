@@ -170,11 +170,13 @@ pub struct Floating {
     pub ghost_opacity: f32,
     /// Блоки друг под другом (столбик), а не в строку.
     pub vertical: bool,
+    /// С какой стороны столбика открывается карточка: `auto` (справа, а если там нет места — слева), `left`, `right`.
+    pub card_side: String,
 }
 
 impl Default for Floating {
     fn default() -> Self {
-        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0, vertical: false }
+        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0, vertical: false, card_side: "auto".into() }
     }
 }
 
@@ -319,6 +321,9 @@ impl AppConfig {
         cfg.notifications.minutes_before = cfg.notifications.minutes_before.clamp(0, 120);
         cfg.floating.opacity = cfg.floating.opacity.clamp(30.0, 100.0);
         cfg.floating.ghost_opacity = cfg.floating.ghost_opacity.clamp(5.0, 90.0);
+        if !["auto", "left", "right"].contains(&cfg.floating.card_side.as_str()) {
+            cfg.floating.card_side = "auto".into();
+        }
         if !Floating::GHOST_MODES.contains(&cfg.floating.ghost.as_str()) {
             cfg.floating.ghost = "off".into();
         }

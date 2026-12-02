@@ -244,7 +244,7 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
     // нейтральный «рабочий стол» под капсулой — видно и подложку, и прозрачность призрака
     p.rect_filled(rect, CornerRadius::same(10), if m.dark { Color32::from_rgb(52, 60, 84) } else { Color32::from_rgb(178, 190, 214) });
     let x = rect.min.x + ((w - scene.size.x * cols - 32.0 * (cols - 1.0)) / 2.0).max(8.0);
-    let r = CornerRadius::same((scene.size.min_elem() / 2.0).min(255.0) as u8);
+    let r = crate::view::radius(scene.size);
     let draw = |left: f32, top: f32, opacity: f32| {
         let mut p = p.clone();
         p.set_opacity(opacity);
@@ -332,6 +332,11 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
             row(ui, m, "Расположение блоков", Some("Столбиком — блоки друг под другом, карточка открывается сбоку"), |ui| {
                 seg(ui, m, &mut f.vertical, &[(false, t("В строку")), (true, t("Столбиком"))]);
             });
+            if f.vertical {
+                row(ui, m, "Карточка блока", Some("С какой стороны столбика она открывается"), |ui| {
+                    seg(ui, m, &mut f.card_side, &str_items(&[("auto", "Авто"), ("left", "Слева"), ("right", "Справа")]));
+                });
+            }
         });
         slider_row(ui, m, "Непрозрачность подложки", Some("Текст и графики остаются чёткими"), &mut f.opacity, 30.0..=100.0, 1.0, " %", on);
     });

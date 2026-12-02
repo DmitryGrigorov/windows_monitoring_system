@@ -22,7 +22,8 @@ Since 0.3.0 this native version is the main one. The previous Tauri version (0.2
   windows, dragged anywhere with the mouse, with the same cards; hidden while a full-screen game runs.
   Ghost mode dims it under the cursor (optionally letting clicks through to the window beneath) or
   while the cursor is away; hold Ctrl to bring it back. It has its own set of blocks and can be a row
-  or a column (blocks one under another, cards open to the side).
+  or a narrow column (the capsule turned by 90°: blocks one under another, cards open on the left or
+  right side, as you choose).
 
 ![Floating capsule with a card](docs/floating-card-en.png)
 
