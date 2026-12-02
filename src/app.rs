@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 const CARD_TITLE: &str = "Material HUD card";
 /// Заголовок окна плавающей капсулы — по нему находится её HWND.
 const FLOAT_TITLE: &str = "Material HUD floating";
+/// Поле окна плавающей капсулы под тень.
+const FLOAT_MARGIN: f32 = 10.0;
 
 /// История за последние `HISTORY` тактов (≈ 2 минуты) — графики карточек и спарклайны капсулы.
 #[derive(Default, Clone)]
@@ -136,7 +138,8 @@ struct CardState {
     kind: SensorId,
     origin: Origin,
     /// Блок капсулы, к которому привязана карточка: левый край и ширина в логических пикселях.
-    anchor: (f32, f32),
+    /// Область блока, по которому открыта карточка (в координатах окна капсулы).
+    anchor: egui::Rect,
     /// Закреплённая карточка не закрывается, когда курсор уходит (но закрывается щелчком в стороне).
     pinned: bool,
     /// С какого момента курсор вне капсулы и карточки.
@@ -349,7 +352,7 @@ impl App {
         let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
         let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
         let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
-        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo, floating })
+        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo, floating, vertical: floating && self.cfg.floating.vertical })
     }
 
     pub fn sync_tray_autostart(&self) {
@@ -718,7 +721,7 @@ impl App {
         self.card = Some(CardState {
             kind,
             origin,
-            anchor: (zone.min.x, zone.width()),
+            anchor: zone,
             pinned: false,
             away_since: None,
             hwnd,
@@ -842,12 +845,21 @@ impl App {
         let (x, y) = match c.origin {
             Origin::Taskbar => {
                 let y = if tb.edge == taskbar::Edge::Top { bb + gap } else { by - scene.size.y - gap };
-                (bx + c.anchor.0 + c.anchor.1 / 2.0 - scene.size.x / 2.0, y)
+                (bx + c.anchor.center().x - scene.size.x / 2.0, y)
             }
             // у плавающей капсулы — над ней, а если сверху не хватает места, то под ней
+            // у плавающей капсулы — над ней, а если сверху не хватает места, то под ней; у столбика —
+            // справа от него напротив блока, а если справа не хватает места, то слева
             Origin::Floating(r) => {
-                let above = r.min.y - scene.size.y - gap;
-                (r.min.x + c.anchor.0 + c.anchor.1 / 2.0 - scene.size.x / 2.0, if above >= wt { above } else { r.max.y + gap })
+                let z = c.anchor.translate(-egui::vec2(FLOAT_MARGIN, FLOAT_MARGIN));
+                if self.cfg.floating.vertical {
+                    let right = r.max.x + gap;
+                    let x = if right + scene.size.x <= wr { right } else { r.min.x - scene.size.x - gap };
+                    (x, r.min.y + z.center().y - scene.size.y / 2.0)
+                } else {
+                    let above = r.min.y - scene.size.y - gap;
+                    (r.min.x + z.center().x - scene.size.x / 2.0, if above >= wt { above } else { r.max.y + gap })
+                }
             }
         };
         let x = x.clamp(wl, (wr - scene.size.x).max(wl));
@@ -1027,7 +1039,7 @@ impl App {
             }
             return;
         }
-        const M: f32 = 10.0; // поле под тень
+        const M: f32 = FLOAT_MARGIN;
         // текст и цвета — по своей подложке (тема M3), а не по панели задач
         let own = taskbar::TaskbarState { light: !self.m3.dark, accent: None, thickness: 44.0, held: false, ..tb.clone() };
         let scene = self.capsule_scene(ctx, &own, true);
@@ -1041,6 +1053,10 @@ impl App {
         // окно не должно потеряться за краем после смены мониторов или разрешения
         if pos.x > monitor.x * 3.0 || pos.y > monitor.y * 3.0 || pos.x < -monitor.x || pos.y < -size.y {
             pos = egui::pos2(monitor.x - size.x - 16.0, 16.0);
+        }
+        // столбик выше строки: после смены раскладки капсула не должна уйти за нижний край
+        if self.float_drag.is_none() && pos.y + size.y > monitor.y && monitor.y > size.y {
+            pos.y = monitor.y - size.y;
         }
         // перетаскивание: окно следует за курсором (координаты экрана из WinAPI — окно едет под курсором)
         let scale = ctx.pixels_per_point();
@@ -1092,9 +1108,10 @@ impl App {
         let dragged = self.float_drag.is_some_and(|d| d.2);
         let rect = egui::Rect::from_min_size(pos + egui::vec2(M, M), scene.size);
         let hwnd = self.float_hwnd;
+        let vertical = self.cfg.floating.vertical;
         crate::app::show_child(ctx, ViewportId::from_hash_of("floating"), builder, |ui, _class| {
             let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
-            let r = CornerRadius::same((scene.size.y / 2.0).min(255.0) as u8);
+            let r = CornerRadius::same((scene.size.min_elem() / 2.0).min(255.0) as u8);
             let mut p = ui.painter().clone();
             p.set_opacity(fade);
             p.add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) }.as_shape(pill, r));
@@ -1103,7 +1120,7 @@ impl App {
             let shift = egui::vec2(M, M);
             let hover = ui.ctx().input(|i| i.pointer.hover_pos());
             for (zone, id) in &scene.zones {
-                let z = zone.translate(shift).shrink2(egui::vec2(0.0, 5.0));
+                let z = zone.translate(shift).shrink2(if vertical { egui::vec2(5.0, 1.0) } else { egui::vec2(0.0, 5.0) });
                 if hover.is_some_and(|h| z.contains(h)) || open == Some(*id) {
                     p.rect_filled(z, CornerRadius::same(10), alpha(fg, 0.08));
                 }

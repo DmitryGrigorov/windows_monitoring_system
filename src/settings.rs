@@ -233,27 +233,37 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
     let f = &app.cfg.floating;
     let w = ui.available_width();
     let ghost = with_ghost && f.ghost_on();
-    let rows = if ghost { 2.0 } else { 1.0 };
+    // вторая капсула (призрак) — под первой, а у столбика — справа от него
+    let (rows, cols) = match (ghost, f.vertical) {
+        (false, _) => (1.0, 1.0),
+        (true, false) => (2.0, 1.0),
+        (true, true) => (1.0, 2.0),
+    };
     let (rect, _) = ui.allocate_exact_size(vec2(w, (scene.size.y + 16.0) * rows + 16.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
     // нейтральный «рабочий стол» под капсулой — видно и подложку, и прозрачность призрака
     p.rect_filled(rect, CornerRadius::same(10), if m.dark { Color32::from_rgb(52, 60, 84) } else { Color32::from_rgb(178, 190, 214) });
-    let x = rect.min.x + ((w - scene.size.x) / 2.0).max(8.0);
-    let r = CornerRadius::same((scene.size.y / 2.0).min(255.0) as u8);
-    let draw = |top: f32, opacity: f32| {
+    let x = rect.min.x + ((w - scene.size.x * cols - 32.0 * (cols - 1.0)) / 2.0).max(8.0);
+    let r = CornerRadius::same((scene.size.min_elem() / 2.0).min(255.0) as u8);
+    let draw = |left: f32, top: f32, opacity: f32| {
         let mut p = p.clone();
         p.set_opacity(opacity);
-        let pill = egui::Rect::from_min_size(pos2(x, top), scene.size);
+        let pill = egui::Rect::from_min_size(pos2(left, top), scene.size);
         p.rect_filled(pill, r, alpha(m.surface_container_high, f.opacity / 100.0));
         p.rect_stroke(pill, r, Stroke::new(1.0, alpha(m.outline_variant, 0.6 * f.opacity / 100.0)), egui::StrokeKind::Inside);
         p.extend(scene.shapes.iter().cloned().map(|mut s| {
-            s.translate(vec2(x, top));
+            s.translate(vec2(left, top));
             s
         }));
     };
-    draw(rect.min.y + 16.0, 1.0);
+    draw(x, rect.min.y + 16.0, 1.0);
     if ghost {
-        draw(rect.min.y + 32.0 + scene.size.y, f.ghost_opacity / 100.0);
+        let dim = f.ghost_opacity / 100.0;
+        if f.vertical {
+            draw(x + scene.size.x + 32.0, rect.min.y + 16.0, dim);
+        } else {
+            draw(x, rect.min.y + 32.0 + scene.size.y, dim);
+        }
     }
 }
 
@@ -310,9 +320,19 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
         });
     });
     let on = app.cfg.floating.enabled;
-    section(ui, m, ic::OPACITY, "Live Preview", Some("С текущими данными; ниже — она же в тусклом состоянии призрака"), |ui| floating_preview(ui, app, m, true));
+    let hint = match (app.cfg.floating.ghost_on(), app.cfg.floating.vertical) {
+        (false, _) => "С текущими данными",
+        (true, false) => "С текущими данными; ниже — она же в тусклом состоянии призрака",
+        (true, true) => "С текущими данными; справа — она же в тусклом состоянии призрака",
+    };
+    section(ui, m, ic::OPACITY, "Live Preview", Some(hint), |ui| floating_preview(ui, app, m, true));
     section(ui, m, ic::OPACITY, "Вид", None, |ui| {
         let f = &mut app.cfg.floating;
+        ui.add_enabled_ui(on, |ui| {
+            row(ui, m, "Расположение блоков", Some("Столбиком — блоки друг под другом, карточка открывается сбоку"), |ui| {
+                seg(ui, m, &mut f.vertical, &[(false, t("В строку")), (true, t("Столбиком"))]);
+            });
+        });
         slider_row(ui, m, "Непрозрачность подложки", Some("Текст и графики остаются чёткими"), &mut f.opacity, 30.0..=100.0, 1.0, " %", on);
     });
     section(ui, m, ic::GHOST, "Призрак", Some("Капсула становится прозрачной и не мешает видеть то, что под ней"), |ui| {

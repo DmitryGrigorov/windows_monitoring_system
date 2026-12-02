@@ -2,7 +2,7 @@
 
 A Windows 10/11 system monitor that lives in the taskbar — a native port of
 [Material HUD](https://github.com/DmitryGrigorov/windows_monitoring_system) to pure Rust + egui.
-No WebView, no Node.js: one small exe (about 8 MB), one process.
+No WebView, no Node.js: one small exe (about 10 MB), one process.
 
 ![Capsule in the taskbar](docs/capsule-en.png)
 
@@ -21,9 +21,12 @@ Since 0.3.0 this native version is the main one. The previous Tauri version (0.2
 - **Floating capsule** (optional, tray menu or settings): the same blocks in a pill on top of all
   windows, dragged anywhere with the mouse, with the same cards; hidden while a full-screen game runs.
   Ghost mode dims it under the cursor (optionally letting clicks through to the window beneath) or
-  while the cursor is away; hold Ctrl to bring it back.
+  while the cursor is away; hold Ctrl to bring it back. It has its own set of blocks and can be a row
+  or a column (blocks one under another, cards open to the side).
 
 ![Floating capsule with a card](docs/floating-card-en.png)
+
+![Floating capsule as a column](docs/floating-column-en.png)
 
 ![Graphics card](docs/card-gpu-en.png) ![Power card](docs/card-power-en.png)
 
@@ -40,7 +43,8 @@ Since 0.3.0 this native version is the main one. The previous Tauri version (0.2
 
 ![Planner](docs/planner-en.png)
 
-- **Settings** with a side menu and a live preview of the capsule; a new-version notice
+- **Settings** with a side menu (capsules, mini apps — Pomodoro, clocks, calendar — and the app) and a
+  live preview of both capsules; a new-version notice
   (notification only, checks GitHub releases); tray icon and menu (also on right-click on the
   capsule), single instance, autostart, Russian / English.
 

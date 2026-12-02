@@ -30,6 +30,8 @@ pub struct Input<'a> {
     pub pomo: &'a Pomo,
     /// Сцена плавающей капсулы: свой набор блоков (`SensorSlot::floating`).
     pub floating: bool,
+    /// Столбик: блоки друг под другом, разделители горизонтальные (только плавающая капсула).
+    pub vertical: bool,
 }
 
 /// Состояние Pomodoro для кольца в капсуле.
@@ -404,7 +406,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let c = Ctx { egui: ctx, em: tb.font_size.clamp(9.0, 20.0), fg: taskbar_fg(i.tb.light) };
     let thickness = i.tb.thickness.max(24.0);
     // Узкая панель задач («мелкие значки»): блоки в одну строку.
-    let one_line = thickness < 36.0;
+    let one_line = thickness < 36.0 && !i.vertical;
     let ch = c.ch(c.em, 400);
 
     let mut cells: Vec<(SensorId, Cell)> = vec![];
@@ -422,6 +424,10 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let div_len = tb.divider_length.clamp(30.0, 100.0) / 100.0 * thickness;
     let div_color = alpha(c.fg, tb.divider_opacity.clamp(10.0, 60.0) / 100.0);
     let edges = tb.dividers && tb.edge_dividers && !cells.is_empty();
+
+    if i.vertical {
+        return column(cells, tb, ch, thickness, div_color);
+    }
 
     let mut shapes = vec![];
     let mut zones = vec![];
@@ -467,4 +473,56 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
         x += 1.0;
     }
     Scene { shapes, size: vec2((x + ROOT_PAD).ceil(), thickness), zones }
+}
+
+/// Поля столбика: по бокам — чтобы текст не заходил на скругление углов, сверху и снизу у блока.
+const COL_PAD_X: f32 = 12.0;
+const COL_PAD_Y: f32 = 6.0;
+
+/// Вертикальная раскладка (столбик): блоки друг под другом на общую ширину самого широкого, подпись
+/// слева, значение справа; разделители повёрнуты на 90° — горизонтальные. Ширина столбика от
+/// показаний не зависит (резервирование ширины то же), высота — от набора блоков.
+fn column(cells: Vec<(SensorId, Cell)>, tb: &crate::config::Taskbar, ch: f32, thickness: f32, div_color: Color32) -> Scene {
+    let size_of = |cell: &Cell| match &cell.bottom {
+        Some(b) => (cell.top.width().max(b.width()), cell.top.height + b.height),
+        None => (cell.top.width(), cell.top.height),
+    };
+    let inner = cells.iter().map(|(_, cell)| size_of(cell).0.max(cell.min_w * ch)).fold(thickness - COL_PAD_X * 2.0, f32::max).ceil();
+    let width = inner + COL_PAD_X * 2.0;
+    let div_len = (tb.divider_length.clamp(30.0, 100.0) / 100.0 * width).round();
+    let divider = |y: f32, shapes: &mut Vec<Shape>| {
+        shapes.push(Shape::rect_filled(Rect::from_min_size(pos2(((width - div_len) / 2.0).round(), y), vec2(div_len, 1.0)), CornerRadius::ZERO, div_color));
+    };
+    let edges = tb.dividers && tb.edge_dividers && !cells.is_empty();
+    let mut shapes = vec![];
+    let mut zones = vec![];
+    let mut y = ROOT_PAD;
+    if edges {
+        divider(y, &mut shapes);
+        y += 1.0 + ROOT_GAP;
+    }
+    let count = cells.len();
+    for (n, (id, cell)) in cells.into_iter().enumerate() {
+        if tb.dividers && n > 0 {
+            divider(y, &mut shapes);
+            y += 1.0 + ROOT_GAP;
+        }
+        let pad = if id == SensorId::Time { COL_PAD_Y + 2.0 } else { COL_PAD_Y };
+        let (_, height) = size_of(&cell);
+        let origin = pos2(COL_PAD_X, (y + pad).round());
+        cell.top.draw(origin, inner, cell.spread, &mut shapes);
+        if let Some(b) = &cell.bottom {
+            b.draw(origin + vec2(0.0, cell.top.height), inner, cell.spread, &mut shapes);
+        }
+        let zone = Rect::from_min_size(pos2(0.0, y), vec2(width, height + pad * 2.0));
+        zones.push((zone, id));
+        y = zone.max.y + if n + 1 < count { ROOT_GAP } else { 0.0 };
+    }
+    if edges {
+        y += ROOT_GAP;
+        divider(y, &mut shapes);
+        y += 1.0;
+    }
+    // высота не меньше ширины: пустой столбик — круг, а не полоска
+    Scene { shapes, size: vec2(width, (y + ROOT_PAD).ceil().max(thickness)), zones }
 }

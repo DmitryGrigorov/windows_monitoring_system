@@ -168,11 +168,13 @@ pub struct Floating {
     pub ghost: String,
     /// Непрозрачность капсулы в тусклом состоянии, %.
     pub ghost_opacity: f32,
+    /// Блоки друг под другом (столбик), а не в строку.
+    pub vertical: bool,
 }
 
 impl Default for Floating {
     fn default() -> Self {
-        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0 }
+        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0, vertical: false }
     }
 }
 
@@ -343,7 +345,8 @@ pub fn config_path() -> PathBuf {
 pub fn load() -> AppConfig {
     let path = config_path();
     match std::fs::read_to_string(&path) {
-        Ok(text) => AppConfig::from_json(&text).unwrap_or_default(),
+        // BOM ставят Блокнот и PowerShell 5: с ним конфиг не разбирался и молча сбрасывался на умолчания
+        Ok(text) => AppConfig::from_json(text.trim_start_matches('\u{feff}')).unwrap_or_default(),
         Err(_) => {
             let cfg = AppConfig::default();
             save(&cfg);
