@@ -26,7 +26,21 @@ pub const SENSOR_IDS: [SensorId; 8] = [SensorId::Time, SensorId::Pomodoro, Senso
 #[serde(rename_all = "camelCase")]
 pub struct SensorSlot {
     pub id: SensorId,
+    /// Показывать в капсуле на панели задач.
     pub visible: bool,
+    /// Показывать в плавающей капсуле; `None` (конфиг до 0.3.1) — как в панели задач.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floating: Option<bool>,
+}
+
+impl SensorSlot {
+    pub fn shown(&self, floating: bool) -> bool {
+        if floating {
+            self.floating.unwrap_or(self.visible)
+        } else {
+            self.visible
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,7 +137,7 @@ impl Default for Taskbar {
             enabled: true,
             position: "auto".into(),
             offset: 8.0,
-            sensors: SENSOR_IDS.iter().map(|id| SensorSlot { id: *id, visible: *id != SensorId::Disk }).collect(),
+            sensors: SENSOR_IDS.iter().map(|id| SensorSlot { id: *id, visible: *id != SensorId::Disk, floating: None }).collect(),
             cpu_graph: "breakdown".into(),
             show_temps: true,
             show_date: true,
@@ -285,7 +299,7 @@ impl AppConfig {
         // блоки, появившиеся в новой версии, дописываются в конец ленты
         for id in SENSOR_IDS {
             if !cfg.taskbar.sensors.iter().any(|s| s.id == id) {
-                cfg.taskbar.sensors.push(SensorSlot { id, visible: false });
+                cfg.taskbar.sensors.push(SensorSlot { id, visible: false, floating: Some(false) });
             }
         }
         if cfg.taskbar.font.trim().is_empty() {
@@ -357,7 +371,7 @@ mod tests {
         assert!(cfg.taskbar.dividers);
         assert_eq!(cfg.taskbar.font_size, 13.0);
         assert_eq!(cfg.taskbar.sensors.len(), SENSOR_IDS.len());
-        assert_eq!(cfg.taskbar.sensors[0], SensorSlot { id: SensorId::Cpu, visible: true });
+        assert_eq!(cfg.taskbar.sensors[0], SensorSlot { id: SensorId::Cpu, visible: true, floating: None });
         assert!(!cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Time).unwrap().visible);
     }
 
@@ -365,5 +379,20 @@ mod tests {
     fn round_trip() {
         let cfg = AppConfig::default();
         assert_eq!(AppConfig::from_json(&cfg.to_json()).unwrap(), cfg);
+    }
+
+    #[test]
+    fn floating_blocks_follow_taskbar_until_set() {
+        let cfg = AppConfig::from_json(r#"{"taskbar":{"sensors":[{"id":"cpu","visible":true},{"id":"gpu","visible":false,"floating":true}]}}"#).unwrap();
+        let cpu = cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Cpu).unwrap();
+        let gpu = cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Gpu).unwrap();
+        assert!(cpu.shown(false) && cpu.shown(true));
+        assert!(!gpu.shown(false) && gpu.shown(true));
+        // новый блок, дописанный в конец сам, скрыт в обеих капсулах
+        let time = cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Time).unwrap();
+        assert!(!time.shown(false) && !time.shown(true));
+        // поле `floating` не пишется, пока его не задали
+        let json = serde_json::to_string(&cfg.taskbar.sensors[0]).unwrap();
+        assert!(!json.contains("floating"), "{json}");
     }
 }

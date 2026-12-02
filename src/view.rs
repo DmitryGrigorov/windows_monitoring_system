@@ -28,6 +28,8 @@ pub struct Input<'a> {
     /// Время в главном поясе виджета.
     pub zone: &'a crate::zones::ZoneTime,
     pub pomo: &'a Pomo,
+    /// Сцена плавающей капсулы: свой набор блоков (`SensorSlot::floating`).
+    pub floating: bool,
 }
 
 /// Состояние Pomodoro для кольца в капсуле.
@@ -406,7 +408,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let ch = c.ch(c.em, 400);
 
     let mut cells: Vec<(SensorId, Cell)> = vec![];
-    for slot in tb.sensors.iter().filter(|s| s.visible) {
+    for slot in tb.sensors.iter().filter(|s| s.shown(i.floating)) {
         let cell = match slot.id {
             SensorId::Time => Some(time_cell(&c, i, one_line)),
             SensorId::Pomodoro => Some(pomo_cell(&c, i)),

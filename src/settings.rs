@@ -208,7 +208,7 @@ fn icon_button(ui: &mut Ui, glyph: char, tip: &str, enabled: bool) -> bool {
 /// Капсула в панели задач: сцена с живыми данными на полосе цвета панели.
 fn preview(ui: &mut Ui, app: &App) {
     let tb = crate::taskbar::state();
-    let scene = app.capsule_scene(ui.ctx(), &tb);
+    let scene = app.capsule_scene(ui.ctx(), &tb, false);
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, scene.size.y + 20.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
@@ -223,13 +223,13 @@ fn preview(ui: &mut Ui, app: &App) {
 }
 
 /// Плавающая капсула: таблетка на своей подложке, как на экране, — и рядом она же в тусклом состоянии.
-fn floating_preview(ui: &mut Ui, app: &App, m: &M3) {
+fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
     let tb = crate::taskbar::state();
     let own = crate::taskbar::TaskbarState { light: !m.dark, accent: None, thickness: 44.0, held: false, ..tb };
-    let scene = app.capsule_scene(ui.ctx(), &own);
+    let scene = app.capsule_scene(ui.ctx(), &own, true);
     let f = &app.cfg.floating;
     let w = ui.available_width();
-    let ghost = f.ghost_on();
+    let ghost = with_ghost && f.ghost_on();
     let rows = if ghost { 2.0 } else { 1.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(w, (scene.size.y + 16.0) * rows + 16.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
@@ -254,10 +254,29 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3) {
     }
 }
 
+/// Live Preview обеих капсул с подписями: в панели задач и плавающей (выключенная — подпись тусклая).
+fn live_preview(ui: &mut Ui, app: &App, m: &M3) {
+    section(ui, m, ic::OPACITY, "Live Preview", Some("Так выглядят обе капсулы — с текущими данными"), |ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let label = |ui: &mut Ui, text: &str, on: bool| {
+            let mut s = t(text);
+            if !on {
+                s = format!("{s} · {}", t("выключена"));
+            }
+            ui.label(RichText::new(s).size(12.5).color(if on { m.on_surface_variant } else { alpha(m.on_surface_variant, 0.6) }));
+        };
+        label(ui, "В панели задач", app.cfg.taskbar.enabled);
+        preview(ui, app);
+        ui.add_space(4.0);
+        label(ui, "Поверх всех окон", app.cfg.floating.enabled);
+        floating_preview(ui, app, m, false);
+    });
+}
+
 /* ───────────────────────────── разделы ───────────────────────────── */
 
 fn taskbar_page(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::OPACITY, "Live Preview", Some("Так капсула выглядит в панели задач — с текущими данными"), |ui| preview(ui, app));
+    live_preview(ui, app, m);
     let tb = &mut app.cfg.taskbar;
     section(ui, m, ic::TASKBAR, "Капсула", None, |ui| {
         switch_row(ui, m, "Показывать капсулу в панели задач", None, &mut tb.enabled);
@@ -288,8 +307,8 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
         });
     });
     let on = app.cfg.floating.enabled;
+    section(ui, m, ic::OPACITY, "Live Preview", Some("С текущими данными; ниже — она же в тусклом состоянии призрака"), |ui| floating_preview(ui, app, m, true));
     section(ui, m, ic::OPACITY, "Вид", None, |ui| {
-        floating_preview(ui, app, m);
         let f = &mut app.cfg.floating;
         slider_row(ui, m, "Непрозрачность подложки", Some("Текст и графики остаются чёткими"), &mut f.opacity, 30.0..=100.0, 1.0, " %", on);
     });
@@ -316,11 +335,30 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
 }
 
 fn blocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    live_preview(ui, app, m);
     let tb = &mut app.cfg.taskbar;
-    section(ui, m, ic::LAYOUT, "Блоки ленты", Some("Общие для капсулы в панели задач и плавающей. Блоки без данных (нет видеокарты, нет датчиков мощности) скрываются сами"), |ui| {
+    let floating_on = app.cfg.floating.enabled;
+    section(ui, m, ic::LAYOUT, "Блоки ленты", Some("Порядок общий, а набор блоков у капсулы в панели задач и у плавающей — свой. Блоки без данных (нет видеокарты, нет датчиков мощности) скрываются сами"), |ui| {
         let n = tb.sensors.len();
         let mut swap = None;
         ui.spacing_mut().item_spacing.y = 4.0;
+        // столбцы переключателей: справа — плавающая капсула, левее — панель задач
+        const COL: f32 = 112.0;
+        let column = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
+            ui.allocate_ui_with_layout(vec2(COL, 28.0), Layout::centered_and_justified(egui::Direction::TopDown), |ui| add(ui));
+        };
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let head = |text: &str, dim: bool| RichText::new(t(text)).size(12.0).color(if dim { alpha(m.on_surface_variant, 0.6) } else { m.on_surface_variant });
+                column(ui, &mut |ui| {
+                    ui.label(head("Поверх окон", !floating_on)).on_hover_text(t("Плавающая капсула"));
+                });
+                column(ui, &mut |ui| {
+                    ui.label(head("Панель задач", !tb.enabled));
+                });
+            });
+        });
         for i in 0..n {
             ui.horizontal(|ui| {
                 if icon_button(ui, ic::UP, "Выше", i > 0) {
@@ -332,7 +370,17 @@ fn blocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
                 ui.add_space(4.0);
                 ui.label(RichText::new(sensor_label(tb.sensors[i].id)).size(14.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    switch(ui, m, &mut tb.sensors[i].visible, true);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let slot = &mut tb.sensors[i];
+                    column(ui, &mut |ui| {
+                        let mut on = slot.shown(true);
+                        if switch(ui, m, &mut on, true).changed() {
+                            slot.floating = Some(on);
+                        }
+                    });
+                    column(ui, &mut |ui| {
+                        switch(ui, m, &mut slot.visible, true);
+                    });
                 });
             });
         }

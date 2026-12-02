@@ -343,13 +343,13 @@ impl App {
     }
 
     /// Сцена капсулы с текущими данными — для окна в панели задач и для Live Preview в настройках.
-    pub fn capsule_scene(&self, ctx: &egui::Context, tb: &taskbar::TaskbarState) -> view::Scene {
+    pub fn capsule_scene(&self, ctx: &egui::Context, tb: &taskbar::TaskbarState, floating: bool) -> view::Scene {
         let s = self.shared.lock().unwrap();
         let utc = chrono::Utc::now();
         let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
         let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
         let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
-        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo })
+        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo, floating })
     }
 
     pub fn sync_tray_autostart(&self) {
@@ -941,7 +941,7 @@ impl App {
     }
 
     fn capsule_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
-        let scene = self.capsule_scene(ctx, tb);
+        let scene = self.capsule_scene(ctx, tb, false);
         // Размер окна задаёт поток `taskbar` (одним SetWindowPos вместе с позицией) — ему нужен
         // только размер содержимого. Никаких ViewportCommand::InnerSize отсюда.
         if scene.size != self.last_content {
@@ -1030,7 +1030,7 @@ impl App {
         const M: f32 = 10.0; // поле под тень
         // текст и цвета — по своей подложке (тема M3), а не по панели задач
         let own = taskbar::TaskbarState { light: !self.m3.dark, accent: None, thickness: 44.0, held: false, ..tb.clone() };
-        let scene = self.capsule_scene(ctx, &own);
+        let scene = self.capsule_scene(ctx, &own, true);
         let size = scene.size + egui::vec2(M * 2.0, M * 2.0);
         let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
         let f = &self.cfg.floating;
