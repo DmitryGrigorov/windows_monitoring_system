@@ -182,9 +182,10 @@ pub fn ghost_input() -> (bool, bool, bool) {
 }
 
 /// Значок в правом нижнем углу плавающей капсулы, в физических пикселях: сдвиг его центра от правого
-/// нижнего угла окна и радиус попадания. Над ним окно не пропускает мышь — по значку можно щёлкнуть.
-pub fn set_ghost_badge(offset: f32, radius: f32) {
-    let v = (offset.round() as u32).min(0xffff) << 16 | (radius.round() as u32).min(0xffff);
+/// нижнего угла окна (внутрь) и радиус попадания. Над ним окно не пропускает мышь — по значку можно щёлкнуть.
+pub fn set_ghost_badge(offset: egui::Vec2, radius: f32) {
+    let c = |v: f32| (v.round().max(0.0) as u32).min(0x3ff);
+    let v = c(offset.x) << 20 | c(offset.y) << 10 | c(radius);
     GHOST_BADGE.store(v, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -201,14 +202,14 @@ fn poll_ghost(ctx: &egui::Context) {
         let over = rect.is_some_and(cursor_on);
         let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000 != 0;
         let b = GHOST_BADGE.load(Relaxed);
-        let (off, rad) = ((b >> 16) as i32, (b & 0xffff) as i32);
+        let (dx, dy, rad) = ((b >> 20 & 0x3ff) as i32, (b >> 10 & 0x3ff) as i32, (b & 0x3ff) as i32);
         let mut pt = POINT::default();
         let badge = over
             && rad > 0
             && unsafe { GetCursorPos(&mut pt) }.is_ok()
             && rect.is_some_and(|r| {
-                let (dx, dy) = (pt.x - (r.right - off), pt.y - (r.bottom - off));
-                dx * dx + dy * dy <= rad * rad
+                let (x, y) = (pt.x - (r.right - dx), pt.y - (r.bottom - dy));
+                x * x + y * y <= rad * rad
             });
         over as u8 | (ctrl as u8) << 1 | (badge as u8) << 2
     } else {

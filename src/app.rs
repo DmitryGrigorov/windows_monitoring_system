@@ -31,18 +31,30 @@ const CARD_TITLE: &str = "Material HUD card";
 const FLOAT_TITLE: &str = "Material HUD floating";
 /// Поле окна плавающей капсулы под тень.
 const FLOAT_MARGIN: f32 = 10.0;
-/// Значок «щелчки сквозь капсулу»: радиус и сдвиг центра внутрь от правого нижнего угла таблетки.
-pub const BADGE_R: f32 = 9.0;
-pub const BADGE_INSET: f32 = 1.0;
+/// Значок «щелчки сквозь капсулу»: радиус области нажатия (и подсветки при наведении).
+pub const BADGE_R: f32 = 11.0;
 
-/// Значок-переключатель щелчков в правом нижнем углу плавающей капсулы: рука на кнопке — щелчки работают,
-/// голый палец — уходят сквозь капсулу (Segoe Fluent Icons EDA4 / E815).
-pub fn touch_badge(p: &egui::Painter, center: egui::Pos2, through: bool, m3: &M3, hover: bool) {
-    let bg = if hover { m3.surface_container_highest } else { m3.surface_container_high };
-    p.circle(center, BADGE_R, bg, egui::Stroke::new(1.0, alpha(m3.outline_variant, 0.8)));
+/// Таблетка плавающей капсулы: под значок в правом нижнем углу отведено место (у строки — справа, у
+/// столбика — снизу), чтобы он не ложился на блоки. → (размер таблетки, сдвиг центра значка от её
+/// правого нижнего угла внутрь). Значок вписан в скругление угла.
+pub fn floating_pill(scene: egui::Vec2, vertical: bool) -> (egui::Vec2, egui::Vec2) {
+    if vertical {
+        (scene + egui::vec2(0.0, 18.0), egui::vec2(13.0, 13.0))
+    } else {
+        (scene + egui::vec2(16.0, 0.0), egui::vec2(15.0, 13.0))
+    }
+}
+
+/// Значок-переключатель щелчков: рука на кнопке — щелчки работают, голый палец — уходят сквозь капсулу
+/// (Segoe Fluent Icons EDA4 / E815). Тихий, как подписи блоков; без подложки, при наведении — подсветка,
+/// как у блоков. Рисуется без прозрачности призрака: тускнеет только капсула.
+pub fn touch_badge(p: &egui::Painter, center: egui::Pos2, through: bool, m3: &M3, fg: egui::Color32, hover: bool) {
+    if hover {
+        p.circle_filled(center, BADGE_R, alpha(fg, 0.10));
+    }
     let icon = if through { "\u{E815}" } else { "\u{EDA4}" };
-    let color = if through { m3.primary } else { m3.on_surface_variant };
-    p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(11.0, fonts::icons()), color);
+    let color = if through { m3.primary } else { alpha(fg, 0.55) };
+    p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(13.0, fonts::icons()), color);
 }
 
 /// История за последние `HISTORY` тактов (≈ 2 минуты) — графики карточек и спарклайны капсулы.
@@ -1061,7 +1073,9 @@ impl App {
         // текст и цвета — по своей подложке (тема M3), а не по панели задач
         let own = taskbar::TaskbarState { light: !self.m3.dark, accent: None, thickness: 44.0, held: false, ..tb.clone() };
         let scene = self.capsule_scene(ctx, &own, true);
-        let size = scene.size + egui::vec2(M * 2.0, M * 2.0);
+        let vertical = self.cfg.floating.vertical;
+        let (pill_size, badge_off) = floating_pill(scene.size, vertical);
+        let size = pill_size + egui::vec2(M * 2.0, M * 2.0);
         let monitor = ctx.input(|i| i.viewport().monitor_size).unwrap_or(egui::vec2(1920.0, 1080.0));
         let f = &self.cfg.floating;
         let mut pos = match (f.x, f.y) {
@@ -1093,10 +1107,12 @@ impl App {
         // пропускает мышь и само ничего не знает о курсоре), кадр он будит только при изменении.
         let fl = &self.cfg.floating;
         let (over, ctrl, over_badge) = taskbar::ghost_input();
-        taskbar::set_ghost_badge((FLOAT_MARGIN + BADGE_INSET) * ctx.pixels_per_point(), (BADGE_R + 2.0) * ctx.pixels_per_point());
+        taskbar::set_ghost_badge((badge_off + egui::vec2(M, M)) * scale, BADGE_R * scale);
         let own_card = self.card.as_ref().is_some_and(|c| matches!(c.origin, Origin::Floating(_)));
+        // при щелчках насквозь капсула тусклая всегда (кроме зажатого Ctrl), иначе — по режиму призрака
         let dim = self.float_drag.is_none()
-            && match fl.ghost_mode() {
+            && match fl.ghost.as_str() {
+                _ if fl.click_through => !ctrl,
                 "ghost" | "fade" => over && !ctrl,
                 "away" => !over && !ctrl && !own_card,
                 _ => false,
@@ -1128,14 +1144,13 @@ impl App {
         let mut released = false;
         // отпускание после перетаскивания — не щелчок по блоку
         let dragged = self.float_drag.is_some_and(|d| d.2);
-        let rect = egui::Rect::from_min_size(pos + egui::vec2(M, M), scene.size);
+        let rect = egui::Rect::from_min_size(pos + egui::vec2(M, M), pill_size);
         let hwnd = self.float_hwnd;
-        let vertical = self.cfg.floating.vertical;
         let mut toggle = false;
         let mut on_badge = false;
         crate::app::show_child(ctx, ViewportId::from_hash_of("floating"), builder, |ui, _class| {
-            let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
-            let r = crate::view::radius(scene.size);
+            let pill = egui::Rect::from_min_size(egui::pos2(M, M), pill_size);
+            let r = crate::view::radius(pill_size);
             let mut p = ui.painter().clone();
             p.set_opacity(fade);
             p.add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) }.as_shape(pill, r));
@@ -1154,10 +1169,10 @@ impl App {
                 s
             }));
             // значок «щелчки сквозь капсулу» в правом нижнем углу; нажатие на него — не перетаскивание
-            let badge = pill.max - egui::vec2(BADGE_INSET, BADGE_INSET);
-            on_badge = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).is_some_and(|h| h.distance(badge) <= BADGE_R + 2.0);
+            let badge = pill.max - badge_off;
+            on_badge = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).is_some_and(|h| h.distance(badge) <= BADGE_R);
             // призрак — у капсулы, значок остаётся непрозрачным
-            touch_badge(ui.painter(), badge, through, &m3, on_badge);
+            touch_badge(ui.painter(), badge, through, &m3, fg, on_badge);
             pressed = !on_badge && ui.ctx().input(|i| i.pointer.primary_pressed());
             released = ui.ctx().input(|i| i.pointer.primary_released());
             toggle = on_badge && !dragged && ui.ctx().input(|i| i.pointer.primary_clicked());

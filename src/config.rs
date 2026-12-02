@@ -173,7 +173,7 @@ pub struct Floating {
     /// С какой стороны столбика открывается карточка: `auto` (справа, а если там нет места — слева), `left`, `right`.
     pub card_side: String,
     /// Щелчки сквозь капсулу (значок в её правом нижнем углу): мышь уходит в окно под ней, Ctrl возвращает.
-    /// Призрак при этом включён всегда (`ghost_mode`).
+    /// Капсула при этом тусклая всегда, кроме зажатого Ctrl.
     pub click_through: bool,
 }
 
@@ -186,22 +186,14 @@ impl Default for Floating {
 impl Floating {
     pub const GHOST_MODES: [&str; 4] = ["off", "ghost", "fade", "away"];
 
-    /// Режим призрака с учётом щелчков насквозь: тогда он включён всегда, а `off` и `ghost` (щелчки
-    /// работают) становятся `fade`.
-    pub fn ghost_mode(&self) -> &str {
-        match self.ghost.as_str() {
-            "off" | "ghost" if self.click_through => "fade",
-            g => g,
-        }
-    }
-
+    /// Нужен ли призрак: выбран режим или включены щелчки насквозь (тогда капсула тусклая всегда).
     pub fn ghost_on(&self) -> bool {
-        self.ghost_mode() != "off"
+        self.click_through || self.ghost != "off"
     }
 
     /// Пропускает ли капсула мышь, пока Ctrl не зажат.
     pub fn passes_clicks(&self) -> bool {
-        self.click_through || self.ghost_mode() == "fade"
+        self.click_through || self.ghost == "fade"
     }
 }
 

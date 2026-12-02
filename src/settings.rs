@@ -239,36 +239,35 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
         (true, false) => (2.0, 1.0),
         (true, true) => (1.0, 2.0),
     };
-    let (rect, _) = ui.allocate_exact_size(vec2(w, (scene.size.y + 16.0) * rows + 16.0), Sense::hover());
+    let (pill, badge_off) = crate::app::floating_pill(scene.size, f.vertical);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, (pill.y + 16.0) * rows + 16.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
     // нейтральный «рабочий стол» под капсулой — видно и подложку, и прозрачность призрака
     p.rect_filled(rect, CornerRadius::same(10), if m.dark { Color32::from_rgb(52, 60, 84) } else { Color32::from_rgb(178, 190, 214) });
-    let x = rect.min.x + ((w - scene.size.x * cols - 32.0 * (cols - 1.0)) / 2.0).max(8.0);
-    let r = crate::view::radius(scene.size);
+    let x = rect.min.x + ((w - pill.x * cols - 32.0 * (cols - 1.0)) / 2.0).max(8.0);
+    let r = crate::view::radius(pill);
+    let fg = theme::taskbar_fg(own.light);
     let base = p.clone();
     let draw = |left: f32, top: f32, opacity: f32| {
         let mut p = p.clone();
         p.set_opacity(opacity);
-        let pill = egui::Rect::from_min_size(pos2(left, top), scene.size);
-        p.rect_filled(pill, r, alpha(m.surface_container_high, f.opacity / 100.0));
-        p.rect_stroke(pill, r, Stroke::new(1.0, alpha(m.outline_variant, 0.6 * f.opacity / 100.0)), egui::StrokeKind::Inside);
+        let rect = egui::Rect::from_min_size(pos2(left, top), pill);
+        p.rect_filled(rect, r, alpha(m.surface_container_high, f.opacity / 100.0));
+        p.rect_stroke(rect, r, Stroke::new(1.0, alpha(m.outline_variant, 0.6 * f.opacity / 100.0)), egui::StrokeKind::Inside);
         p.extend(scene.shapes.iter().cloned().map(|mut s| {
             s.translate(vec2(left, top));
             s
         }));
-        if with_ghost {
-            let c = pill.max - vec2(crate::app::BADGE_INSET, crate::app::BADGE_INSET);
-            // призрак — у капсулы, значок остаётся непрозрачным
-            crate::app::touch_badge(&base, c, f.click_through, m, false);
-        }
+        // призрак — у капсулы, значок остаётся непрозрачным
+        crate::app::touch_badge(&base, rect.max - badge_off, f.click_through, m, fg, false);
     };
     draw(x, rect.min.y + 16.0, 1.0);
     if ghost {
         let dim = f.ghost_opacity / 100.0;
         if f.vertical {
-            draw(x + scene.size.x + 32.0, rect.min.y + 16.0, dim);
+            draw(x + pill.x + 32.0, rect.min.y + 16.0, dim);
         } else {
-            draw(x, rect.min.y + 32.0 + scene.size.y, dim);
+            draw(x, rect.min.y + 32.0 + pill.y, dim);
         }
     }
 }
@@ -349,13 +348,11 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
     section(ui, m, ic::GHOST, "Призрак", Some("Капсула становится прозрачной и не мешает видеть то, что под ней"), |ui| {
         let f = &mut app.cfg.floating;
         ui.add_enabled_ui(on, |ui| {
-            switch_row(ui, m, "Щелчки сквозь капсулу", Some("То же — значок в правом нижнем углу капсулы. Призрак при этом включён всегда"), &mut f.click_through);
+            switch_row(ui, m, "Щелчки сквозь капсулу", Some("То же — значок в правом нижнем углу капсулы. Капсула при этом всегда тусклая"), &mut f.click_through);
             ui.label(RichText::new(t("Когда капсула тусклая")).size(14.0));
             seg(ui, m, &mut f.ghost, &str_items(&[("off", "Выключен"), ("ghost", "Под курсором"), ("fade", "Под курсором, щелчки насквозь"), ("away", "Пока курсор в стороне")]));
-            if f.click_through && f.ghost_mode() != f.ghost {
-                caption(ui, m, "Пока щелчки идут сквозь капсулу, она почти исчезает под курсором. Зажмите Ctrl — капсула вернётся: её можно двигать, нажимать блоки и значок в углу.");
-            } else if f.click_through && f.ghost == "away" {
-                caption(ui, m, "Капсула тусклая, пока курсор в стороне, а щелчки всегда уходят сквозь неё. Зажмите Ctrl — щелчки снова работают.");
+            if f.click_through {
+                caption(ui, m, "Пока щелчки идут сквозь капсулу, она всегда тусклая. Зажмите Ctrl — капсула вернётся: её можно двигать и нажимать блоки. Значок в углу нажимается и без Ctrl.");
             } else {
                 caption(
                     ui,
