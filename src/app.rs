@@ -31,6 +31,19 @@ const CARD_TITLE: &str = "Material HUD card";
 const FLOAT_TITLE: &str = "Material HUD floating";
 /// Поле окна плавающей капсулы под тень.
 const FLOAT_MARGIN: f32 = 10.0;
+/// Значок «щелчки сквозь капсулу»: радиус и сдвиг центра внутрь от правого нижнего угла таблетки.
+pub const BADGE_R: f32 = 9.0;
+pub const BADGE_INSET: f32 = 1.0;
+
+/// Значок-переключатель щелчков в правом нижнем углу плавающей капсулы: рука на кнопке — щелчки работают,
+/// голый палец — уходят сквозь капсулу (Segoe Fluent Icons EDA4 / E815).
+pub fn touch_badge(p: &egui::Painter, center: egui::Pos2, through: bool, m3: &M3, hover: bool) {
+    let bg = if hover { m3.surface_container_highest } else { m3.surface_container_high };
+    p.circle(center, BADGE_R, bg, egui::Stroke::new(1.0, alpha(m3.outline_variant, 0.8)));
+    let icon = if through { "\u{E815}" } else { "\u{EDA4}" };
+    let color = if through { m3.primary } else { m3.on_surface_variant };
+    p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(11.0, fonts::icons()), color);
+}
 
 /// История за последние `HISTORY` тактов (≈ 2 минуты) — графики карточек и спарклайны капсулы.
 #[derive(Default, Clone)]
@@ -1079,16 +1092,20 @@ impl App {
         // Режим призрака. Где курсор и зажат ли Ctrl, опрашивает поток `taskbar` (в режиме `fade` окно
         // пропускает мышь и само ничего не знает о курсоре), кадр он будит только при изменении.
         let fl = &self.cfg.floating;
-        let (over, ctrl) = taskbar::ghost_input();
+        let (over, ctrl, over_badge) = taskbar::ghost_input();
+        taskbar::set_ghost_badge((FLOAT_MARGIN + BADGE_INSET) * ctx.pixels_per_point(), (BADGE_R + 2.0) * ctx.pixels_per_point());
         let own_card = self.card.as_ref().is_some_and(|c| matches!(c.origin, Origin::Floating(_)));
         let dim = self.float_drag.is_none()
-            && match fl.ghost.as_str() {
+            && match fl.ghost_mode() {
                 "ghost" | "fade" => over && !ctrl,
                 "away" => !over && !ctrl && !own_card,
                 _ => false,
             };
-        // в режиме `fade` щелчки уходят в окно под капсулой; с зажатым Ctrl её можно двигать и нажимать
-        let passthrough = fl.ghost == "fade" && !ctrl;
+        // в режиме `fade` и при щелчках насквозь мышь уходит в окно под капсулой; с зажатым Ctrl её можно
+        // двигать и нажимать
+        let through = fl.click_through;
+        // над значком в углу мышь не пропускается: по нему щёлкают, чтобы выключить щелчки насквозь
+        let passthrough = fl.passes_clicks() && !ctrl && !over_badge;
         let fade = ctx.animate_value_with_time(egui::Id::unique("floating-ghost"), if dim { fl.ghost_opacity / 100.0 } else { 1.0 }, 0.15);
         let builder = ViewportBuilder::default()
             .with_title(FLOAT_TITLE)
@@ -1114,6 +1131,8 @@ impl App {
         let rect = egui::Rect::from_min_size(pos + egui::vec2(M, M), scene.size);
         let hwnd = self.float_hwnd;
         let vertical = self.cfg.floating.vertical;
+        let mut toggle = false;
+        let mut on_badge = false;
         crate::app::show_child(ctx, ViewportId::from_hash_of("floating"), builder, |ui, _class| {
             let pill = egui::Rect::from_min_size(egui::pos2(M, M), scene.size);
             let r = crate::view::radius(scene.size);
@@ -1134,13 +1153,22 @@ impl App {
                 s.translate(shift);
                 s
             }));
-            pressed = ui.ctx().input(|i| i.pointer.primary_pressed());
+            // значок «щелчки сквозь капсулу» в правом нижнем углу; нажатие на него — не перетаскивание
+            let badge = pill.max - egui::vec2(BADGE_INSET, BADGE_INSET);
+            on_badge = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).is_some_and(|h| h.distance(badge) <= BADGE_R + 2.0);
+            // призрак — у капсулы, значок остаётся непрозрачным
+            touch_badge(ui.painter(), badge, through, &m3, on_badge);
+            pressed = !on_badge && ui.ctx().input(|i| i.pointer.primary_pressed());
             released = ui.ctx().input(|i| i.pointer.primary_released());
+            toggle = on_badge && !dragged && ui.ctx().input(|i| i.pointer.primary_clicked());
             // Ввод этого окна читается только здесь, внутри его кадра: снаружи `ctx.input` — уже ввод
             // капсулы в панели задач. Области блоков — в координатах окна.
             let moved = view::Scene { shapes: vec![], size, zones: scene.zones.iter().map(|(z, id)| (z.translate(shift), *id)).collect() };
-            self.capsule_input(ui.ctx(), &moved, Origin::Floating(rect), hwnd, !dragged);
+            self.capsule_input(ui.ctx(), &moved, Origin::Floating(rect), hwnd, !dragged && !on_badge);
         });
+        if toggle {
+            self.cfg.floating.click_through = !self.cfg.floating.click_through;
+        }
         if pressed {
             self.float_drag = Some((platform::cursor_pos(), pos, false));
         }

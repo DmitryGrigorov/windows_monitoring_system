@@ -245,6 +245,7 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
     p.rect_filled(rect, CornerRadius::same(10), if m.dark { Color32::from_rgb(52, 60, 84) } else { Color32::from_rgb(178, 190, 214) });
     let x = rect.min.x + ((w - scene.size.x * cols - 32.0 * (cols - 1.0)) / 2.0).max(8.0);
     let r = crate::view::radius(scene.size);
+    let base = p.clone();
     let draw = |left: f32, top: f32, opacity: f32| {
         let mut p = p.clone();
         p.set_opacity(opacity);
@@ -255,6 +256,11 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
             s.translate(vec2(left, top));
             s
         }));
+        if with_ghost {
+            let c = pill.max - vec2(crate::app::BADGE_INSET, crate::app::BADGE_INSET);
+            // призрак — у капсулы, значок остаётся непрозрачным
+            crate::app::touch_badge(&base, c, f.click_through, m, false);
+        }
     };
     draw(x, rect.min.y + 16.0, 1.0);
     if ghost {
@@ -343,18 +349,25 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
     section(ui, m, ic::GHOST, "Призрак", Some("Капсула становится прозрачной и не мешает видеть то, что под ней"), |ui| {
         let f = &mut app.cfg.floating;
         ui.add_enabled_ui(on, |ui| {
+            switch_row(ui, m, "Щелчки сквозь капсулу", Some("То же — значок в правом нижнем углу капсулы. Призрак при этом включён всегда"), &mut f.click_through);
             ui.label(RichText::new(t("Когда капсула тусклая")).size(14.0));
             seg(ui, m, &mut f.ghost, &str_items(&[("off", "Выключен"), ("ghost", "Под курсором"), ("fade", "Под курсором, щелчки насквозь"), ("away", "Пока курсор в стороне")]));
-            caption(
-                ui,
-                m,
-                match f.ghost.as_str() {
-                    "ghost" => "Под курсором капсула становится полупрозрачной, щелчки по ней работают. Зажмите Ctrl — она снова непрозрачная.",
-                    "fade" => "Под курсором капсула почти исчезает, а щелчки уходят в окно под ней. Зажмите Ctrl — капсула вернётся: её можно двигать и нажимать блоки.",
-                    "away" => "Капсула тусклая, пока курсор в стороне, и становится непрозрачной, когда вы на неё наводите.",
-                    _ => "Капсула всегда непрозрачная.",
-                },
-            );
+            if f.click_through && f.ghost_mode() != f.ghost {
+                caption(ui, m, "Пока щелчки идут сквозь капсулу, она почти исчезает под курсором. Зажмите Ctrl — капсула вернётся: её можно двигать, нажимать блоки и значок в углу.");
+            } else if f.click_through && f.ghost == "away" {
+                caption(ui, m, "Капсула тусклая, пока курсор в стороне, а щелчки всегда уходят сквозь неё. Зажмите Ctrl — щелчки снова работают.");
+            } else {
+                caption(
+                    ui,
+                    m,
+                    match f.ghost.as_str() {
+                        "ghost" => "Под курсором капсула становится полупрозрачной, щелчки по ней работают. Зажмите Ctrl — она снова непрозрачная.",
+                        "fade" => "Под курсором капсула почти исчезает, а щелчки уходят в окно под ней. Зажмите Ctrl — капсула вернётся: её можно двигать и нажимать блоки.",
+                        "away" => "Капсула тусклая, пока курсор в стороне, и становится непрозрачной, когда вы на неё наводите.",
+                        _ => "Капсула всегда непрозрачная.",
+                    },
+                );
+            }
             if f.ghost_on() {
                 slider_row(ui, m, "Непрозрачность в тусклом состоянии", None, &mut f.ghost_opacity, 5.0..=90.0, 1.0, " %", true);
             }

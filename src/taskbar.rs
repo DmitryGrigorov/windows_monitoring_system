@@ -174,11 +174,21 @@ pub fn set_ghost_watch(on: bool) {
     GHOST_WATCH.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// (курсор над плавающей капсулой, зажат Ctrl) — по последнему опросу потока `taskbar`.
-pub fn ghost_input() -> (bool, bool) {
+/// (курсор над плавающей капсулой, зажат Ctrl, курсор на значке «щелчки сквозь капсулу») — по последнему
+/// опросу потока `taskbar`.
+pub fn ghost_input() -> (bool, bool, bool) {
     let g = GHOST.load(std::sync::atomic::Ordering::Relaxed);
-    (g & 1 != 0, g & 2 != 0)
+    (g & 1 != 0, g & 2 != 0, g & 4 != 0)
 }
+
+/// Значок в правом нижнем углу плавающей капсулы, в физических пикселях: сдвиг его центра от правого
+/// нижнего угла окна и радиус попадания. Над ним окно не пропускает мышь — по значку можно щёлкнуть.
+pub fn set_ghost_badge(offset: f32, radius: f32) {
+    let v = (offset.round() as u32).min(0xffff) << 16 | (radius.round() as u32).min(0xffff);
+    GHOST_BADGE.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+static GHOST_BADGE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 static GHOST_WATCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static GHOST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
@@ -187,9 +197,20 @@ fn poll_ghost(ctx: &egui::Context) {
     use std::sync::atomic::Ordering::Relaxed;
     let floating = FLOATING.load(Relaxed);
     let now = if GHOST_WATCH.load(Relaxed) && floating != 0 {
-        let over = rect_of(HWND(floating as *mut _)).is_some_and(cursor_on);
+        let rect = rect_of(HWND(floating as *mut _));
+        let over = rect.is_some_and(cursor_on);
         let ctrl = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } as u16 & 0x8000 != 0;
-        over as u8 | (ctrl as u8) << 1
+        let b = GHOST_BADGE.load(Relaxed);
+        let (off, rad) = ((b >> 16) as i32, (b & 0xffff) as i32);
+        let mut pt = POINT::default();
+        let badge = over
+            && rad > 0
+            && unsafe { GetCursorPos(&mut pt) }.is_ok()
+            && rect.is_some_and(|r| {
+                let (dx, dy) = (pt.x - (r.right - off), pt.y - (r.bottom - off));
+                dx * dx + dy * dy <= rad * rad
+            });
+        over as u8 | (ctrl as u8) << 1 | (badge as u8) << 2
     } else {
         0
     };
