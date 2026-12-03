@@ -520,7 +520,41 @@ mod tests {
         let day = ws + chrono::Days::new(9);
         click(&mut h, Role::Button, &fmt::long_date(&day));
         assert_eq!(h.state().planner_cal().unwrap().selected, day);
+        // день недели раскрывается и сворачивается повторным щелчком
+        assert_eq!(h.state().planner_cal().unwrap().open, Some(day));
+        click(&mut h, Role::Button, &fmt::long_date(&day));
+        assert_eq!(h.state().planner_cal().unwrap().open, None);
         assert_eq!(h.state().cfg.planner_view, "week");
+    }
+
+    #[test]
+    fn crowded_days_scroll_in_the_week() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut app = testkit::app();
+        let today = chrono::Local::now().date_naive();
+        for i in 0..50 {
+            app.tasks_mut().add(today, &format!("Дело {i} {:02}:{:02}", 8 + i / 6, (i % 6) * 10));
+        }
+        app.cfg.planner_tab = "calendar".into();
+        app.cfg.planner_view = "week".into();
+        let mut h = harness(app, |ui, app| {
+            let mut open = true;
+            show(ui.ctx(), app, &mut open);
+        });
+        h.run();
+        assert_eq!(h.state().planner_cal().unwrap().open, Some(today));
+        // колесо над списком раскрытого дня прокручивает его, но не дальше конца
+        let day = h.get_by_role_and_label(Role::Button, &fmt::long_date(&today)).rect();
+        let at = egui::pos2(day.center().x, day.max.y - 20.0);
+        h.hover_at(at);
+        for _ in 0..40 {
+            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -120.0), modifiers: egui::Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel });
+            h.run();
+        }
+        let s = h.state().planner_cal().unwrap().scroll;
+        assert!(s > 0.0 && s <= 50.0 * 21.0, "прокрутка {s}");
+        // в месяце тот же день — с тремя точками; просто рисуется без паники
+        click(&mut h, Role::Button, "Месяц");
     }
 
     #[test]

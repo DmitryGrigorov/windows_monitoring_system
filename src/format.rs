@@ -209,6 +209,20 @@ pub fn month_short(month0: usize) -> &'static str {
     }
 }
 
+/// «1 задача», «3 задачи», «12 задач» / «1 task», «3 tasks».
+pub fn tasks_count(n: usize) -> String {
+    if is_en() {
+        return format!("{n} {}", if n == 1 { "task" } else { "tasks" });
+    }
+    let word = match (n % 10, n % 100) {
+        (_, 11..=14) => "задач",
+        (1, _) => "задача",
+        (2..=4, _) => "задачи",
+        _ => "задач",
+    };
+    format!("{n} {word}")
+}
+
 /// Короткие дни недели с понедельника.
 pub fn weekdays_short() -> [&'static str; 7] {
     if is_en() {

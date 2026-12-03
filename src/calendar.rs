@@ -81,6 +81,9 @@ enum Act {
     PickYear(i32),
     OpenMonth(u32),
     Select(NaiveDate),
+    Toggle(NaiveDate),
+    /// Колесо над списком раскрытого дня: сдвиг и предел прокрутки.
+    Scroll(f32, f32),
     Close,
 }
 
@@ -93,6 +96,10 @@ pub struct Calendar {
     pub picker: Option<Picker>,
     /// Первый год десятилетия в пикере года.
     pub decade: i32,
+    /// Раскрытый день в режиме «Неделя» (аккордеон: раскрыт не больше одного).
+    pub open: Option<NaiveDate>,
+    /// Прокрутка списка задач раскрытого дня, px.
+    pub scroll: f32,
     /// Новый вид ждёт начала перехода: направление (−1 назад, 1 вперёд, 0 — смена режима или пикера).
     kick: Option<f32>,
     changed_at: f64,
@@ -123,7 +130,7 @@ fn decade_of(year: i32) -> i32 {
 impl Calendar {
     pub fn new(today: NaiveDate, mode: Mode) -> Self {
         let cursor = if mode == Mode::Week { today } else { first_of(today) };
-        Self { mode, cursor, selected: today, picker: None, decade: decade_of(today.year()), kick: None, changed_at: f64::NEG_INFINITY, dir: 0.0 }
+        Self { mode, cursor, selected: today, picker: None, decade: decade_of(today.year()), open: Some(today), scroll: 0.0, kick: None, changed_at: f64::NEG_INFINITY, dir: 0.0 }
     }
 
     /// Месяц и год в шапке. У недели — месяц её четверга: в нём бо́льшая часть её дней.
@@ -159,6 +166,8 @@ impl Calendar {
         self.selected = today;
         self.cursor = if self.mode == Mode::Week { today } else { first_of(today) };
         self.decade = decade_of(today.year());
+        self.open = Some(today);
+        self.scroll = 0.0;
         self.kick(dir);
     }
 
@@ -202,6 +211,13 @@ impl Calendar {
         self.kick(0.0);
     }
 
+    /// Щелчок по дню недели: выбрать его и раскрыть или свернуть.
+    pub fn toggle_day(&mut self, d: NaiveDate) {
+        self.selected = d;
+        self.open = if self.open == Some(d) { None } else { Some(d) };
+        self.scroll = 0.0;
+    }
+
     pub fn select(&mut self, d: NaiveDate) {
         self.selected = d;
         if self.mode == Mode::Month && (d.year(), d.month()) != (self.cursor.year(), self.cursor.month()) {
@@ -220,6 +236,8 @@ impl Calendar {
             Act::PickYear(y) => self.pick_year(y),
             Act::OpenMonth(m) => self.open_month(m),
             Act::Select(d) => self.select(d),
+            Act::Toggle(d) => self.toggle_day(d),
+            Act::Scroll(dy, max) => self.scroll = (self.scroll - dy).clamp(0.0, max),
             Act::Close => {
                 self.picker = None;
                 self.kick(0.0);
@@ -387,9 +405,19 @@ impl Calendar {
             }
             let font = if d == today { FontId::new(14.0, ui_bold()) } else { FontId::proportional(14.0) };
             p.text(c, Align2::CENTER_CENTER, d.day(), font, color);
-            if tasks.has_open(d) {
+            // загруженность дня — одна, две или три точки (1, 2–4, 5 и больше дел)
+            let n = tasks.on(d).iter().filter(|t| !t.done).count();
+            if n > 0 {
                 let dot = if d == today { m3.on_primary } else if mine { m3.tertiary } else { alpha(m3.tertiary, 0.5) };
-                p.circle_filled(c + vec2(0.0, 11.0), 1.8, dot);
+                let dots = match n {
+                    1 => 1,
+                    2..=4 => 2,
+                    _ => 3,
+                };
+                for j in 0..dots {
+                    let dx = (j as f32 - (dots - 1) as f32 / 2.0) * 5.0;
+                    p.circle_filled(c + vec2(dx, 11.0), 1.8, dot);
+                }
             }
             if resp.clicked() {
                 *act = Some(Act::Select(d));
@@ -399,21 +427,38 @@ impl Calendar {
 
     #[allow(clippy::too_many_arguments)]
     fn week_view(&self, ui: &Ui, p: &Painter, m3: &M3, r: Rect, today: NaiveDate, tasks: &Store, base: Id, act: &mut Option<Act>) {
-        // семь строк: слева дата столбиком (день недели над числом), справа задачи дня. Без линеек:
-        // сегодняшняя строка подсвечена целиком, выбранная — обведена, прошедшие дни приглушены
-        let rh = r.height() / 7.0;
+        // аккордеон: строка дня — дата столбиком, сводка задач и «+» справа; щелчок раскрывает день
+        // («−»), под датой — его задачи списком, остальные строки сжимаются. Высоты меняются плавно,
+        // сумма всегда равна высоте карточки
+        const COLLAPSED: f32 = 30.0;
         let ws = week_start(self.cursor);
+        let open_i = self.open.and_then(|o| (0..7u64).find(|i| ws + Days::new(*i) == o));
+        let open_h = r.height() - 6.0 * COLLAPSED;
+        let even = r.height() / 7.0;
         let month = self.shown().month();
         let wd = fmt::weekdays_short();
         let font = FontId::proportional(12.0);
         let time_font = FontId::new(12.0, ui_bold());
+        let mut y = r.min.y;
         for i in 0..7u64 {
             let d = ws + Days::new(i);
-            let row = Rect::from_min_size(pos2(r.min.x, r.min.y + i as f32 * rh), vec2(r.width(), rh));
+            let target = match open_i {
+                Some(o) if o == i => open_h,
+                Some(_) => COLLAPSED,
+                None => even,
+            };
+            let h = ui.ctx().animate_value_with_time(base.with(("wh", i)), target, ANIM);
+            let k = ui.ctx().animate_value_with_time(base.with(("wk", i)), if open_i == Some(i) { 1.0 } else { 0.0 }, ANIM);
+            let row = Rect::from_min_size(pos2(r.min.x, y), vec2(r.width(), h));
+            y += h;
+            let head = Rect::from_min_size(row.min, vec2(row.width(), COLLAPSED.min(h)));
             let resp = hit(ui, row, base.with(("wday", i)), &fmt::long_date(&d), Some(d == self.selected));
             let bg = row.expand2(vec2(6.0, -2.0));
             let cr = CornerRadius::same(12);
             let is_today = d == today;
+            if k > 0.01 {
+                p.rect_filled(bg, cr, alpha(m3.on_surface, 0.05 * k));
+            }
             if is_today {
                 p.rect_filled(bg, cr, alpha(m3.primary, 0.12));
             } else if resp.hovered() {
@@ -422,12 +467,12 @@ impl Calendar {
             if d == self.selected && !is_today {
                 p.rect_stroke(bg, cr, Stroke::new(1.0, alpha(m3.primary, 0.7)), StrokeKind::Inside);
             }
-            let cy = row.center().y;
+            let rp = p.with_clip_rect(row.intersect(p.clip_rect()));
+            let cy = head.center().y;
             let past = d < today;
-            let weekend = i >= 5;
             let cx = row.min.x + 18.0;
-            let wd_color = if is_today { m3.primary } else { alpha(m3.on_surface_variant, if weekend || past { 0.6 } else { 0.9 }) };
-            p.text(pos2(cx, cy - 9.0), Align2::CENTER_CENTER, wd[i as usize], FontId::proportional(11.0), wd_color);
+            let wd_color = if is_today { m3.primary } else { alpha(m3.on_surface_variant, if i >= 5 || past { 0.6 } else { 0.9 }) };
+            rp.text(pos2(cx, cy - 8.0), Align2::CENTER_CENTER, wd[i as usize], FontId::proportional(10.0), wd_color);
             let color = if is_today {
                 m3.primary
             } else if past || d.month() != month {
@@ -435,48 +480,113 @@ impl Calendar {
             } else {
                 m3.on_surface
             };
-            p.text(pos2(cx, cy + 7.0), Align2::CENTER_CENTER, d.day(), FontId::new(17.0, ui_bold()), color);
+            rp.text(pos2(cx, cy + 6.5), Align2::CENTER_CENTER, d.day(), FontId::new(14.0, ui_bold()), color);
 
-            // задачи в строку; та, что не влезает целиком, уходит в «+N» (обрезается только первая)
-            let list = tasks.on(d);
-            let mut x = row.min.x + 48.0;
-            let right = row.max.x - 4.0;
-            for (j, task) in list.iter().enumerate() {
-                let left = list.len() - j;
-                let reserve = if left > 1 { 28.0 } else { 0.0 };
-                let time = task.time.map(|tm| tm.format("%H:%M").to_string());
-                let tw = time.as_ref().map(|s| text_width(ui, s, &time_font) + 6.0).unwrap_or(0.0);
-                let full = tw + text_width(ui, &task.title, &font) + 20.0;
-                let room = right - x - reserve;
-                let title = if full <= room {
-                    task.title.clone()
-                } else if j == 0 {
-                    fit(ui, &task.title, &font, room - 20.0 - tw)
-                } else {
-                    p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, format!("+{left}"), font.clone(), m3.on_surface_variant);
-                    break;
-                };
-                let w = (tw + text_width(ui, &title, &font) + 20.0).min(room);
-                let pill = Rect::from_min_size(pos2(x, cy - 12.0), vec2(w, 24.0));
-                let quiet = task.done || past;
-                let (fill, fg) = if quiet { (alpha(m3.on_surface_variant, 0.08), alpha(m3.on_surface_variant, 0.7)) } else { (alpha(m3.tertiary, 0.14), m3.on_surface) };
-                p.rect_filled(pill, CornerRadius::same(12), fill);
-                let mut tx = pill.min.x + 10.0;
-                if let Some(time) = time {
-                    p.text(pos2(tx, cy), Align2::LEFT_CENTER, time, time_font.clone(), if quiet { fg } else { m3.primary });
-                    tx += tw;
-                }
-                let tr = p.text(pos2(tx, cy), Align2::LEFT_CENTER, &title, font.clone(), fg);
-                if task.done {
-                    p.hline(tr.x_range(), cy, Stroke::new(1.0, fg));
-                }
-                x = pill.max.x + 6.0;
+            // «+» / «−» справа, как у раскрывающихся блоков
+            let sc = pos2(row.max.x - 10.0, cy);
+            let sign = alpha(m3.on_surface_variant, if resp.hovered() { 1.0 } else { 0.7 });
+            rp.hline(sc.x - 5.0..=sc.x + 5.0, sc.y, Stroke::new(1.5, sign));
+            let v = 5.0 * (1.0 - k);
+            if v > 0.2 {
+                rp.vline(sc.x, sc.y - v..=sc.y + v, Stroke::new(1.5, sign));
             }
-            if list.is_empty() && is_today {
-                p.text(pos2(x, cy), Align2::LEFT_CENTER, t("Свободный день"), font.clone(), alpha(m3.on_surface_variant, 0.7));
+
+            let list = tasks.on(d);
+            let quiet_of = |done: bool| done || past;
+            if k < 0.5 {
+                // свёрнутый день: задачи в строку, что не влезает целиком — «+N»
+                let mut sp = rp.clone();
+                sp.multiply_opacity(1.0 - k * 2.0);
+                let mut x = row.min.x + 48.0;
+                let right = row.max.x - 26.0;
+                for (j, task) in list.iter().enumerate() {
+                    let left = list.len() - j;
+                    let reserve = if left > 1 { 28.0 } else { 0.0 };
+                    let time = task.time.map(|tm| tm.format("%H:%M").to_string());
+                    let tw = time.as_ref().map(|s| text_width(ui, s, &time_font) + 6.0).unwrap_or(0.0);
+                    let full = tw + text_width(ui, &task.title, &font) + 20.0;
+                    let room = right - x - reserve;
+                    let title = if full <= room {
+                        task.title.clone()
+                    } else if j == 0 {
+                        fit(ui, &task.title, &font, room - 20.0 - tw)
+                    } else {
+                        sp.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, format!("+{left}"), font.clone(), m3.on_surface_variant);
+                        break;
+                    };
+                    let w = (tw + text_width(ui, &title, &font) + 20.0).min(room);
+                    let pill = Rect::from_min_size(pos2(x, cy - 12.0), vec2(w, 24.0));
+                    let quiet = quiet_of(task.done);
+                    let (fill, fg) = if quiet { (alpha(m3.on_surface_variant, 0.08), alpha(m3.on_surface_variant, 0.7)) } else { (alpha(m3.tertiary, 0.14), m3.on_surface) };
+                    sp.rect_filled(pill, CornerRadius::same(12), fill);
+                    let mut tx = pill.min.x + 10.0;
+                    if let Some(time) = time {
+                        sp.text(pos2(tx, cy), Align2::LEFT_CENTER, time, time_font.clone(), if quiet { fg } else { m3.primary });
+                        tx += tw;
+                    }
+                    let tr = sp.text(pos2(tx, cy), Align2::LEFT_CENTER, &title, font.clone(), fg);
+                    if task.done {
+                        sp.hline(tr.x_range(), cy, Stroke::new(1.0, fg));
+                    }
+                    x = pill.max.x + 6.0;
+                }
+            } else {
+                // раскрытый день: сводка в шапке, ниже — задачи списком
+                let mut ep = rp.clone();
+                ep.multiply_opacity((k - 0.5) * 2.0);
+                let done_n = list.iter().filter(|t| t.done).count();
+                let summary = if list.is_empty() {
+                    t("Задач нет")
+                } else if done_n == list.len() {
+                    format!("{} · {}", fmt::tasks_count(list.len()), t("всё сделано"))
+                } else if done_n > 0 {
+                    format!("{} · {} {done_n}", fmt::tasks_count(list.len()), t("сделано"))
+                } else {
+                    fmt::tasks_count(list.len())
+                };
+                ep.text(pos2(row.min.x + 48.0, cy), Align2::LEFT_CENTER, summary, font.clone(), m3.on_surface_variant);
+                // список прокручивается колесом; справа тонкая полоса, если не влезает
+                let line_h = 21.0;
+                let area = Rect::from_min_max(pos2(row.min.x + 44.0, head.max.y), pos2(row.max.x, row.max.y - 4.0));
+                let content = list.len() as f32 * line_h;
+                let max = (content - area.height()).max(0.0);
+                let off = self.scroll.min(max);
+                if max > 0.0 && ui.rect_contains_pointer(area) {
+                    let dy = ui.input(|i| i.smooth_scroll_delta().y);
+                    if dy != 0.0 {
+                        *act = Some(Act::Scroll(dy, max));
+                    }
+                }
+                let lp = ep.with_clip_rect(area.intersect(ep.clip_rect()));
+                for (j, task) in list.iter().enumerate() {
+                    let ly = area.min.y + j as f32 * line_h + line_h / 2.0 - off;
+                    if ly < area.min.y - line_h || ly > area.max.y + line_h {
+                        continue;
+                    }
+                    let quiet = quiet_of(task.done);
+                    let fg = if quiet { alpha(m3.on_surface_variant, 0.7) } else { m3.on_surface };
+                    lp.circle_filled(pos2(row.min.x + 52.0, ly), 2.5, if quiet { alpha(m3.on_surface_variant, 0.4) } else { m3.tertiary });
+                    let mut tx = row.min.x + 62.0;
+                    if let Some(tm) = task.time {
+                        lp.text(pos2(tx, ly), Align2::LEFT_CENTER, tm.format("%H:%M").to_string(), time_font.clone(), if quiet { fg } else { m3.primary });
+                    }
+                    tx += 44.0;
+                    let title = fit(ui, &task.title, &font, row.max.x - 26.0 - tx);
+                    let tr = lp.text(pos2(tx, ly), Align2::LEFT_CENTER, &title, font.clone(), fg);
+                    if task.done {
+                        lp.hline(tr.x_range(), ly, Stroke::new(1.0, fg));
+                    }
+                }
+                if max > 0.0 {
+                    let track = Rect::from_min_max(pos2(row.max.x - 12.0, area.min.y + 2.0), pos2(row.max.x - 9.0, area.max.y - 2.0));
+                    let th = (track.height() * area.height() / content).max(16.0);
+                    let ty = track.min.y + (track.height() - th) * off / max;
+                    ep.rect_filled(track, CornerRadius::same(2), alpha(m3.on_surface_variant, 0.12));
+                    ep.rect_filled(Rect::from_min_size(pos2(track.min.x, ty), vec2(track.width(), th)), CornerRadius::same(2), alpha(m3.on_surface_variant, 0.55));
+                }
             }
             if resp.clicked() {
-                *act = Some(Act::Select(d));
+                *act = Some(Act::Toggle(d));
             }
         }
     }
@@ -713,6 +823,13 @@ mod tests {
         assert_eq!(week_start(c.cursor), week_start(d(2026, 3, 1)));
         c.go_today(today);
         assert_eq!((c.selected, week_start(c.cursor)), (today, week_start(today)));
+    }
+
+    #[test]
+    fn task_counts_read_naturally() {
+        let _l = crate::i18n::lock_lang("ru");
+        let words: Vec<String> = [1, 2, 5, 11, 21, 22, 50].iter().map(|n| fmt::tasks_count(*n)).collect();
+        assert_eq!(words, ["1 задача", "2 задачи", "5 задач", "11 задач", "21 задача", "22 задачи", "50 задач"]);
     }
 
     #[test]
