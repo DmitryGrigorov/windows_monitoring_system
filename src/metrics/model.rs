@@ -34,6 +34,9 @@ pub struct CpuMetrics {
     /// Emulated 1/5/15-minute load average (runnable + running threads).
     pub load_avg: [f32; 3],
     pub uptime_secs: u64,
+    /// Открытые дескрипторы всех процессов (как «Дескрипторы» в Диспетчере задач).
+    pub handles: u32,
+    pub info: CpuInfo,
 }
 
 /// Percent of one logical CPU spent in each state.
@@ -67,6 +70,13 @@ pub struct GpuMetrics {
     pub power_limit_w: Option<f32>,
     pub vram_used: u64,
     pub vram_total: u64,
+    /// Загрузка движков по типам, как графики Диспетчера задач: 3D, Copy, Video Encode, Video Decode…
+    pub engines: Vec<(String, f32)>,
+    /// Общая (системная) память видеокарты: занято и сколько доступно.
+    pub shared_used: u64,
+    pub shared_total: u64,
+    pub driver_version: String,
+    pub driver_date: String,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -89,6 +99,10 @@ pub struct MemoryMetrics {
     pub pagefile_total: u64,
     pub pagefile_used: u64,
     pub hard_faults_per_sec: f32,
+    /// Выгружаемый и невыгружаемый пулы ядра.
+    pub paged_pool: u64,
+    pub nonpaged_pool: u64,
+    pub info: MemInfo,
     /// 0–100, value plotted in the macOS-style pressure graph.
     pub pressure: f32,
     /// "normal" | "warn" | "critical"
@@ -101,6 +115,8 @@ pub struct DiskMetrics {
     pub read_bps: f64,
     pub write_bps: f64,
     pub temp_c: Option<f32>,
+    /// Физические диски по отдельности, как в Диспетчере задач.
+    pub disks: Vec<DiskDevice>,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -108,6 +124,8 @@ pub struct DiskMetrics {
 pub struct NetMetrics {
     pub rx_bps: f64,
     pub tx_bps: f64,
+    /// Подключённые сетевые адаптеры по отдельности.
+    pub adapters: Vec<NetAdapter>,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -143,4 +161,82 @@ pub struct ProcessInfo {
     pub name: String,
     pub cpu: f32,
     pub memory: u64,
+}
+
+/// Неизменные сведения о процессоре (как правый столбец Диспетчера задач).
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuInfo {
+    pub base_mhz: Option<f32>,
+    pub sockets: u32,
+    pub cores: u32,
+    pub logical: u32,
+    /// Виртуализация включена в прошивке; `None` — неизвестно.
+    pub virtualization: Option<bool>,
+    pub l1: u64,
+    pub l2: u64,
+    pub l3: u64,
+}
+
+/// Модули памяти: тип, скорость, слоты.
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MemInfo {
+    /// «DDR4», «DDR5»…; пусто — неизвестно.
+    pub kind: String,
+    /// Скорость, МТ/с.
+    pub speed_mts: Option<u32>,
+    pub slots_used: u32,
+    pub slots_total: Option<u32>,
+    /// «DIMM», «SODIMM»…
+    pub form_factor: String,
+    /// Установлено физически.
+    pub installed: u64,
+    /// Зарезервировано оборудованием (установлено минус видно системе).
+    pub reserved: u64,
+}
+
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskDevice {
+    /// Номер физического диска (Диск 0, Диск 1…).
+    pub index: u32,
+    /// Буквы томов: «C: E:».
+    pub letters: String,
+    pub model: String,
+    /// «SSD (NVMe)», «HDD (SATA)», «USB»…
+    pub kind: String,
+    pub capacity: u64,
+    /// Сумма размеров томов с буквами.
+    pub formatted: u64,
+    pub system: bool,
+    pub pagefile: bool,
+    /// Активное время, % (100 − простой).
+    pub active_pct: f32,
+    /// Среднее время отклика, мс.
+    pub response_ms: f32,
+    pub read_bps: f64,
+    pub write_bps: f64,
+}
+
+#[derive(Serialize, Clone, Default, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NetAdapter {
+    /// Имя подключения: «Wi-Fi 2», «Ethernet».
+    pub name: String,
+    /// Устройство: «AIC8800D80 USB WiFi».
+    pub description: String,
+    /// «Wi-Fi», «Ethernet» или другое.
+    pub kind: String,
+    pub rx_bps: f64,
+    pub tx_bps: f64,
+    pub ipv4: Vec<String>,
+    pub ipv6: Vec<String>,
+    pub dns_suffix: String,
+    pub ssid: Option<String>,
+    /// Уровень сигнала Wi-Fi, 0–100.
+    pub signal_pct: Option<u32>,
+    pub link_mbps: Option<u64>,
+    /// Wi-Fi подключён, но SSID и сигнал Windows не отдала: нужен доступ к местоположению.
+    pub location_needed: bool,
 }

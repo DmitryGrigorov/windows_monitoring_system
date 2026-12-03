@@ -2,6 +2,8 @@
 //! (`app::spawn_worker`); the UI reads the latest snapshot from `Arc<Mutex<Shared>>`.
 
 pub mod gpu;
+pub mod hw;
+pub mod net;
 pub mod aida;
 pub mod lhm;
 pub mod model;
@@ -37,6 +39,14 @@ pub struct Collector {
     /// Every PDH per-core instance seen so far: PDH sometimes omits a few
     /// instances in a sample, which must not shrink the core grid.
     core_names: Vec<(u32, u32, String)>,
+    cpu_info: CpuInfo,
+    mem_info: MemInfo,
+    adapters: net::NetAdapters,
+    /// Неизменное о дисках, файл подкачки и размеры томов — перечитываются раз в минуту.
+    disks_static: std::collections::HashMap<u32, hw::DiskStatic>,
+    pagefile: Vec<char>,
+    volumes: std::collections::HashMap<char, u64>,
+    disks_at: Instant,
 }
 
 /// Memory pressure from the share of available memory, compressed store, commit charge and hard faults.
@@ -166,11 +176,18 @@ impl Collector {
         pdh.add("sys_queue", "\\System\\Processor Queue Length");
         pdh.add("disk_read", "\\PhysicalDisk(_Total)\\Disk Read Bytes/sec");
         pdh.add("disk_write", "\\PhysicalDisk(_Total)\\Disk Write Bytes/sec");
+        pdh.add("disk_idle", "\\PhysicalDisk(*)\\% Idle Time");
+        pdh.add("disk_resp", "\\PhysicalDisk(*)\\Avg. Disk sec/Transfer");
+        pdh.add("disk_rd", "\\PhysicalDisk(*)\\Disk Read Bytes/sec");
+        pdh.add("disk_wr", "\\PhysicalDisk(*)\\Disk Write Bytes/sec");
         if !pdh.add("thermal", "\\Thermal Zone Information(*)\\High Precision Temperature") {
             pdh.add("thermal_k", "\\Thermal Zone Information(*)\\Temperature");
         }
         let gpu = gpu::GpuCollector::new(&mut pdh);
         pdh.collect();
+        let logical = sys.cpus().len() as u32;
+        let mut ms = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let _ = unsafe { GlobalMemoryStatusEx(&mut ms) };
 
         Self {
             mem_level: ("normal", "normal", Instant::now()),
@@ -189,7 +206,53 @@ impl Collector {
             elevated: is_elevated(),
             load_avg: [0.0; 3],
             load_t: Instant::now(),
+            cpu_info: hw::cpu_info(logical),
+            mem_info: hw::mem_info(ms.ullTotalPhys),
+            adapters: net::NetAdapters::new(),
+            disks_static: Default::default(),
+            pagefile: vec![],
+            volumes: Default::default(),
+            disks_at: Instant::now() - Duration::from_secs(3600),
         }
+    }
+
+    /// Физические диски по отдельности: счётчики PhysicalDisk(*) + неизменное из WMI.
+    fn disks(&mut self) -> Vec<DiskDevice> {
+        if self.disks_at.elapsed() >= Duration::from_secs(60) {
+            self.disks_static = hw::disks_static();
+            self.pagefile = hw::pagefile_letters();
+            self.volumes.clear();
+            self.disks_at = Instant::now();
+        }
+        let arr = |k: &str| -> std::collections::HashMap<String, f64> { self.pdh.get_array(k).into_iter().collect() };
+        let (idle, resp, rd, wr) = (arr("disk_idle"), arr("disk_resp"), arr("disk_rd"), arr("disk_wr"));
+        let system = hw::system_letter();
+        let mut out = vec![];
+        for (inst, idle_pct) in &idle {
+            let Some((index, letters)) = hw::disk_instance(inst) else { continue };
+            let chars: Vec<char> = letters.split_whitespace().filter_map(|l| l.chars().next()).map(|c| c.to_ascii_uppercase()).collect();
+            let mut formatted = 0;
+            for c in &chars {
+                formatted += *self.volumes.entry(*c).or_insert_with(|| hw::volume_size(*c));
+            }
+            let st = self.disks_static.get(&index).cloned().unwrap_or_default();
+            out.push(DiskDevice {
+                index,
+                letters,
+                model: st.model,
+                kind: st.kind,
+                capacity: st.capacity,
+                formatted,
+                system: system.is_some_and(|s| chars.contains(&s)),
+                pagefile: chars.iter().any(|c| self.pagefile.contains(c)),
+                active_pct: (100.0 - *idle_pct as f32).clamp(0.0, 100.0),
+                response_ms: (resp.get(inst).copied().unwrap_or(0.0) * 1000.0) as f32,
+                read_bps: rd.get(inst).copied().unwrap_or(0.0),
+                write_bps: wr.get(inst).copied().unwrap_or(0.0),
+            });
+        }
+        out.sort_by_key(|d| d.index);
+        out
     }
 
     pub fn collect(&mut self, interval_ms: u64) -> Metrics {
@@ -234,6 +297,8 @@ impl Collector {
             threads: self.pdh.get("sys_threads").unwrap_or(0.0) as u32,
             load_avg: self.load_avg.map(|v| v as f32),
             uptime_secs: unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000,
+            handles: hw::perf_info().0,
+            info: self.cpu_info.clone(),
         };
 
         // ---- GPU
@@ -247,6 +312,7 @@ impl Collector {
             read_bps: self.pdh.get("disk_read").unwrap_or(0.0),
             write_bps: self.pdh.get("disk_write").unwrap_or(0.0),
             temp_c: lhm.disk_temp,
+            disks: self.disks(),
         };
         let dt = self.last_net.elapsed().as_secs_f64().max(0.001);
         self.last_net = Instant::now();
@@ -259,7 +325,7 @@ impl Collector {
             rx += data.received();
             tx += data.transmitted();
         }
-        let net = NetMetrics { rx_bps: rx as f64 / dt, tx_bps: tx as f64 / dt };
+        let net = NetMetrics { rx_bps: rx as f64 / dt, tx_bps: tx as f64 / dt, adapters: self.adapters.collect() };
 
         // ---- Power
         let mut power = PowerMetrics::default();
@@ -362,6 +428,7 @@ impl Collector {
         let pagefile_total = commit_limit.saturating_sub(total);
         let pagefile_used = (pagefile_total as f64 * self.pdh.get("pagefile_pct").unwrap_or(0.0) / 100.0) as u64;
         let hard_faults = self.pdh.get("pages_input").unwrap_or(0.0) as f32;
+        let (_, paged_pool, nonpaged_pool) = hw::perf_info();
 
         // macOS-like pressure: how hard the memory manager has to work.
         // Physical usage is the base; compression and hard faults (paging
@@ -395,6 +462,9 @@ impl Collector {
             pagefile_total,
             pagefile_used,
             hard_faults_per_sec: hard_faults,
+            paged_pool,
+            nonpaged_pool,
+            info: self.mem_info.clone(),
             pressure,
             pressure_level: level,
         }

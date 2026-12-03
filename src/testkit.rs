@@ -40,7 +40,20 @@ pub fn metrics() -> Metrics {
     m.cpu.threads = 4100;
     m.cpu.load_avg = [3.1, 2.5, 2.0];
     m.cpu.uptime_secs = 3 * 86400 + 5000;
-    m.gpu = Some(GpuMetrics { name: "NVIDIA GeForce RTX 4090".into(), vendor: "NVIDIA".into(), usage: 12.0, temp_c: Some(45.0), hotspot_c: Some(55.0), fan_rpm: Some(0.0), fan_pct: Some(0.0), power_w: Some(60.0), power_limit_w: Some(450.0), vram_used: 3 << 30, vram_total: 24 << 30, core_clock_mhz: Some(2520.0), mem_clock_mhz: Some(10500.0) });
+    m.gpu = Some(GpuMetrics { name: "NVIDIA GeForce RTX 4090".into(), vendor: "NVIDIA".into(), usage: 12.0, temp_c: Some(45.0), hotspot_c: Some(55.0), fan_rpm: Some(0.0), fan_pct: Some(0.0), power_w: Some(60.0), power_limit_w: Some(450.0), vram_used: 3 << 30, vram_total: 24 << 30, core_clock_mhz: Some(2520.0), mem_clock_mhz: Some(10500.0), engines: vec![("3D".into(), 12.0), ("Copy".into(), 3.0), ("Video Encode".into(), 0.0), ("Video Decode".into(), 5.0)], shared_used: 200 << 20, shared_total: 32 << 30, driver_version: "32.0.16.1656".into(), driver_date: "2026-08-20".into() });
+    m.cpu.handles = 165_000;
+    m.cpu.info = crate::metrics::model::CpuInfo { base_mhz: Some(4500.0), sockets: 1, cores: 16, logical: 32, virtualization: Some(true), l1: 1 << 20, l2: 16 << 20, l3: 64 << 20 };
+    m.memory.paged_pool = 1 << 30;
+    m.memory.nonpaged_pool = 700 << 20;
+    m.memory.info = crate::metrics::model::MemInfo { kind: "DDR5".into(), speed_mts: Some(6000), slots_used: 2, slots_total: Some(4), form_factor: "DIMM".into(), installed: 64 << 30, reserved: 90 << 20 };
+    m.disk.disks = vec![
+        crate::metrics::model::DiskDevice { index: 0, letters: "C:".into(), model: "Samsung SSD 990 PRO 2TB".into(), kind: "SSD (NVMe)".into(), capacity: 2_000_000_000_000, formatted: 1_999_000_000_000, system: true, pagefile: true, active_pct: 7.0, response_ms: 0.3, read_bps: 1.1e8, write_bps: 3.0e6 },
+        crate::metrics::model::DiskDevice { index: 1, letters: "D:".into(), model: "WD Blue 4TB".into(), kind: "HDD (SATA)".into(), capacity: 4_000_000_000_000, formatted: 3_999_000_000_000, system: false, pagefile: false, active_pct: 1.0, response_ms: 6.5, read_bps: 1.0e7, write_bps: 1.0e6 },
+    ];
+    m.net.adapters = vec![
+        crate::metrics::model::NetAdapter { name: "Ethernet".into(), description: "Intel(R) Ethernet Controller I226-V".into(), kind: "Ethernet".into(), rx_bps: 2.4e6, tx_bps: 2.9e5, ipv4: vec!["192.168.1.20".into()], ipv6: vec!["fe80::1%7".into()], dns_suffix: "lan".into(), ssid: None, signal_pct: None, link_mbps: Some(2500), location_needed: false },
+        crate::metrics::model::NetAdapter { name: "Wi-Fi".into(), description: "Intel(R) Wi-Fi 7 BE200".into(), kind: "Wi-Fi".into(), rx_bps: 1.0e5, tx_bps: 1.0e4, ipv4: vec!["192.168.1.21".into()], ipv6: vec![], dns_suffix: "lan".into(), ssid: Some("Home".into()), signal_pct: Some(80), link_mbps: Some(2882), location_needed: false },
+    ];
     m.memory.total = 64 << 30;
     m.memory.in_use = 21 << 30;
     m.memory.available = 43 << 30;
