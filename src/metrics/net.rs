@@ -20,6 +20,8 @@ const IF_TYPE_TUNNEL: u32 = 131;
 struct Known {
     luid: NET_LUID_LH,
     guid: String,
+    /// Есть шлюз по умолчанию — через это подключение идёт интернет.
+    gateway: bool,
     info: NetAdapter,
 }
 
@@ -71,6 +73,48 @@ impl NetAdapters {
     }
 }
 
+/// Вымышленные имена, устройства и адреса вместо настоящих — для снимков в README (debug,
+/// `MHUD_DEMO_NET=1`); скорости остаются живыми.
+pub fn demo(adapters: &mut [NetAdapter]) {
+    for (i, a) in adapters.iter_mut().enumerate() {
+        let (rx, tx) = (a.rx_bps, a.tx_bps);
+        *a = match i {
+            0 => NetAdapter {
+                name: "Ethernet".into(),
+                description: "Intel(R) Ethernet Controller I226-V".into(),
+                kind: "Ethernet".into(),
+                ipv4: vec!["192.168.1.20".into()],
+                ipv6: vec!["fe80::1c2a:5e:7b10:4d3%12".into()],
+                dns_suffix: "lan".into(),
+                link_mbps: Some(2500),
+                ..Default::default()
+            },
+            1 => NetAdapter {
+                name: "Wi-Fi".into(),
+                description: "Intel(R) Wi-Fi 7 BE200 320MHz".into(),
+                kind: "Wi-Fi".into(),
+                ipv4: vec!["192.168.1.21".into()],
+                ipv6: vec!["fe80::9a41:3c:e2f0:17a%9".into()],
+                dns_suffix: "lan".into(),
+                ssid: Some("Home".into()),
+                signal_pct: Some(82),
+                link_mbps: Some(2882),
+                ..Default::default()
+            },
+            n => NetAdapter {
+                name: format!("Ethernet {n}"),
+                description: "Virtual Ethernet Adapter".into(),
+                kind: "Ethernet".into(),
+                ipv4: vec![format!("10.0.{n}.1")],
+                link_mbps: Some(10_000),
+                ..Default::default()
+            },
+        };
+        a.rx_bps = rx;
+        a.tx_bps = tx;
+    }
+}
+
 fn wide(p: windows::core::PWSTR) -> String {
     if p.is_null() {
         String::new()
@@ -82,7 +126,7 @@ fn wide(p: windows::core::PWSTR) -> String {
 /// Подключённые адаптеры, кроме петли и туннелей.
 fn list() -> Vec<Known> {
     let mut out = vec![];
-    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER | GAA_FLAG_INCLUDE_GATEWAYS;
     let mut size = 16 * 1024u32;
     let mut buf: Vec<u64>;
     loop {
@@ -140,10 +184,11 @@ fn list() -> Vec<Known> {
             }
         }
         let guid = unsafe { std::ffi::CStr::from_ptr(a.AdapterName.0 as *const std::ffi::c_char) }.to_string_lossy().trim_matches(|c| c == '{' || c == '}').to_string();
-        out.push(Known { luid: a.Luid, guid, info });
+        out.push(Known { luid: a.Luid, guid, gateway: !a.FirstGatewayAddress.is_null(), info });
     }
-    // Диспетчер задач ставит Ethernet перед Wi-Fi; внутри — по имени
-    out.sort_by(|a, b| (a.info.kind != "Ethernet", a.info.kind != "Wi-Fi", a.info.name.clone()).cmp(&(b.info.kind != "Ethernet", b.info.kind != "Wi-Fi", b.info.name.clone())));
+    // сначала подключения со шлюзом (настоящий выход в сеть, а не виртуальные адаптеры VMware /
+    // Hyper-V), затем, как в Диспетчере задач, Ethernet перед Wi-Fi; внутри — по имени
+    out.sort_by_key(|k| (!k.gateway, k.info.kind != "Ethernet", k.info.kind != "Wi-Fi", k.info.name.clone()));
     out
 }
 
@@ -189,6 +234,15 @@ fn wlan() -> HashMap<String, Option<(String, u32)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn demo_hides_real_names_and_addresses() {
+        let real = NetAdapter { name: "Мой Wi-Fi".into(), ipv4: vec!["10.1.2.3".into()], ssid: Some("МояСеть".into()), rx_bps: 5.0, location_needed: true, ..Default::default() };
+        let mut list = vec![real.clone(), real.clone(), real];
+        demo(&mut list);
+        assert_eq!(list.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Ethernet", "Wi-Fi", "Ethernet 2"]);
+        assert!(list.iter().all(|a| a.rx_bps == 5.0 && !a.location_needed && !a.ipv4.contains(&"10.1.2.3".to_string()) && a.ssid.as_deref() != Some("МояСеть")));
+    }
 
     /// Настоящая машина: хотя бы один подключённый адаптер с адресом; скорость — со второго замера.
     #[test]

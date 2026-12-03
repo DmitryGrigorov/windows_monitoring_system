@@ -890,6 +890,7 @@ mod tests {
             disk_r: v.clone(),
             disk_w: v.clone(),
             power: v,
+            series: Default::default(),
         }
     }
 

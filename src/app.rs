@@ -78,6 +78,9 @@ pub struct History {
     pub disk_r: Vec<f32>,
     pub disk_w: Vec<f32>,
     pub power: Vec<f32>,
+    /// Графики отдельных устройств: `disk0.active`, `disk0.r`, `disk0.w`, `net:<имя>.rx` / `.tx`,
+    /// `gpu:<движок>`. Пропавшее устройство (отключили флешку) уходит из истории.
+    pub series: std::collections::BTreeMap<String, Vec<f32>>,
 }
 
 fn push<T>(v: &mut Vec<T>, x: T) {
@@ -109,6 +112,31 @@ impl History {
         push(&mut self.disk_r, m.disk.read_bps as f32);
         push(&mut self.disk_w, m.disk.write_bps as f32);
         push(&mut self.power, m.power.system_w.or(m.power.battery_w).unwrap_or(0.0));
+        let mut seen = std::collections::HashSet::new();
+        let mut put = |k: String, v: f32| {
+            push(self.series.entry(k.clone()).or_default(), v);
+            seen.insert(k);
+        };
+        for d in &m.disk.disks {
+            put(format!("disk{}.active", d.index), d.active_pct);
+            put(format!("disk{}.r", d.index), d.read_bps as f32);
+            put(format!("disk{}.w", d.index), d.write_bps as f32);
+        }
+        for a in &m.net.adapters {
+            put(format!("net:{}.rx", a.name), a.rx_bps as f32);
+            put(format!("net:{}.tx", a.name), a.tx_bps as f32);
+        }
+        if let Some(g) = &m.gpu {
+            for (name, v) in &g.engines {
+                put(format!("gpu:{name}"), *v);
+            }
+        }
+        self.series.retain(|k, _| seen.contains(k));
+    }
+
+    /// График устройства; пустой, если такого нет.
+    pub fn series(&self, key: &str) -> &[f32] {
+        self.series.get(key).map(|v| v.as_slice()).unwrap_or(&[])
     }
 }
 
@@ -142,7 +170,13 @@ fn spawn_worker(ctx: egui::Context, shared: Arc<Mutex<Shared>>, mut interval_ms:
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
-                let m = collector.collect(interval_ms);
+                #[allow(unused_mut)]
+                let mut m = collector.collect(interval_ms);
+                // Debug: MHUD_DEMO_NET=1 — вымышленные сети и адреса (снимки для README без личных данных)
+                #[cfg(debug_assertions)]
+                if std::env::var_os("MHUD_DEMO_NET").is_some() {
+                    crate::metrics::net::demo(&mut m.net.adapters);
+                }
                 {
                     let mut s = shared.lock().unwrap();
                     s.hist.add(&m);

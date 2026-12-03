@@ -56,6 +56,8 @@ pub struct MonitorUi {
     top_seq: u64,
     top_tick: u32,
     top_by: Option<By>,
+    /// Значки программ в таблице процессов (поток `icons` живёт, пока открыто окно).
+    icons: crate::icons::Icons,
 }
 
 impl MonitorUi {
@@ -155,10 +157,80 @@ fn two_columns(ui: &mut Ui, left: impl FnOnce(&mut Ui, f32), right: impl FnOnce(
 
 /// Кнопка «Все процессы» в правом верхнем углу панели.
 fn all_processes(ui: &mut Ui, panel: Rect) -> bool {
-    let text = t("Все процессы");
+    corner_button(ui, panel, t("Все процессы"))
+}
+
+/// Кнопка в правом верхнем углу панели.
+fn corner_button(ui: &mut Ui, panel: Rect, text: String) -> bool {
     let w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(12.5), Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x + 4.0;
     let r = Rect::from_min_size(pos2(panel.max.x - w - 10.0, panel.min.y + 7.0), vec2(w, 24.0));
     ui.put(r, egui::Button::new(RichText::new(text).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked()
+}
+
+/// «Да» / «Нет» для флагов («Системный диск», «Файл подкачки»).
+fn yes_no(b: bool) -> String {
+    match (crate::i18n::is_en(), b) {
+        (true, true) => "Yes".into(),
+        (true, false) => "No".into(),
+        (false, true) => "Да".into(),
+        (false, false) => "Нет".into(),
+    }
+}
+
+/// Скорость канала: «1 Гбит/с», «866 Мбит/с».
+fn link_speed(mbps: u64) -> String {
+    if mbps >= 1000 {
+        let g = mbps as f64 / 1000.0;
+        let n = if (g - g.round()).abs() < 0.05 { format!("{g:.0}") } else { format!("{g:.1}") };
+        format!("{n}{}", unit("Гбит/с"))
+    } else {
+        format!("{mbps}{}", unit("Мбит/с"))
+    }
+}
+
+/// Делит столбец на две части по ширине (`frac` — доля левой); дальше столбец идёт под более
+/// высокой из них.
+fn split(c: &mut Col, frac: f32, left: impl FnOnce(&mut Col), right: impl FnOnce(&mut Col)) {
+    let (x0, w0, y0) = (c.x, c.w, c.y);
+    let lw = ((w0 - GAP * 1.5) * frac).floor();
+    c.w = lw;
+    left(c);
+    let bottom = c.y;
+    c.x = x0 + lw + GAP * 1.5;
+    c.w = w0 - lw - GAP * 1.5;
+    c.y = y0;
+    right(c);
+    let bottom = bottom.max(c.y);
+    c.x = x0;
+    c.w = w0;
+    c.y = bottom;
+}
+
+/// Сетка маленьких графиков с подписью и текущим значением (движки видеокарты).
+fn small_graphs(c: &mut Col, items: &[(String, String, &[f32])], color: Color32, cols: usize, h: f32) {
+    let (x0, w0, y0) = (c.x, c.w, c.y);
+    let cw = (w0 - GAP * (cols - 1) as f32) / cols as f32;
+    let mut bottom = y0;
+    for (i, (name, value, data)) in items.iter().enumerate() {
+        c.x = x0 + (i % cols) as f32 * (cw + GAP);
+        c.w = cw;
+        c.y = y0 + (i / cols) as f32 * (h + 12.0 * 1.4 + 4.0 + 12.0);
+        c.caption(name, value);
+        c.area(data, color, h, 100.0);
+        bottom = bottom.max(c.y);
+    }
+    c.x = x0;
+    c.w = w0;
+    c.y = bottom;
+}
+
+/// Заголовок устройства внутри панели: имя и строка пояснения.
+fn device_title(c: &mut Col, m3: &M3, title: &str, sub: &str) {
+    c.line(title, 15.0, 600, m3.on_surface, 1.4);
+    if !sub.is_empty() {
+        c.line(sub, 12.5, 400, m3.on_surface_variant, 1.4);
+    }
+    c.space(10.0);
 }
 
 fn two_min() -> String {
@@ -238,6 +310,9 @@ fn cpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
                 }
                 items.push(stat("Процессы", m.cpu.processes.to_string()));
                 items.push(stat("Потоки", m.cpu.threads.to_string()));
+                if m.cpu.handles > 0 {
+                    items.push(stat("Дескрипторы", m.cpu.handles.to_string()));
+                }
                 items.push(stat("Средняя нагрузка", m.cpu.load_avg.iter().map(|x| format!("{x:.1}")).collect::<Vec<_>>().join(" / ")));
                 items.push(stat("Время работы", fmt::uptime(m.cpu.uptime_secs)));
                 c.stats(&items);
@@ -245,6 +320,28 @@ fn cpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
                 let b = m.cpu.total_breakdown;
                 c.legend(&[(m3.user, t("программы"), format!("{:.0}%", b.user)), (m3.kernel, t("ядро ОС"), format!("{:.0}%", b.kernel)), (m3.io, "IO / DPC".into(), format!("{:.0}%", b.io)), (m3.low, t("фоновые"), format!("{:.0}%", b.low))]);
             });
+            let info = &m.cpu.info;
+            if info.cores > 0 {
+                panel(ui, m3, w, |c| {
+                    c.panel_title(&t("Характеристики"));
+                    let mut items = vec![];
+                    if let Some(b) = info.base_mhz {
+                        items.push(stat("Базовая скорость", format!("{:.2}{}", b / 1000.0, unit("ГГц"))));
+                    }
+                    items.push(stat("Сокеты", info.sockets.to_string()));
+                    items.push(stat("Ядра", info.cores.to_string()));
+                    items.push(stat("Логические процессоры", info.logical.to_string()));
+                    if let Some(v) = info.virtualization {
+                        items.push(stat("Виртуализация", t(if v { "включена" } else { "выключена" })));
+                    }
+                    for (name, size) in [("Кэш L1", info.l1), ("Кэш L2", info.l2), ("Кэш L3", info.l3)] {
+                        if size > 0 {
+                            items.push(stat(name, fmt::bytes(size as f64)));
+                        }
+                    }
+                    c.stats(&items);
+                });
+            }
             nav = top_panel(ui, p, w, "Кто нагружает процессор", "cpu", |v| format!("{v:.1}%"));
         },
     );
@@ -277,14 +374,36 @@ fn gpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
                 c.caption(&format!("{}, {}", t("Температура"), two_min()), "20–100°C");
                 c.range_line(&h.gpu_temp, m3.warn, 70.0, 20.0, 100.0, &[(p.cfg.thresholds.temp_warn, m3.warn), (p.cfg.thresholds.temp_crit, m3.bad)]);
             });
+            // движки, как в Диспетчере задач: 3D, копирование, кодирование и декодирование видео
+            if !g.engines.is_empty() {
+                panel(ui, m3, w, |c| {
+                    c.panel_title(&format!("{}, {}", t("Движки"), two_min()));
+                    let items: Vec<(String, String, &[f32])> = g.engines.iter().take(4).map(|(n, v)| (n.clone(), format!("{v:.0}%"), h.series(&format!("gpu:{n}")))).collect();
+                    small_graphs(c, &items, m3.tertiary, 2, 64.0);
+                    let rest: Vec<(Color32, String, String)> = g.engines.iter().skip(4).map(|(n, v)| (alpha(m3.tertiary, 0.6), n.clone(), format!("{v:.0}%"))).collect();
+                    if !rest.is_empty() {
+                        c.space(4.0);
+                        c.legend(&rest);
+                    }
+                });
+            }
         },
         |ui, w| {
-            if g.vram_total > 0 {
+            if g.vram_total > 0 || g.shared_total > 0 {
                 panel(ui, m3, w, |c| {
                     c.panel_title(&t("Видеопамять"));
-                    c.kv(&format!("{} / {}", fmt::gb(g.vram_used, 1), gb_text(g.vram_total, 1)), &format!("{vr:.0}%"), Some(m3.on_surface_variant));
-                    c.space(4.0);
-                    c.bar(vr, m3.tertiary);
+                    if g.vram_total > 0 {
+                        c.kv(&format!("{} · {} / {}", t("Выделенная"), fmt::gb(g.vram_used, 1), gb_text(g.vram_total, 1)), &format!("{vr:.0}%"), Some(m3.on_surface_variant));
+                        c.space(4.0);
+                        c.bar(vr, m3.tertiary);
+                    }
+                    if g.shared_total > 0 {
+                        let sr = g.shared_used as f32 / g.shared_total as f32 * 100.0;
+                        c.space(8.0);
+                        c.kv(&format!("{} · {} / {}", t("Общая"), fmt::gb(g.shared_used, 1), gb_text(g.shared_total, 1)), &format!("{sr:.0}%"), Some(m3.on_surface_variant));
+                        c.space(4.0);
+                        c.bar(sr, alpha(m3.tertiary, 0.6));
+                    }
                 });
             }
             panel(ui, m3, w, |c| {
@@ -299,6 +418,12 @@ fn gpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
                 items.push(stat("Мощность", format!("{} / {}", fmt::opt(g.power_w, 0, ""), fmt::opt(g.power_limit_w, 0, &unit("Вт")))));
                 items.push(stat("Частота ядра", fmt::opt(g.core_clock_mhz, 0, &mhz)));
                 items.push(stat("Частота памяти", fmt::opt(g.mem_clock_mhz, 0, &mhz)));
+                if !g.driver_version.is_empty() {
+                    items.push(stat("Версия драйвера", g.driver_version.clone()));
+                }
+                if !g.driver_date.is_empty() {
+                    items.push(stat("Дата драйвера", g.driver_date.clone()));
+                }
                 c.stats(&items);
             });
         },
@@ -320,7 +445,13 @@ fn ram_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
             "warn" => (t("Давление растёт"), m3.warn),
             _ => (t("Давление в норме"), m3.good),
         };
-        c.header(&t("Память"), None, &fmt::gb(mem.in_use, 1), &format!("/ {}", gb_text(mem.total, 0)), &sub, Some(col));
+        let info = &mem.info;
+        let hw = match (info.kind.is_empty(), info.speed_mts) {
+            (false, Some(s)) => Some(format!("{} · {s}{}", info.kind, unit("МТ/с"))),
+            (false, None) => Some(info.kind.clone()),
+            _ => None,
+        };
+        c.header(&t("Память"), hw.as_deref(), &fmt::gb(mem.in_use, 1), &format!("/ {}", gb_text(mem.total, 0)), &sub, Some(col));
         c.y -= GAP;
         ui.allocate_exact_size(vec2(w, c.y - origin.y), Sense::hover());
         ui.painter().extend(c.out);
@@ -351,8 +482,37 @@ fn ram_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
                     stat("Ошибки страниц", format!("{:.0}{}", mem.hard_faults_per_sec, t("/с"))),
                     stat("Резерв (standby)", gb_text(mem.standby, 1)),
                     stat("Изменённая", gb_text(mem.modified, 2)),
+                    stat("Выгружаемый пул", fmt::bytes(mem.paged_pool as f64)),
+                    stat("Невыгружаемый пул", fmt::bytes(mem.nonpaged_pool as f64)),
                 ]);
             });
+            let info = &mem.info;
+            if info.installed > 0 || !info.kind.is_empty() {
+                panel(ui, m3, w, |c| {
+                    c.panel_title(&t("Модули"));
+                    let mut items = vec![];
+                    if let Some(s) = info.speed_mts {
+                        items.push(stat("Скорость", format!("{s}{}", unit("МТ/с"))));
+                    }
+                    if info.slots_used > 0 {
+                        let slots = match info.slots_total {
+                            Some(n) => format!("{} {} {n}", info.slots_used, t("из")),
+                            None => info.slots_used.to_string(),
+                        };
+                        items.push(stat("Использовано гнёзд", slots));
+                    }
+                    if !info.form_factor.is_empty() {
+                        items.push(stat("Форм-фактор", info.form_factor.clone()));
+                    }
+                    if info.installed > 0 {
+                        items.push(stat("Установлено", gb_text(info.installed, 0)));
+                    }
+                    if info.reserved > 0 {
+                        items.push(stat("Резерв оборудования", fmt::bytes(info.reserved as f64)));
+                    }
+                    c.stats(&items);
+                });
+            }
         },
     );
     top_panel(ui, p, w, "Кто занимает память", "mem", fmt::bytes)
@@ -394,7 +554,95 @@ fn rates_page(ui: &mut Ui, p: &Page, net: bool) -> Option<Nav> {
         c.lines(ha, hb, m3.primary, m3.tertiary, 170.0, max);
     });
     if net {
+        for a in &m.net.adapters {
+            let rx = h.series(&format!("net:{}.rx", a.name));
+            let tx = h.series(&format!("net:{}.tx", a.name));
+            let peak = rx.iter().chain(tx.iter()).copied().fold(1024.0, f32::max);
+            let rect = panel(ui, m3, w, |c| {
+                device_title(c, m3, &a.name, &a.description);
+                split(
+                    c,
+                    0.58,
+                    |c| {
+                        c.caption(&format!("{}, {}", t("Приём и отдача"), two_min()), &format!("{} {}", t("пик"), fmt::speed(peak as f64)));
+                        c.lines(rx, tx, m3.primary, m3.tertiary, 110.0, peak);
+                    },
+                    |c| {
+                        let mut items = vec![(format!("↓ {}", t("Загрузка")), fmt::speed(a.rx_bps), Some(m3.primary)), (format!("↑ {}", t("Отдача")), fmt::speed(a.tx_bps), Some(m3.tertiary))];
+                        if !a.kind.is_empty() {
+                            items.push(stat("Тип подключения", a.kind.clone()));
+                        }
+                        if let Some(l) = a.link_mbps {
+                            items.push(stat("Скорость канала", link_speed(l)));
+                        }
+                        if let Some(ssid) = &a.ssid {
+                            items.push(stat("Сеть (SSID)", ssid.clone()));
+                        }
+                        if let Some(s) = a.signal_pct {
+                            items.push(stat("Сигнал", format!("{s}%")));
+                        }
+                        c.stats(&items);
+                    },
+                );
+                c.space(8.0);
+                if !a.ipv4.is_empty() {
+                    c.kv(&t("Адрес IPv4"), &a.ipv4.join(", "), None);
+                }
+                for ip in &a.ipv6 {
+                    c.kv(&t("Адрес IPv6"), ip, None);
+                }
+                if !a.dns_suffix.is_empty() {
+                    c.kv(&t("DNS-суффикс"), &a.dns_suffix, None);
+                }
+                if a.location_needed {
+                    c.space(8.0);
+                    c.paragraph(&t("Имя сети Wi-Fi и уровень сигнала Windows отдаёт приложениям только с доступом к местоположению: «Параметры → Конфиденциальность и защита → Расположение»."), 12.0, m3.on_surface_variant);
+                }
+            });
+            if a.location_needed && corner_button(ui, rect, t("Открыть параметры")) {
+                crate::platform::open_location_settings();
+            }
+        }
         return None;
+    }
+    for d in &m.disk.disks {
+        let act = h.series(&format!("disk{}.active", d.index));
+        let rd = h.series(&format!("disk{}.r", d.index));
+        let wr = h.series(&format!("disk{}.w", d.index));
+        let peak = rd.iter().chain(wr.iter()).copied().fold(1024.0, f32::max);
+        panel(ui, m3, w, |c| {
+            let title = if d.letters.is_empty() { format!("{} {}", t("Диск"), d.index) } else { format!("{} {} ({})", t("Диск"), d.index, d.letters) };
+            let sub = [d.model.as_str(), d.kind.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            device_title(c, m3, &title, &sub);
+            split(
+                c,
+                0.58,
+                |c| {
+                    c.caption(&format!("{}, {}", t("Активное время"), two_min()), "0–100%");
+                    c.area(act, m3.io, 80.0, 100.0);
+                    c.space(12.0);
+                    c.caption(&t("Чтение и запись"), &format!("{} {}", t("пик"), fmt::speed(peak as f64)));
+                    c.lines(rd, wr, m3.primary, m3.tertiary, 70.0, peak);
+                },
+                |c| {
+                    let mut items = vec![
+                        stat("Активное время", format!("{:.0}%", d.active_pct)),
+                        stat("Время отклика", format!("{:.1}{}", d.response_ms, unit("мс"))),
+                        (t("Чтение"), fmt::speed(d.read_bps), Some(m3.primary)),
+                        (t("Запись"), fmt::speed(d.write_bps), Some(m3.tertiary)),
+                    ];
+                    if d.capacity > 0 {
+                        items.push(stat("Ёмкость", gb_text(d.capacity, 0)));
+                    }
+                    if d.formatted > 0 {
+                        items.push(stat("Отформатировано", gb_text(d.formatted, 0)));
+                    }
+                    items.push(stat("Системный диск", yes_no(d.system)));
+                    items.push(stat("Файл подкачки", yes_no(d.pagefile)));
+                    c.stats(&items);
+                },
+            );
+        });
     }
     let rect = panel(ui, m3, w, |c| {
         c.panel_title(&t("Сейчас"));
@@ -949,6 +1197,8 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
     let mut action: Option<(Vec<u32>, &'static str)> = None;
     let mut prio: Option<(Vec<u32>, &'static str)> = None;
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    st.icons.poll(ui.ctx());
+    let prog_icons = &mut st.icons;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, ROW_H, st.visible.len(), |ui, range| {
         for v in &st.visible[range] {
             let r = &st.list.rows[v.idx];
@@ -984,6 +1234,12 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
                             }
                             nx += 16.0;
                         }
+                        // значок программы; место под него есть всегда — имя не сдвигается, когда значок приходит
+                        if let Some(tex) = prog_icons.get(r.exe.as_deref(), &r.name) {
+                            let ir = Rect::from_center_size(pos2(nx + 8.0, cy), vec2(16.0, 16.0));
+                            p.image(tex.id(), ir, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                        }
+                        nx += 22.0;
                         let mut job = LayoutJob::default();
                         job.append(&r.name, 0.0, TextFormat { font_id: font.clone(), color: base, ..Default::default() });
                         // командная строка тихим текстом: имя программы в ней уже названо
@@ -1296,6 +1552,58 @@ mod ui_tests {
         click(&mut h, Role::Tab, "Диск");
         click(&mut h, Role::Button, "Все процессы");
         assert_eq!((h.state().cfg.monitor.tab.as_str(), h.state().cfg.monitor.sort.as_str()), ("processes", "disk"));
+    }
+
+    /// Новые данные Диспетчера задач: панели устройств рисуются, кнопка «Открыть параметры» — только у
+    /// Wi-Fi без доступа к местоположению, графики устройств копятся в истории.
+    #[test]
+    fn device_panels_and_location_hint() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut app = testkit::app();
+        app.cfg.monitor.tab = "net".into();
+        let mut m = testkit::metrics();
+        let hist = testkit::history(&m, 5);
+        assert_eq!(hist.series("disk0.active").len(), 5);
+        assert_eq!(hist.series("net:Wi-Fi.rx").len(), 5);
+        assert_eq!(hist.series("gpu:3D").len(), 5);
+        assert!(hist.series("нет такого").is_empty());
+        assert!(!has(&monitor("net", true), "Открыть параметры"));
+        m.net.adapters[1].ssid = None;
+        m.net.adapters[1].signal_pct = None;
+        m.net.adapters[1].location_needed = true;
+        app.set_metrics(Some(m.clone()), hist);
+        let mut h = harness(app, |ui, app| {
+            let mut open = true;
+            show(ui.ctx(), app, &mut open);
+        });
+        h.run();
+        crate::platform::SIDE_EFFECTS.lock().unwrap().clear();
+        click(&mut h, Role::Button, "Открыть параметры");
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e == "open ms-settings:privacy-location"));
+        // остальные страницы с новыми панелями рисуются без паники
+        for title in ["Процессор", "Видеокарта", "Память", "Диск"] {
+            click(&mut h, Role::Tab, title);
+        }
+        // устройство пропало — его график уходит из истории
+        let mut gone = m.clone();
+        gone.disk.disks.clear();
+        let mut hist = testkit::history(&m, 3);
+        hist.add_for_test(&gone);
+        assert!(hist.series("disk0.active").is_empty());
+    }
+
+    #[test]
+    fn flags_and_link_speed() {
+        let _l = crate::i18n::lock_lang("ru");
+        assert_eq!((yes_no(true).as_str(), yes_no(false).as_str()), ("Да", "Нет"));
+        assert_eq!(link_speed(2500), "2.5\u{a0}Гбит/с");
+        assert_eq!(link_speed(1000), "1\u{a0}Гбит/с");
+        assert_eq!(link_speed(866), "866\u{a0}Мбит/с");
+        drop(_l);
+        let _l = crate::i18n::lock_lang("en");
+        assert_eq!(yes_no(true), "Yes");
+        assert_eq!(yes_no(false), "No");
+        assert_eq!(link_speed(100), "100\u{a0}Mbps");
     }
 
     #[test]

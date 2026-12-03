@@ -36,6 +36,19 @@ impl Inspector {
     }
 
     fn top(&mut self, by: By, limit: usize) -> Vec<ProcessInfo> {
+        // Debug: MHUD_DEMO_PROCS=1 — та же вымышленная таблица, что у менеджера процессов (снимки для README)
+        #[cfg(debug_assertions)]
+        if std::env::var_os("MHUD_DEMO_PROCS").is_some() {
+            static TICK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let tick = TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut list: Vec<ProcessInfo> = crate::procman::demo_list(tick).rows.into_iter().map(|r| ProcessInfo { pid: r.pid, name: r.name, cpu: r.cpu, memory: r.working_set }).collect();
+            match by {
+                By::Memory => list.sort_by(|a, b| b.memory.cmp(&a.memory)),
+                By::Cpu => list.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal)),
+            }
+            list.truncate(limit);
+            return list;
+        }
         let kind = ProcessRefreshKind::nothing().with_cpu().with_memory();
         self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
         let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f32;

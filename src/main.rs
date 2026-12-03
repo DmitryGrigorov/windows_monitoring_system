@@ -8,6 +8,7 @@ mod config;
 mod fonts;
 mod format;
 mod i18n;
+mod icons;
 mod journal;
 mod metrics;
 mod monitor;

@@ -331,6 +331,17 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Страница «Параметры Windows → Конфиденциальность → Расположение»: без доступа к местоположению
+/// Windows 11 24H2 не отдаёт приложениям имя сети Wi-Fi и уровень сигнала.
+pub fn open_location_settings() {
+    #[cfg(test)]
+    SIDE_EFFECTS.lock().unwrap().push("open ms-settings:privacy-location".into());
+    #[cfg(not(test))]
+    unsafe {
+        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), w!("ms-settings:privacy-location"), None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    }
+}
+
 /// Открыть папку в Проводнике.
 pub fn open_folder(path: &std::path::Path) {
     #[cfg(test)]
