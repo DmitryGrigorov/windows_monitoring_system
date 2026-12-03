@@ -400,9 +400,15 @@ fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
     Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
 }
 
-/// Образец кода пояса для резерва ширины: коды разной длины («МСК», «NYC», «UTC+3»), а колесо мыши
-/// над временем переключает пояс — без резерва блок менял бы ширину прямо под курсором.
-const CODE_SAMPLE: &str = "UTC+3";
+/// Образцы кода пояса для резерва ширины: коды разной длины («МСК», «NYC», «UTC+3», «UTC−10»), а колесо
+/// мыши над временем переключает пояс — без резерва блок менял бы ширину прямо под курсором. Резерв —
+/// под самое длинное целое смещение; коды с минутами («UTC+5:30») шире, место под них не держим.
+const CODE_SAMPLES: [&str; 2] = ["UTC+12", "UTC−12"];
+
+/// Резерв под код пояса в цифрах: самый широкий из образцов (у шрифтов «+» и «−» разной ширины).
+fn code_ch(c: &Ctx, size: f32) -> f32 {
+    CODE_SAMPLES.iter().map(|s| c.chars(s, size, 600)).fold(0.0, f32::max)
+}
 
 /// Блок времени: «09:43 МСК» над датой; с секундами код пояса уходит во вторую строку.
 /// Код пояса — тихий текст, не плашка; названий городов в капсуле нет.
@@ -421,7 +427,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let quiet = alpha(c.fg, 0.6);
     let dim = alpha(c.fg, 0.8);
     if one_line {
-        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, c.chars(CODE_SAMPLE, c.em * 0.78, 600), false)];
+        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, c.em * 0.78), false)];
         if tb.show_date {
             items.push(c.text(&fmt::date_text(now, false), c.em * 0.92, 400, dim, 0.0, false));
         }
@@ -431,7 +437,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let badge = tb.show_seconds;
     let mut top = vec![c.text(&time, ts, 600, c.fg, time_ch, false)];
     if !badge {
-        top.push(c.text(&code, c.em * 0.78, 600, quiet, c.chars(CODE_SAMPLE, c.em * 0.78, 600), false));
+        top.push(c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, c.em * 0.78), false));
     }
     let mut bottom = vec![];
     if tb.show_date {
@@ -439,7 +445,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     }
     if badge {
         // ширина зарезервирована: коды поясов разной длины
-        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, c.chars(CODE_SAMPLE, c.em * 0.74, 600), false));
+        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, code_ch(c, c.em * 0.74), false));
     }
     Cell {
         top: Line { items: top, gap: 6.0, height: ts * LINE_K },
@@ -714,7 +720,6 @@ mod tests {
 
     /// Главное правило капсулы: от показаний ничего не двигается.
     #[test]
-    #[ignore = "известный скачок: в однострочном режиме «100%» шире резерва в 4 цифры у CPU / GPU / RAM (sensor_cell)"]
     fn nothing_jumps_in_a_row() {
         for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
         for lang in ["ru", "en"] {
@@ -748,16 +753,19 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "известный скачок: у кода пояса без секунд нет резерва ширины, «UTC+12» шире «МСК» (time_cell)"]
     fn time_and_pomodoro_keep_their_width() {
         for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
         let _l = crate::i18n::lock_lang("ru");
         let mut fx = Fx::new();
-        for (h12, sec) in [(false, false), (true, false), (false, true), (true, true)] {
+        let normal = fx.tb.thickness;
+        // обычная панель задач и узкая (блоки в одну строку)
+        for thickness in [normal, 30.0] {
+        fx.tb.thickness = thickness;
+        for ((h12, sec), long) in [(false, false), (true, false), (false, true), (true, true)].into_iter().flat_map(|v| [(v, "UTC+12"), (v, "UTC−11")]) {
             fx.cfg.taskbar.hour12 = h12;
             fx.cfg.taskbar.show_seconds = sec;
             fx.pomo = Pomo { idle: true, text: "25:00".into(), ..Default::default() };
-            fx.zone.code = "UTC+3".into();
+            fx.zone.code = long.into();
             let a = fx.scene(&ctx, None, false, false);
             fx.pomo = Pomo { running: true, progress: 0.5, text: "1:00".into(), ..Default::default() };
             fx.zone.code = "МСК".into();
@@ -765,6 +773,7 @@ mod tests {
             let b = fx.scene(&ctx, None, false, false);
             fx.zone.wall = fx.zone.wall.with_hour(9).unwrap();
             same_layout(&a, &b);
+        }
         }
         }
     }
