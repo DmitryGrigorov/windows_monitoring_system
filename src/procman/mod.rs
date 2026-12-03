@@ -571,15 +571,27 @@ mod tests {
         use std::os::windows::process::CommandExt;
         // cmd запускает ping и ждёт его: дерево из двух процессов
         let mut parent = std::process::Command::new("cmd").args(["/c", "ping -n 60 127.0.0.1 > nul"]).creation_flags(0x0800_0000).spawn().expect("spawn cmd");
-        std::thread::sleep(Duration::from_millis(700));
         let mut pm = ProcessManager::new();
-        let kids = pm.descendants(parent.id());
-        assert!(!kids.is_empty(), "cmd should have a child");
+        // ждём, пока cmd запустит ping: при параллельных тестах это бывает дольше 700 мс
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let mut kids = pm.descendants(parent.id());
+        while kids.is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+            kids = pm.descendants(parent.id());
+        }
+        if kids.is_empty() {
+            let _ = parent.kill();
+            panic!("cmd should have a child");
+        }
         assert!(pm.kill(&[parent.id()], "tree").is_empty());
         assert!(parent.wait().is_ok());
-        std::thread::sleep(Duration::from_millis(300));
-        let alive = win::toolhelp_snapshot();
-        assert!(kids.iter().all(|k| !alive.contains_key(k)), "descendants are gone");
+        // завершение асинхронное: процесс может ещё мгновение оставаться в снимке
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let gone = || { let alive = win::toolhelp_snapshot(); kids.iter().all(|k| !alive.contains_key(k)) };
+        while !gone() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(gone(), "descendants are gone");
     }
 
     /// Поток выполняет команды интерфейса и обновляет таблицу, пока список на экране.
