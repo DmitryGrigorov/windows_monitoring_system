@@ -75,6 +75,7 @@ impl NetAdapters {
 
 /// Вымышленные имена, устройства и адреса вместо настоящих — для снимков в README (debug,
 /// `MHUD_DEMO_NET=1`); скорости остаются живыми.
+#[cfg(any(debug_assertions, test))]
 pub fn demo(adapters: &mut [NetAdapter]) {
     for (i, a) in adapters.iter_mut().enumerate() {
         let (rx, tx) = (a.rx_bps, a.tx_bps);
