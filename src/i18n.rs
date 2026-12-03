@@ -454,6 +454,7 @@ const EN: &[(&str, &str)] = &[
     ("Год", "Year"),
     ("Месяц", "Month"),
     ("Неделя", "Week"),
+    ("Свободный день", "Nothing planned"),
     ("Назад", "Back"),
     ("Вперёд", "Forward"),
     ("Выбрать год", "Choose a year"),
