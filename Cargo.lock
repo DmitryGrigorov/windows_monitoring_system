@@ -1510,7 +1510,7 @@ dependencies = [
 
 [[package]]
 name = "material-hud-native"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "chrono",
  "chrono-tz",
