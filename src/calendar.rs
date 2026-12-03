@@ -703,8 +703,10 @@ fn chevron(p: &Painter, c: Pos2, left: bool, color: Color32) {
     p.line(pts, Stroke::new(1.8, color));
 }
 
+/// Строка дней недели; в мини-месяцах (`size` < 10) — по две буквы: английские «Mon Tue» там слипаются.
 fn weekday_row(p: &Painter, m3: &M3, at: Pos2, cw: f32, h: f32, size: f32) {
     for (i, wd) in fmt::weekdays_short().iter().enumerate() {
+        let wd: String = if size < 10.0 { wd.chars().take(2).collect() } else { wd.to_string() };
         p.text(pos2(at.x + (i as f32 + 0.5) * cw, at.y + h / 2.0), Align2::CENTER_CENTER, wd, FontId::proportional(size), alpha(m3.on_surface_variant, if i >= 5 { 0.7 } else { 1.0 }));
     }
 }
@@ -850,5 +852,68 @@ mod tests {
         assert_eq!(c.cursor, d(2031, 4, 1));
         assert_eq!(Mode::from_id(""), Mode::Month);
         assert_eq!(Mode::from_id(Mode::Week.id()), Mode::Week);
+    }
+
+    /// Карточка календаря сама по себе: состояние и задачи.
+    fn card(cal: Calendar, store: Store, today: NaiveDate) -> egui_kittest::Harness<'static, (Calendar, Store)> {
+        let m3 = M3::build("#3F51B5", true);
+        egui_kittest::Harness::builder()
+            .with_size([WIDTH + 40.0, HEIGHT + 40.0])
+            .with_max_steps(8)
+            .allow_missing_glyphs()
+            .with_context_setup(|ctx| ctx.set_fonts(crate::fonts::test_definitions()))
+            .build_ui_state(move |ui, (cal, store): &mut (Calendar, Store)| cal.ui(ui, &m3, today, store, WIDTH), (cal, store))
+    }
+
+    #[test]
+    fn week_rows_show_tasks_as_pills() {
+        let _l = crate::i18n::lock_lang("ru");
+        // четверг 3 декабря 2026, неделя 30 ноября – 6 декабря; раскрыт сегодняшний день
+        let today = d(2026, 12, 3);
+        let mut store = Store::default();
+        // прошедший день: задача со временем, сделанная — тихая и зачёркнутая
+        assert!(store.add(d(2026, 11, 30), "Созвон 09:30"));
+        store.tasks[0].done = true;
+        // длинное название первой задачи урезается «…»
+        store.add(d(2026, 12, 1), &"Очень длинное название задачи, которое не помещается в строку ".repeat(3));
+        // много задач: что не влезло — «+N»
+        for i in 0..6 {
+            store.add(d(2026, 12, 4), &format!("Задача номер {i} 1{i}:00"));
+        }
+        store.add(d(2026, 12, 5), "Короткая");
+        store.add(today, "Сегодня 12:00");
+        let mut h = card(Calendar::new(today, Mode::Week), store, today);
+        h.run();
+        let (c, _) = h.state();
+        assert_eq!((c.mode, c.open), (Mode::Week, Some(today)));
+        let shapes = h.output().shapes.len();
+        assert!(shapes > 0);
+        // щелчок по свёрнутому дню раскрывает его, повторный — сворачивает
+        let label = fmt::long_date(&d(2026, 12, 4));
+        egui_kittest::kittest::Queryable::get_by_label(&h, &label).click();
+        h.run();
+        assert_eq!(h.state().0.open, Some(d(2026, 12, 4)));
+        egui_kittest::kittest::Queryable::get_by_label(&h, &label).click();
+        h.run();
+        assert_eq!(h.state().0.open, None);
+    }
+
+    #[test]
+    fn escape_closes_the_picker_and_today_stays_put() {
+        let today = d(2026, 12, 3);
+        let mut c = Calendar::new(today, Mode::Week);
+        c.toggle_picker(Picker::Month);
+        let mut h = card(c, Store::default(), today);
+        h.run();
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert_eq!(h.state().0.picker, None);
+        // «Сегодня», когда сегодня уже на экране, — без сдвига; повторный выбор того же режима ничего не меняет
+        let c = &mut h.state_mut().0;
+        c.go_today(today);
+        assert_eq!(c.kick, Some(0.0));
+        let before = c.cursor;
+        c.set_mode(Mode::Week);
+        assert_eq!((c.mode, c.cursor), (Mode::Week, before));
     }
 }

@@ -52,9 +52,14 @@ Since 0.3.0 this native version is the main one. The previous Tauri version (0.2
 
 - **Planner**: a calendar with tasks for each day and reminders, Pomodoro (click the ring in the
   capsule to start / pause, the mouse wheel for ± minutes) and world clocks — the capsule shows the
-  main zone, the mouse wheel on the clock switches it.
+  main zone, the mouse wheel on the clock switches it. The calendar has three views — Year, Month
+  and Week — and a Today button; click the month or the year in its header to jump through a grid
+  of months or years. In Month, up to three dots under a day show how busy it is; in Week, the days
+  open and close like an accordion (+ / −) and a busy day's list scrolls.
 
-![Planner](docs/planner-en.png)
+![Planner: month](docs/planner-en.png)
+
+![Calendar: week](docs/calendar-week-en.png) ![Calendar: year](docs/calendar-year-en.png)
 
 - **Settings** with a side menu (capsules, mini apps — Pomodoro, clocks, calendar — and the app) and a
   live preview of both capsules; a new-version notice
