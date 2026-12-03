@@ -1,4 +1,4 @@
-﻿//! Цвета: капсула следует теме панели задач Windows, акцент — Material You (M3) из seed-цвета
+//! Цвета: капсула следует теме панели задач Windows, акцент — Material You (M3) из seed-цвета
 //! (`DynamicScheme` с вариантом TonalSpot); окно настроек получает стиль egui в духе M3.
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 use material_colors::color::Rgb;
