@@ -11,6 +11,14 @@ when idle.
 
 ![Capsule in the taskbar](docs/capsule-en.png)
 
+## Why
+
+The idea grew out of tools I liked on other systems: **htop** in the terminal, the system monitors
+and small always-visible status widgets of **macOS** and **Linux** desktops, and the simple, calm
+**clock widgets on Xiaomi** phones. They show what the machine is doing at a glance, without opening
+a heavy app. I wanted the same kind of widgets not only on one particular OS but on **Windows** too,
+so Material HUD puts them where Windows already has room for them: the taskbar.
+
 Since 0.3.0 this native version is the main one. The previous Tauri version (0.2.9) lives in the
 [`tauri` branch](https://github.com/DmitryGrigorov/windows_monitoring_system/tree/tauri).
 
