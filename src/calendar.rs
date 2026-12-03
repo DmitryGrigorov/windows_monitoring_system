@@ -399,7 +399,8 @@ impl Calendar {
 
     #[allow(clippy::too_many_arguments)]
     fn week_view(&self, ui: &Ui, p: &Painter, m3: &M3, r: Rect, today: NaiveDate, tasks: &Store, base: Id, act: &mut Option<Act>) {
-        // семь строк: слева день недели и крупное число, справа задачи дня — время и название целиком
+        // семь строк: слева дата столбиком (день недели над числом), справа задачи дня. Без линеек:
+        // сегодняшняя строка подсвечена целиком, выбранная — обведена, прошедшие дни приглушены
         let rh = r.height() / 7.0;
         let ws = week_start(self.cursor);
         let month = self.shown().month();
@@ -410,52 +411,59 @@ impl Calendar {
             let d = ws + Days::new(i);
             let row = Rect::from_min_size(pos2(r.min.x, r.min.y + i as f32 * rh), vec2(r.width(), rh));
             let resp = hit(ui, row, base.with(("wday", i)), &fmt::long_date(&d), Some(d == self.selected));
-            if resp.hovered() {
-                p.rect_filled(row.expand2(vec2(6.0, -1.0)), CornerRadius::same(12), alpha(m3.on_surface, 0.05));
-            }
-            if i > 0 {
-                p.hline(row.x_range(), row.min.y, Stroke::new(1.0, alpha(m3.outline_variant, 0.6)));
-            }
+            let bg = row.expand2(vec2(6.0, -2.0));
+            let cr = CornerRadius::same(12);
             let is_today = d == today;
-            let cy = row.center().y;
-            p.text(pos2(row.min.x + 2.0, cy), Align2::LEFT_CENTER, wd[i as usize], FontId::proportional(12.0), if is_today { m3.primary } else { m3.on_surface_variant });
-            let c = pos2(row.min.x + 50.0, cy);
-            let rad = (rh / 2.0 - 4.0).min(18.0);
-            let color = if is_today {
-                p.circle_filled(c, rad, m3.primary);
-                m3.on_primary
-            } else if d.month() == month {
-                m3.on_surface
-            } else {
-                alpha(m3.on_surface_variant, 0.6)
-            };
-            if d == self.selected && !is_today {
-                p.circle_stroke(c, rad, Stroke::new(1.5, m3.primary));
+            if is_today {
+                p.rect_filled(bg, cr, alpha(m3.primary, 0.12));
+            } else if resp.hovered() {
+                p.rect_filled(bg, cr, alpha(m3.on_surface, 0.05));
             }
-            p.text(c, Align2::CENTER_CENTER, d.day(), FontId::new(18.0, ui_bold()), color);
+            if d == self.selected && !is_today {
+                p.rect_stroke(bg, cr, Stroke::new(1.0, alpha(m3.primary, 0.7)), StrokeKind::Inside);
+            }
+            let cy = row.center().y;
+            let past = d < today;
+            let weekend = i >= 5;
+            let cx = row.min.x + 18.0;
+            let wd_color = if is_today { m3.primary } else { alpha(m3.on_surface_variant, if weekend || past { 0.6 } else { 0.9 }) };
+            p.text(pos2(cx, cy - 9.0), Align2::CENTER_CENTER, wd[i as usize], FontId::proportional(11.0), wd_color);
+            let color = if is_today {
+                m3.primary
+            } else if past || d.month() != month {
+                alpha(m3.on_surface_variant, 0.7)
+            } else {
+                m3.on_surface
+            };
+            p.text(pos2(cx, cy + 7.0), Align2::CENTER_CENTER, d.day(), FontId::new(17.0, ui_bold()), color);
 
-            // задачи в строку, что не влезло — «+N»
+            // задачи в строку; та, что не влезает целиком, уходит в «+N» (обрезается только первая)
             let list = tasks.on(d);
-            let mut x = row.min.x + 80.0;
-            let right = row.max.x;
-            let more_w = 30.0;
+            let mut x = row.min.x + 48.0;
+            let right = row.max.x - 4.0;
             for (j, task) in list.iter().enumerate() {
                 let left = list.len() - j;
-                let room = right - x - if left > 1 { more_w } else { 0.0 };
-                if room < 56.0 {
-                    p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, format!("+{left}"), font.clone(), m3.on_surface_variant);
-                    break;
-                }
+                let reserve = if left > 1 { 28.0 } else { 0.0 };
                 let time = task.time.map(|tm| tm.format("%H:%M").to_string());
                 let tw = time.as_ref().map(|s| text_width(ui, s, &time_font) + 6.0).unwrap_or(0.0);
-                let title = fit(ui, &task.title, &font, room - 20.0 - tw);
+                let full = tw + text_width(ui, &task.title, &font) + 20.0;
+                let room = right - x - reserve;
+                let title = if full <= room {
+                    task.title.clone()
+                } else if j == 0 {
+                    fit(ui, &task.title, &font, room - 20.0 - tw)
+                } else {
+                    p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, format!("+{left}"), font.clone(), m3.on_surface_variant);
+                    break;
+                };
                 let w = (tw + text_width(ui, &title, &font) + 20.0).min(room);
                 let pill = Rect::from_min_size(pos2(x, cy - 12.0), vec2(w, 24.0));
-                let (fill, fg) = if task.done { (alpha(m3.on_surface_variant, 0.08), alpha(m3.on_surface_variant, 0.6)) } else { (alpha(m3.tertiary, 0.14), m3.on_surface) };
+                let quiet = task.done || past;
+                let (fill, fg) = if quiet { (alpha(m3.on_surface_variant, 0.08), alpha(m3.on_surface_variant, 0.7)) } else { (alpha(m3.tertiary, 0.14), m3.on_surface) };
                 p.rect_filled(pill, CornerRadius::same(12), fill);
                 let mut tx = pill.min.x + 10.0;
                 if let Some(time) = time {
-                    p.text(pos2(tx, cy), Align2::LEFT_CENTER, time, time_font.clone(), if task.done { fg } else { m3.primary });
+                    p.text(pos2(tx, cy), Align2::LEFT_CENTER, time, time_font.clone(), if quiet { fg } else { m3.primary });
                     tx += tw;
                 }
                 let tr = p.text(pos2(tx, cy), Align2::LEFT_CENTER, &title, font.clone(), fg);
