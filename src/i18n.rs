@@ -43,7 +43,6 @@ const EN: &[(&str, &str)] = &[
     ("Настройки…", "Settings…"),
     ("Автозапуск с Windows", "Start with Windows"),
     ("Выход", "Quit"),
-    ("Material HUD — системный монитор", "Material HUD — system monitor"),
     // единицы
     ("ГБ", "GB"),
     ("Вт", "W"),
@@ -108,7 +107,7 @@ const EN: &[(&str, &str)] = &[
     ("Открепить", "Unpin"),
     // системный монитор
     ("Системный монитор", "System monitor"),
-    ("Системный монитор — Material HUD", "System monitor — Material HUD"),
+    ("Системный монитор — Windows Monitoring System", "System monitor — Windows Monitoring System"),
     ("Подробнее в Системном мониторе", "Details in the System monitor"),
     ("д", "d"),
     ("за 2 минуты", "last 2 minutes"),
@@ -189,7 +188,7 @@ const EN: &[(&str, &str)] = &[
     ("Отмена", "Cancel"),
     // планировщик, пояса, Pomodoro, напоминания
     ("Планировщик", "Planner"),
-    ("Планировщик — Material HUD", "Planner — Material HUD"),
+    ("Планировщик — Windows Monitoring System", "Planner — Windows Monitoring System"),
     ("Открыть планировщик", "Open the planner"),
     ("Время Windows", "Windows time"),
     ("ч", "h"),
@@ -286,7 +285,7 @@ const EN: &[(&str, &str)] = &[
     ("Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor.", "Processor temperature and power and the power block are hidden: Windows does not expose them. A program with a sensor driver is needed — LibreHardwareMonitor."),
     ("Скачать LibreHardwareMonitor", "Get LibreHardwareMonitor"),
     ("бесплатная программа с открытым кодом", "free and open source"),
-    ("Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Material HUD подхватит датчики сам за несколько секунд.", "How to connect: download the archive from the official page, unpack it anywhere and run LibreHardwareMonitor.exe as administrator. To start it automatically: Options → Run On Windows Startup and Start Minimized. Material HUD picks the sensors up by itself within a few seconds."),
+    ("Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Windows Monitoring System подхватит датчики сам за несколько секунд.", "How to connect: download the archive from the official page, unpack it anywhere and run LibreHardwareMonitor.exe as administrator. To start it automatically: Options → Run On Windows Startup and Start Minimized. Windows Monitoring System picks the sensors up by itself within a few seconds."),
     ("Нет датчиков процессора", "No processor sensors"),
     ("Температуру и мощность даёт бесплатный LibreHardwareMonitor", "The free LibreHardwareMonitor provides temperature and power"),
     ("Видеокарта NVIDIA", "NVIDIA graphics"),
@@ -429,7 +428,7 @@ const EN: &[(&str, &str)] = &[
     ("config.json, задачи, Pomodoro и журнал log.txt", "config.json, tasks, Pomodoro and the log.txt journal"),
     ("Открыть", "Open"),
     // окно настроек (заготовка)
-    ("Настройки Material HUD", "Material HUD settings"),
+    ("Настройки Windows Monitoring System", "Windows Monitoring System settings"),
     ("Язык интерфейса", "Interface language"),
     ("Капсула в панели задач", "Taskbar capsule"),
     ("Показывать капсулу", "Show the capsule"),

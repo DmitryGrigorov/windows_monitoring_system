@@ -444,7 +444,7 @@ impl App {
         if !version.is_empty() && self.update_notified != version {
             self.update_notified = version.clone();
             let notes = st.notes.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{} {}", i18n::t("Сейчас установлена"), st.current));
-            self.notices.push(Notice { kind: NoticeKind::Update(version.clone()), title: format!("Material HUD {version} — {}", i18n::t("новая версия")), text: notes, at: Instant::now() });
+            self.notices.push(Notice { kind: NoticeKind::Update(version.clone()), title: format!("Windows Monitoring System {version} — {}", i18n::t("новая версия")), text: notes, at: Instant::now() });
         }
     }
 
@@ -1644,7 +1644,7 @@ mod tests {
         h.run_ok();
         assert!(h.state().card.is_none() && h.state().monitor_open);
         assert_eq!(h.state().cfg.monitor.tab, "gpu");
-        assert!(h.query_by_label("Системный монитор — Material HUD").is_some());
+        assert!(h.query_by_label("Системный монитор — Windows Monitoring System").is_some());
         // карточка времени ведёт в календарь
         { let p = zone(&h, SensorId::Time).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
         h.get_by_role_and_label(Role::Button, "Открыть планировщик").click();
@@ -1886,7 +1886,7 @@ mod tests {
         h.state().open_settings.store(true, Ordering::Relaxed);
         h.run_ok();
         assert!(h.state().settings_open);
-        assert!(h.query_by_label("Настройки Material HUD").is_some());
+        assert!(h.query_by_label("Настройки Windows Monitoring System").is_some());
         // окна открываются повторно — выводятся вперёд
         h.state_mut().open_monitor(Some("ram"));
         h.state_mut().open_monitor(None);

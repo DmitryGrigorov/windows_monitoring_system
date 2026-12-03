@@ -368,7 +368,7 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Планировщик — Material HUD")).with_inner_size([920.0, 660.0]).with_min_inner_size([700.0, 530.0]);
+    let builder = ViewportBuilder::default().with_title(t("Планировщик — Windows Monitoring System")).with_inner_size([920.0, 660.0]).with_min_inner_size([700.0, 530.0]);
     let mut st = app.take_planner();
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -608,7 +608,7 @@ mod tests {
         let m3 = M3::build("#3F51B5", true);
         let notices = vec![
             Notice { kind: NoticeKind::Task(7), title: "Созвон".into(), text: "Сегодня в 14:30".into(), at: std::time::Instant::now() },
-            Notice { kind: NoticeKind::Update("9.9.9".into()), title: "Material HUD 9.9.9".into(), text: "".into(), at: std::time::Instant::now() },
+            Notice { kind: NoticeKind::Update("9.9.9".into()), title: "Windows Monitoring System 9.9.9".into(), text: "".into(), at: std::time::Instant::now() },
             Notice { kind: NoticeKind::Sensors, title: "Нет датчиков".into(), text: "".into(), at: std::time::Instant::now() },
             Notice { kind: NoticeKind::Pomo, title: "Фокус завершён".into(), text: "".into(), at: std::time::Instant::now() },
         ];

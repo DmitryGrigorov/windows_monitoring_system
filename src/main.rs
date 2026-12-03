@@ -114,7 +114,7 @@ fn main() -> eframe::Result {
     // фокус. Создаётся видимым за пределами экрана: поток `taskbar` ставит его на место, как
     // только первый кадр сообщит размер содержимого.
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Material HUD")
+        .with_title("Windows Monitoring System")
         .with_app_id("MaterialHudNative")
         .with_transparent(true)
         .with_decorations(false)
@@ -127,7 +127,7 @@ fn main() -> eframe::Result {
         .with_icon(egui::IconData { rgba, width, height });
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
     let Windows { settings, monitor, planner_tab, filter } = windows_from(&args);
-    let result = eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
+    let result = eframe::run_native("Windows Monitoring System", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
     // run_native возвращается, когда eframe остановился: выход из трея уже записан, всё остальное — здесь
     match &result {
         Ok(()) => journal::write("exit: event loop finished"),

@@ -69,7 +69,7 @@ impl Tray {
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu.clone()))
             .with_menu_on_left_click(false)
-            .with_tooltip(t("Material HUD — системный монитор"))
+            .with_tooltip("Windows Monitoring System")
             .with_icon(tray_icon::Icon::from_rgba(rgba, w, h).ok()?)
             .build()
             .ok()?;
@@ -116,7 +116,7 @@ impl Tray {
         self.floating.set_text(t("Капсула поверх всех окон"));
         self.autostart.set_text(t("Автозапуск с Windows"));
         self.quit.set_text(t("Выход"));
-        let _ = self.icon.set_tooltip(Some(t("Material HUD — системный монитор")));
+        let _ = self.icon.set_tooltip(Some("Windows Monitoring System"));
     }
 
     fn update_text(&self) -> String {

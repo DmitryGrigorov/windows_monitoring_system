@@ -490,7 +490,7 @@ fn sources_page(ui: &mut Ui, app: &App, m: &M3) {
                     crate::platform::open_url(crate::platform::LHM_URL);
                 }
             });
-            caption(ui, m, "Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Material HUD подхватит датчики сам за несколько секунд.");
+            caption(ui, m, "Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Windows Monitoring System подхватит датчики сам за несколько секунд.");
         }
         let gpu = mt.as_ref().and_then(|m| m.gpu.as_ref());
         match gpu {
@@ -684,7 +684,7 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Настройки Material HUD")).with_inner_size([960.0, 700.0]).with_min_inner_size([760.0, 480.0]);
+    let builder = ViewportBuilder::default().with_title(t("Настройки Windows Monitoring System")).with_inner_size([960.0, 700.0]).with_min_inner_size([760.0, 480.0]);
     crate::app::show_child(ctx, ViewportId::from_hash_of("settings"), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             *open = false;
@@ -771,7 +771,7 @@ fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
     }
     ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("Material HUD {}", update::current())).size(12.0).color(m.on_surface_variant));
+        ui.label(RichText::new(format!("Windows Monitoring System {}", update::current())).size(12.0).color(m.on_surface_variant));
         ui.add_space(4.0);
         // язык интерфейса — здесь, на виду в любом разделе
         ui.horizontal(|ui| {
@@ -824,7 +824,7 @@ mod tests {
         // язык интерфейса — в любом разделе
         click(&mut h, Role::Button, "EN");
         assert_eq!(h.state().cfg.system.language, "en");
-        assert!(has_text(&h, "Material HUD "));
+        assert!(has_text(&h, "Windows Monitoring System "));
     }
 
     #[test]

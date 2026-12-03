@@ -1383,7 +1383,7 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Системный монитор — Material HUD")).with_inner_size([1280.0, 800.0]).with_min_inner_size([860.0, 520.0]);
+    let builder = ViewportBuilder::default().with_title(t("Системный монитор — Windows Monitoring System")).with_inner_size([1280.0, 800.0]).with_min_inner_size([860.0, 520.0]);
     let mut st = app.take_monitor();
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
