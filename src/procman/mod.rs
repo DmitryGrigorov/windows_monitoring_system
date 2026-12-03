@@ -349,7 +349,13 @@ pub fn spawn(ctx: egui::Context, shared: Arc<Mutex<Shared>>) -> Sender<Cmd> {
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
                 let Some(ms) = period else { continue };
-                let list = pm.get_or_insert_with(ProcessManager::new).list();
+                // Debug: MHUD_DEMO_PROCS=1 — вымышленная таблица вместо настоящей (снимки для README без
+                // процессов, имени пользователя и путей автора)
+                let list = if cfg!(debug_assertions) && std::env::var_os("MHUD_DEMO_PROCS").is_some() {
+                    demo_list(shared.lock().unwrap().seq)
+                } else {
+                    pm.get_or_insert_with(ProcessManager::new).list()
+                };
                 {
                     let mut s = shared.lock().unwrap();
                     s.seq += 1;
@@ -361,6 +367,69 @@ pub fn spawn(ctx: egui::Context, shared: Arc<Mutex<Shared>>) -> Sender<Cmd> {
         })
         .expect("spawn procman thread");
     tx
+}
+
+/// Вымышленная машина для снимков: обычный набор программ деревом, пользователь `demo`, нагрузка
+/// немного меняется от такта к такту (`tick`), чтобы таблица выглядела живой.
+pub fn demo_list(tick: u64) -> ProcList {
+    const MB: u64 = 1 << 20;
+    // (pid, родитель, имя, пользователь, приоритет, CPU %, рабочий набор МБ, VRAM МБ, чтение / запись МБ/с, потоки, CPU-время с)
+    #[rustfmt::skip]
+    let table: [(u32, Option<u32>, &str, &str, &'static str, f32, u64, u64, f64, f64, u32, u64); 24] = [
+        (4, None, "System", "SYSTEM", "normal", 0.3, 1, 0, 0.0, 0.2, 248, 9120),
+        (612, None, "services.exe", "SYSTEM", "normal", 0.0, 9, 0, 0.0, 0.0, 9, 41),
+        (1840, Some(612), "svchost.exe", "SYSTEM", "normal", 0.2, 31, 0, 0.0, 0.0, 22, 380),
+        (1876, Some(612), "svchost.exe", "LOCAL SERVICE", "normal", 0.0, 12, 0, 0.0, 0.0, 7, 52),
+        (2204, Some(612), "svchost.exe", "NETWORK SERVICE", "normal", 0.1, 18, 0, 0.0, 0.0, 11, 96),
+        (3120, Some(612), "MsMpEng.exe", "SYSTEM", "normal", 1.4, 212, 0, 2.1, 0.0, 41, 2210),
+        (1204, None, "dwm.exe", "DWM", "high", 2.1, 142, 186, 0.0, 0.0, 19, 3480),
+        (5520, None, "explorer.exe", "demo", "normal", 0.4, 168, 24, 0.0, 0.0, 96, 1530),
+        (8840, Some(5520), "chrome.exe", "demo", "normal", 1.8, 310, 0, 0.0, 0.4, 38, 2870),
+        (8852, Some(8840), "chrome.exe", "demo", "normal", 2.6, 220, 412, 0.0, 0.0, 17, 1940),
+        (8861, Some(8840), "chrome.exe", "demo", "normal", 0.9, 184, 0, 0.0, 0.0, 21, 760),
+        (8874, Some(8840), "chrome.exe", "demo", "belowNormal", 0.2, 96, 0, 0.0, 0.0, 14, 120),
+        (9312, Some(5520), "Code.exe", "demo", "normal", 1.1, 260, 38, 0.0, 0.1, 31, 1650),
+        (9340, Some(9312), "Code.exe", "demo", "normal", 0.6, 410, 0, 0.0, 0.0, 24, 980),
+        (9361, Some(9312), "rust-analyzer.exe", "demo", "normal", 3.4, 1240, 0, 0.6, 0.3, 28, 4410),
+        (10120, Some(5520), "Spotify.exe", "demo", "normal", 0.5, 190, 64, 0.0, 0.0, 33, 610),
+        (11008, Some(5520), "steam.exe", "demo", "normal", 0.3, 120, 28, 0.0, 0.0, 61, 450),
+        (11540, Some(11008), "game.exe", "demo", "high", 31.0, 6200, 5900, 14.0, 0.8, 74, 15800),
+        (12210, Some(5520), "WindowsTerminal.exe", "demo", "normal", 0.2, 88, 30, 0.0, 0.0, 26, 140),
+        (12230, Some(12210), "pwsh.exe", "demo", "normal", 0.0, 74, 0, 0.0, 0.0, 18, 33),
+        (12290, Some(12230), "cargo.exe", "demo", "normal", 12.5, 340, 0, 3.2, 6.4, 20, 210),
+        (7300, Some(5520), "OneDrive.exe", "demo", "belowNormal", 0.3, 96, 0, 0.0, 1.8, 29, 380),
+        (14020, Some(5520), "material-hud-native.exe", "demo", "normal", 0.6, 124, 12, 0.0, 0.0, 22, 95),
+        (6110, None, "SearchIndexer.exe", "SYSTEM", "idle", 0.4, 48, 0, 0.9, 0.3, 16, 520),
+    ];
+    // спокойное «дыхание» нагрузки: у каждого процесса своя фаза
+    let wobble = |pid: u32| 1.0 + 0.25 * ((tick as f32) * 0.9 + pid as f32 * 0.37).sin();
+    let rows = table
+        .iter()
+        .map(|&(pid, ppid, name, user, priority, cpu, ws, vram, rd, wr, threads, secs)| {
+            let w = wobble(pid);
+            ProcRow {
+                pid,
+                ppid,
+                name: name.into(),
+                exe: None,
+                cmd: String::new(),
+                user: user.into(),
+                is_mine: user == "demo",
+                is_system: user != "demo",
+                priority: Some(priority),
+                cpu: cpu * w,
+                working_set: ws * MB,
+                private_bytes: ws * MB * 9 / 10,
+                vram: vram * MB,
+                disk_read_bps: rd * w as f64 * MB as f64,
+                disk_write_bps: wr * w as f64 * MB as f64,
+                threads,
+                cpu_time_ms: secs * 1000 + tick * (cpu * 10.0) as u64,
+                start_time: 0,
+            }
+        })
+        .collect();
+    ProcList { rows }
 }
 
 fn report(shared: &Arc<Mutex<Shared>>, errors: Vec<(u32, String)>) {
@@ -555,4 +624,17 @@ mod tests {
         let f = project(&rows, false, true, &|r| r.name.contains('b'), &by_cpu, &HashSet::new());
         assert_eq!(f.iter().map(|v| rows[v.idx].pid).collect::<Vec<_>>(), [2, 3]);
     }
+
+    #[test]
+    fn demo_list_is_a_consistent_tree_without_real_users() {
+        let a = demo_list(0);
+        let b = demo_list(7);
+        let pids: HashSet<u32> = a.rows.iter().map(|r| r.pid).collect();
+        assert_eq!(pids.len(), a.rows.len(), "PID не повторяются");
+        assert!(a.rows.iter().all(|r| r.ppid.is_none_or(|p| pids.contains(&p))), "у каждого родителя есть строка");
+        assert!(a.rows.iter().all(|r| r.exe.is_none() && r.cmd.is_empty()), "никаких путей");
+        assert!(a.rows.iter().filter(|r| r.is_mine).all(|r| r.user == "demo"));
+        assert_ne!(a.rows[17].cpu, b.rows[17].cpu, "нагрузка меняется от такта к такту");
+    }
+
 }

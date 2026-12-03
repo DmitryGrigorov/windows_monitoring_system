@@ -39,6 +39,17 @@ Since 0.3.0 this native version is the main one. The previous Tauri version (0.2
 
 ![System monitor](docs/monitor-gpu-en.png)
 
+- **Process manager in the spirit of htop**: the process tree (F5 switches to a flat list) with PID,
+  user, priority, CPU, RAM, GPU memory, disk read / write and CPU time (TIME+); click a header to sort,
+  type to search by name, PID, user or command line (F3 or Ctrl+F), filter by owner, active processes
+  or GPU memory, pick columns, pause the list. Select one or several rows (Ctrl) to close the window,
+  end the task or the whole tree (F9 / Delete, with a confirmation) or change the priority; the same
+  actions are in the right-click menu.
+
+![Process manager](docs/monitor-processes-en.png)
+
+*The screenshot shows a demo process list (debug build with `MHUD_DEMO_PROCS=1`), not a real machine.*
+
 - **Planner**: a calendar with tasks for each day and reminders, Pomodoro (click the ring in the
   capsule to start / pause, the mouse wheel for ± minutes) and world clocks — the capsule shows the
   main zone, the mouse wheel on the clock switches it.
