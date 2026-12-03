@@ -32,16 +32,16 @@ const FLOAT_TITLE: &str = "Material HUD floating";
 /// Поле окна плавающей капсулы под тень.
 const FLOAT_MARGIN: f32 = 10.0;
 /// Значок «щелчки сквозь капсулу»: радиус области нажатия (и подсветки при наведении).
-pub const BADGE_R: f32 = 11.0;
+pub const BADGE_R: f32 = 13.0;
 
 /// Таблетка плавающей капсулы: под значок в правом нижнем углу отведено место (у строки — справа, у
 /// столбика — снизу), чтобы он не ложился на блоки. → (размер таблетки, сдвиг центра значка от её
 /// правого нижнего угла внутрь). Значок вписан в скругление угла.
 pub fn floating_pill(scene: egui::Vec2, vertical: bool) -> (egui::Vec2, egui::Vec2) {
     if vertical {
-        (scene + egui::vec2(0.0, 18.0), egui::vec2(13.0, 13.0))
+        (scene + egui::vec2(0.0, 24.0), egui::vec2(13.0, 13.0))
     } else {
-        (scene + egui::vec2(16.0, 0.0), egui::vec2(15.0, 13.0))
+        (scene + egui::vec2(20.0, 0.0), egui::vec2(15.0, 15.0))
     }
 }
 
@@ -54,7 +54,7 @@ pub fn touch_badge(p: &egui::Painter, center: egui::Pos2, through: bool, m3: &M3
     }
     let icon = if through { "\u{E815}" } else { "\u{EDA4}" };
     let color = if through { m3.primary } else { alpha(fg, 0.55) };
-    p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(13.0, fonts::icons()), color);
+    p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(17.0, fonts::icons()), color);
 }
 
 /// История за последние `HISTORY` тактов (≈ 2 минуты) — графики карточек и спарклайны капсулы.
