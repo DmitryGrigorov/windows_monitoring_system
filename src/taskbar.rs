@@ -312,11 +312,23 @@ fn rect_of(h: HWND) -> Option<RECT> {
     Some(r)
 }
 
+/// Полноэкранное приложение (по мнению Windows): капсулы прячутся. Смена состояния пишется в журнал —
+/// с кодом Windows и программой переднего плана: иначе «капсула пропала» потом не объяснить.
 fn fullscreen_app() -> bool {
-    match unsafe { SHQueryUserNotificationState() } {
-        Ok(s) => s == QUNS_BUSY || s == QUNS_RUNNING_D3D_FULL_SCREEN || s == QUNS_PRESENTATION_MODE,
-        Err(_) => false,
+    let code = unsafe { SHQueryUserNotificationState() }.map(|s| s.0).unwrap_or(0);
+    let on = code == QUNS_BUSY.0 || code == QUNS_RUNNING_D3D_FULL_SCREEN.0 || code == QUNS_PRESENTATION_MODE.0;
+    static LAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if LAST.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        crate::journal::write(&if on { format!("full-screen app: capsules hidden (state {code}, foreground {})", foreground_exe()) } else { "full-screen app gone: capsules shown".to_string() });
     }
+    on
+}
+
+/// Имя exe окна переднего плана (для журнала).
+fn foreground_exe() -> String {
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    crate::procman::win::toolhelp_snapshot().remove(&pid).map(|t| t.exe).unwrap_or_else(|| format!("pid {pid}"))
 }
 
 fn autohide() -> bool {

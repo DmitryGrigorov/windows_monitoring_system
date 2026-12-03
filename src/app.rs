@@ -1100,12 +1100,28 @@ impl App {
         }
     }
 
+    /// Полноэкранное приложение — плавающая капсула прячется.
+    /// Debug: MHUD_TEST_FULLSCREEN=<от>-<до> (секунды от запуска) — «полноэкранное приложение» в это время.
+    fn fullscreen(&self, tb: &taskbar::TaskbarState) -> bool {
+        #[cfg(debug_assertions)]
+        if let Some((a, b)) = std::env::var("MHUD_TEST_FULLSCREEN").ok().and_then(|v| {
+            let (a, b) = v.split_once('-')?;
+            Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?))
+        }) {
+            let t = self.started.elapsed().as_secs_f32();
+            if t >= a && t < b {
+                return true;
+            }
+        }
+        tb.fullscreen
+    }
+
     /// Плавающая капсула поверх всех окон: те же блоки, что в панели задач, на своей подложке.
     /// Перетаскивается мышью (порог 4 px, иначе это щелчок по блоку), место запоминается.
     /// Прячется при полноэкранном приложении.
     fn floating_ui(&mut self, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
         taskbar::set_ghost_watch(self.cfg.floating.enabled && self.cfg.floating.ghost_on());
-        if !self.cfg.floating.enabled || tb.fullscreen {
+        if !self.cfg.floating.enabled || self.fullscreen(tb) {
             if self.float_hwnd != 0 {
                 if matches!(self.card.as_ref().map(|c| c.origin), Some(Origin::Floating(_))) {
                     self.close_card("floating capsule hidden");
@@ -2013,6 +2029,17 @@ mod tests {
         h.state_mut().cfg.floating.enabled = false;
         h.run_ok();
         assert!(h.state().card.is_none() && h.state().float_hwnd == 0);
+        // включена снова — окно найдено опять; полноэкранное приложение прячет, после него капсула возвращается
+        h.state_mut().cfg.floating.enabled = true;
+        h.run_ok();
+        assert_eq!(h.state().float_hwnd, float_win.raw());
+        let saved = taskbar::state();
+        test_hooks::set_state(taskbar::TaskbarState { fullscreen: true, ..saved.clone() });
+        h.run_ok();
+        assert_eq!(h.state().float_hwnd, 0, "спрятана при полноэкранном приложении");
+        test_hooks::set_state(saved);
+        h.run_ok();
+        assert_eq!(h.state().float_hwnd, float_win.raw(), "вернулась после полноэкранного приложения");
         // двойной щелчок по Pomodoro — его вкладка планировщика
         let pz = zone(&h, SensorId::Pomodoro);
         double_click_at(&mut h, egui::pos2(pz.max.x - 4.0, pz.center().y));
