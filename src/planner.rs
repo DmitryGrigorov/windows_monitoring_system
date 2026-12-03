@@ -162,8 +162,10 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
     let full = ui.available_width();
     let target = if cal.mode == calendar::Mode::Year { full } else { calendar::WIDTH };
     let w = ui.ctx().animate_value_with_time(ui.scope_id().with("calendar-width"), target, calendar::ANIM);
+    // по высоте карточка занимает всё окно во всех режимах (не меньше `calendar::HEIGHT`)
+    let h = ui.available_height();
     ui.horizontal_top(|ui| {
-        cal.ui(ui, m3, today, app.tasks(), w);
+        cal.ui(ui, m3, today, app.tasks(), w, h);
         app.cfg.planner_view = cal.mode.id().into();
         let selected = cal.selected;
         if full - w < 260.0 {
@@ -366,7 +368,7 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Планировщик — Material HUD")).with_inner_size([780.0, 560.0]).with_min_inner_size([700.0, 530.0]);
+    let builder = ViewportBuilder::default().with_title(t("Планировщик — Material HUD")).with_inner_size([920.0, 660.0]).with_min_inner_size([700.0, 530.0]);
     let mut st = app.take_planner();
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {

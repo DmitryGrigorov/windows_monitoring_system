@@ -245,9 +245,10 @@ impl Calendar {
         }
     }
 
-    /// Рисует карточку шириной `width` (высота — `HEIGHT`).
-    pub fn ui(&mut self, ui: &mut Ui, m3: &M3, today: NaiveDate, tasks: &Store, width: f32) {
-        let (rect, _) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::hover());
+    /// Рисует карточку `width` × `height` (не ниже `HEIGHT`; в планировщике — на всю высоту окна).
+    pub fn ui(&mut self, ui: &mut Ui, m3: &M3, today: NaiveDate, tasks: &Store, width: f32, height: f32) {
+        let height = height.max(HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let base = ui.scope_id().with("calendar");
         let p = ui.painter().clone();
         p.rect_filled(rect, CornerRadius::same(16), m3.surface_container_low);
@@ -271,7 +272,7 @@ impl Calendar {
         let bar = Rect::from_min_size(pos2(inner.min.x, head.max.y + 8.0), vec2(inner.width(), BAR_H));
         self.bar(ui, &p, m3, bar, base, &mut act);
 
-        let body = Rect::from_min_size(pos2(inner.min.x, bar.max.y + 12.0), vec2(inner.width(), BODY_H));
+        let body = Rect::from_min_size(pos2(inner.min.x, bar.max.y + 12.0), vec2(inner.width(), BODY_H + height - HEIGHT));
         let off = if self.dir != 0.0 { vec2(self.dir * 24.0 * (1.0 - e), 0.0) } else { vec2(0.0, 10.0 * (1.0 - e)) };
         let mut bp = p.with_clip_rect(body.expand2(vec2(PAD - 2.0, 4.0)));
         bp.set_opacity(e);
@@ -430,10 +431,11 @@ impl Calendar {
         // аккордеон: строка дня — дата столбиком, сводка задач и «+» справа; щелчок раскрывает день
         // («−»), под датой — его задачи списком, остальные строки сжимаются. Высоты меняются плавно,
         // сумма всегда равна высоте карточки
-        const COLLAPSED: f32 = 30.0;
+        // свёрнутая строка — 30–40 px: раскрытому дню остаётся не меньше 150
+        let collapsed = ((r.height() - 150.0) / 6.0).clamp(30.0, 40.0);
         let ws = week_start(self.cursor);
         let open_i = self.open.and_then(|o| (0..7u64).find(|i| ws + Days::new(*i) == o));
-        let open_h = r.height() - 6.0 * COLLAPSED;
+        let open_h = r.height() - 6.0 * collapsed;
         let even = r.height() / 7.0;
         let month = self.shown().month();
         let wd = fmt::weekdays_short();
@@ -444,14 +446,14 @@ impl Calendar {
             let d = ws + Days::new(i);
             let target = match open_i {
                 Some(o) if o == i => open_h,
-                Some(_) => COLLAPSED,
+                Some(_) => collapsed,
                 None => even,
             };
             let h = ui.ctx().animate_value_with_time(base.with(("wh", i)), target, ANIM);
             let k = ui.ctx().animate_value_with_time(base.with(("wk", i)), if open_i == Some(i) { 1.0 } else { 0.0 }, ANIM);
             let row = Rect::from_min_size(pos2(r.min.x, y), vec2(r.width(), h));
             y += h;
-            let head = Rect::from_min_size(row.min, vec2(row.width(), COLLAPSED.min(h)));
+            let head = Rect::from_min_size(row.min, vec2(row.width(), collapsed.min(h)));
             let resp = hit(ui, row, base.with(("wday", i)), &fmt::long_date(&d), Some(d == self.selected));
             let bg = row.expand2(vec2(6.0, -2.0));
             let cr = CornerRadius::same(12);
@@ -593,38 +595,59 @@ impl Calendar {
 
     #[allow(clippy::too_many_arguments)]
     fn year_view(&self, ui: &Ui, p: &Painter, m3: &M3, r: Rect, today: NaiveDate, base: Id, act: &mut Option<Act>) {
+        // в духе календаря Apple: просторная сетка месяцев с почти квадратными днями, крупные названия
+        // месяцев акцентным цветом, дни недели одной буквой, выходные тише, сегодня — залитый кружок.
+        // Широкая карточка — 6 × 2 (иначе строки сплющиваются), узкая (во время расширения) — 4 × 3
         let year = self.cursor.year();
-        let (cols, rows) = (4, 3);
-        let gap = vec2(12.0, 6.0);
+        // сетку месяцев (3, 4 или 6 столбцов) выбираем под размер карточки: чтобы дни были крупнее
+        let gap = vec2(32.0, 22.0);
+        let head = 26.0 + 16.0;
+        let cell = |cols: u32| {
+            let rows = 12 / cols;
+            let cw = (r.width() - gap.x * (cols - 1) as f32) / cols as f32 / 7.0;
+            let rh = ((r.height() - gap.y * (rows - 1) as f32) / rows as f32 - head) / 6.0;
+            cw.min(rh * 1.4)
+        };
+        let cols = [3u32, 4, 6].into_iter().max_by(|a, b| cell(*a).total_cmp(&cell(*b))).unwrap_or(4);
+        let rows = 12 / cols;
         let mw = (r.width() - gap.x * (cols - 1) as f32) / cols as f32;
         let mh = (r.height() - gap.y * (rows - 1) as f32) / rows as f32;
+        let wd = fmt::weekdays_short();
         for m0 in 0..12u32 {
             let (cx, cy) = ((m0 % cols) as f32, (m0 / cols) as f32);
             let mr = Rect::from_min_size(pos2(r.min.x + cx * (mw + gap.x), r.min.y + cy * (mh + gap.y)), vec2(mw, mh));
             let resp = hit(ui, mr, base.with(("mini", m0)), &fmt::month_title(year, m0 as usize), None);
             if resp.hovered() {
-                p.rect_filled(mr, CornerRadius::same(10), alpha(m3.on_surface, 0.06));
+                p.rect_filled(mr.expand(6.0), CornerRadius::same(12), alpha(m3.on_surface, 0.04));
             }
             let this = year == today.year() && m0 == today.month0();
-            let inner = mr.shrink2(vec2(6.0, 4.0));
-            p.text(pos2(inner.min.x + 2.0, inner.min.y + 8.0), Align2::LEFT_CENTER, fmt::month_name(m0 as usize), FontId::new(13.0, ui_bold()), if this { m3.primary } else { m3.on_surface });
-            let cw = inner.width() / 7.0;
-            let wd_y = inner.min.y + 18.0;
-            weekday_row(p, m3, pos2(inner.min.x, wd_y), cw, 13.0, 9.5);
-            let rh = (inner.max.y - wd_y - 13.0) / 6.0;
+            let title_h = 26.0;
+            p.text(pos2(mr.min.x + 1.0, mr.min.y + 10.0), Align2::LEFT_CENTER, fmt::month_name(m0 as usize), FontId::new(16.0, ui_bold()), if this || resp.hovered() { m3.primary } else { alpha(m3.primary, 0.85) });
+            let cw = mw / 7.0;
+            let wd_h = 16.0;
+            for (i, w) in wd.iter().enumerate() {
+                let letter: String = w.chars().take(1).collect::<String>().to_uppercase();
+                p.text(pos2(mr.min.x + (i as f32 + 0.5) * cw, mr.min.y + title_h + wd_h / 2.0), Align2::CENTER_CENTER, letter, FontId::proportional(10.0), alpha(m3.on_surface_variant, if i >= 5 { 0.55 } else { 0.8 }));
+            }
+            let top = mr.min.y + title_h + wd_h;
+            let rh = (mr.max.y - top) / 6.0;
+            let size = (rh * 0.6).min(cw * 0.48).clamp(9.0, 13.0);
             let first = ym(year, m0);
             let lead = first.weekday().num_days_from_monday();
             let mut d = first;
             while d.month0() == m0 {
                 let i = lead + d.day0();
-                let c = pos2(inner.min.x + ((i % 7) as f32 + 0.5) * cw, wd_y + 13.0 + ((i / 7) as f32 + 0.5) * rh);
-                let color = if d == today {
-                    p.circle_filled(c, (rh.min(cw) / 2.0 + 1.0).min(9.0), m3.primary);
-                    m3.on_primary
+                let col = i % 7;
+                let c = pos2(mr.min.x + (col as f32 + 0.5) * cw, top + ((i / 7) as f32 + 0.5) * rh);
+                let (color, font) = if d == today {
+                    p.circle_filled(c, (rh.min(cw) / 2.0).min(11.0), m3.primary);
+                    (m3.on_primary, FontId::new(size, ui_bold()))
+                } else if col >= 5 {
+                    (alpha(m3.on_surface_variant, 0.75), FontId::proportional(size))
                 } else {
-                    m3.on_surface_variant
+                    (m3.on_surface, FontId::proportional(size))
                 };
-                p.text(c, Align2::CENTER_CENTER, d.day(), FontId::proportional(10.0), color);
+                p.text(c, Align2::CENTER_CENTER, d.day(), font, color);
                 d = d + Days::new(1);
             }
             if resp.clicked() {
@@ -703,10 +726,8 @@ fn chevron(p: &Painter, c: Pos2, left: bool, color: Color32) {
     p.line(pts, Stroke::new(1.8, color));
 }
 
-/// Строка дней недели; в мини-месяцах (`size` < 10) — по две буквы: английские «Mon Tue» там слипаются.
 fn weekday_row(p: &Painter, m3: &M3, at: Pos2, cw: f32, h: f32, size: f32) {
     for (i, wd) in fmt::weekdays_short().iter().enumerate() {
-        let wd: String = if size < 10.0 { wd.chars().take(2).collect() } else { wd.to_string() };
         p.text(pos2(at.x + (i as f32 + 0.5) * cw, at.y + h / 2.0), Align2::CENTER_CENTER, wd, FontId::proportional(size), alpha(m3.on_surface_variant, if i >= 5 { 0.7 } else { 1.0 }));
     }
 }
@@ -881,7 +902,13 @@ mod tests {
             store.add(d(2026, 12, 4), &format!("Задача номер {i} 1{i}:00"));
         }
         store.add(d(2026, 12, 5), "Короткая");
+        // сегодня: длинный список, одна задача сделана — строки ниже видимой области не рисуются
         store.add(today, "Сегодня 12:00");
+        for i in 0..30 {
+            store.add(today, &format!("Дело {i}"));
+        }
+        let first_today = store.on(today)[0].id;
+        store.get_mut(first_today).unwrap().done = true;
         let mut h = card(Calendar::new(today, Mode::Week), store, today);
         h.run();
         let (c, _) = h.state();
@@ -896,6 +923,24 @@ mod tests {
         egui_kittest::kittest::Queryable::get_by_label(&h, &label).click();
         h.run();
         assert_eq!(h.state().0.open, None);
+        // раскрыт прошедший день, где всё сделано
+        egui_kittest::kittest::Queryable::get_by_label(&h, &fmt::long_date(&d(2026, 11, 30))).click();
+        h.run();
+        assert_eq!(h.state().0.open, Some(d(2026, 11, 30)));
+    }
+
+    #[test]
+    fn fit_cuts_with_an_ellipsis() {
+        let ctx = crate::fonts::test_context();
+        let font = FontId::proportional(12.0);
+        let mut out = vec![];
+        let mut o = ctx.run_ui(Default::default(), |ui| {
+            out = vec![fit(ui, "Короткая", &font, 500.0), fit(ui, "Очень длинное название", &font, 60.0), fit(ui, "Очень", &font, 0.0)];
+        });
+        o.textures_delta.clear();
+        assert_eq!(out[0], "Короткая");
+        assert!(out[1].ends_with('…') && out[1].chars().count() < 22);
+        assert_eq!(out[2], "…");
     }
 
     #[test]
