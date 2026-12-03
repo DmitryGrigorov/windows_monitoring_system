@@ -41,7 +41,8 @@ pub fn floating_pill(scene: egui::Vec2, vertical: bool) -> (egui::Vec2, egui::Ve
     if vertical {
         (scene + egui::vec2(0.0, 18.0), egui::vec2(13.0, 13.0))
     } else {
-        (scene + egui::vec2(16.0, 0.0), egui::vec2(15.0, 13.0))
+        // значок 13 px вплотную к последнему блоку: у блока уже есть свои поля справа
+        (scene + egui::vec2(8.0, 0.0), egui::vec2(12.0, 13.0))
     }
 }
 
