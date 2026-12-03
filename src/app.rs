@@ -32,16 +32,16 @@ const FLOAT_TITLE: &str = "Material HUD floating";
 /// Поле окна плавающей капсулы под тень.
 const FLOAT_MARGIN: f32 = 10.0;
 /// Значок «щелчки сквозь капсулу»: радиус области нажатия (и подсветки при наведении).
-pub const BADGE_R: f32 = 13.0;
+pub const BADGE_R: f32 = 11.0;
 
 /// Таблетка плавающей капсулы: под значок в правом нижнем углу отведено место (у строки — справа, у
 /// столбика — снизу), чтобы он не ложился на блоки. → (размер таблетки, сдвиг центра значка от её
 /// правого нижнего угла внутрь). Значок вписан в скругление угла.
 pub fn floating_pill(scene: egui::Vec2, vertical: bool) -> (egui::Vec2, egui::Vec2) {
     if vertical {
-        (scene + egui::vec2(0.0, 24.0), egui::vec2(13.0, 13.0))
+        (scene + egui::vec2(0.0, 18.0), egui::vec2(13.0, 13.0))
     } else {
-        (scene + egui::vec2(20.0, 0.0), egui::vec2(15.0, 15.0))
+        (scene + egui::vec2(16.0, 0.0), egui::vec2(15.0, 13.0))
     }
 }
 
@@ -53,10 +53,11 @@ pub fn touch_badge(p: &egui::Painter, center: egui::Pos2, through: bool, m3: &M3
         p.circle_filled(center, BADGE_R, alpha(fg, 0.10));
     }
     let color = if through { m3.primary } else { alpha(fg, 0.7) };
-    p.circle_filled(center, 3.0, color);
+    // весь значок — 13 px (внешнее кольцо с толщиной линии)
+    p.circle_filled(center, 2.0, color);
     if through {
-        p.circle_stroke(center, 6.0, egui::Stroke::new(1.4, alpha(color, 0.8)));
-        p.circle_stroke(center, 9.5, egui::Stroke::new(1.4, alpha(color, 0.45)));
+        p.circle_stroke(center, 4.0, egui::Stroke::new(1.1, alpha(color, 0.8)));
+        p.circle_stroke(center, 6.0, egui::Stroke::new(1.1, alpha(color, 0.45)));
     }
 }
 
@@ -1176,6 +1177,10 @@ impl App {
             on_badge = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).is_some_and(|h| h.distance(badge) <= BADGE_R);
             // призрак — у капсулы, значок остаётся непрозрачным
             touch_badge(ui.painter(), badge, through, &m3, fg, on_badge);
+            // над значком — курсор-рука, как `cursor: pointer` у кнопки в CSS
+            if on_badge {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             pressed = !on_badge && ui.ctx().input(|i| i.pointer.primary_pressed());
             released = ui.ctx().input(|i| i.pointer.primary_released());
             toggle = on_badge && !dragged && ui.ctx().input(|i| i.pointer.primary_clicked());
