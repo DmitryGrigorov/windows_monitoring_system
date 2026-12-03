@@ -45,16 +45,19 @@ pub fn floating_pill(scene: egui::Vec2, vertical: bool) -> (egui::Vec2, egui::Ve
     }
 }
 
-/// Значок-переключатель щелчков: рука на кнопке — щелчки работают, голый палец — уходят сквозь капсулу
-/// (Segoe Fluent Icons EDA4 / E815). Тихий, как подписи блоков; без подложки, при наведении — подсветка,
-/// как у блоков. Рисуется без прозрачности призрака: тускнеет только капсула.
+/// Значок-переключатель щелчков: точка щелчка; щелчки сквозь капсулу — вокруг неё ещё два кольца-волны
+/// (внешнее бледнее). Тихий, как подписи блоков; без подложки, при наведении — подсветка, как у блоков.
+/// Рисуется без прозрачности призрака: тускнеет только капсула.
 pub fn touch_badge(p: &egui::Painter, center: egui::Pos2, through: bool, m3: &M3, fg: egui::Color32, hover: bool) {
     if hover {
         p.circle_filled(center, BADGE_R, alpha(fg, 0.10));
     }
-    let icon = if through { "\u{E815}" } else { "\u{EDA4}" };
-    let color = if through { m3.primary } else { alpha(fg, 0.55) };
-    p.text(center, egui::Align2::CENTER_CENTER, icon, egui::FontId::new(17.0, fonts::icons()), color);
+    let color = if through { m3.primary } else { alpha(fg, 0.7) };
+    p.circle_filled(center, 3.0, color);
+    if through {
+        p.circle_stroke(center, 6.0, egui::Stroke::new(1.4, alpha(color, 0.8)));
+        p.circle_stroke(center, 9.5, egui::Stroke::new(1.4, alpha(color, 0.45)));
+    }
 }
 
 /// История за последние `HISTORY` тактов (≈ 2 минуты) — графики карточек и спарклайны капсулы.
