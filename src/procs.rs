@@ -193,5 +193,46 @@ mod tests {
         // новая строка входит снизу и поднимается только при явной разнице
         let r = stable_rank(&prev, vec![row("a", 5.0), row("b", 4.0), row("c", 30.0)], 2, 1.0, shown);
         assert_eq!(r.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["c", "a"]);
+        // показанные значения перевёрнуты (b обогнал, но не на 25 %) — исправляется по экрану
+        let r = stable_rank(&prev, vec![row("a", 5.0), row("b", 6.0)], 5, 0.0, |v| v as i64);
+        assert_eq!(r.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+        // нули на экране не выводятся
+        assert!(stable_rank(&[], vec![row("z", 0.01)], 5, 0.0, |v| v as i64).is_empty());
+        let mem = group(&[ProcessInfo { pid: 1, name: "A.EXE".into(), cpu: 0.0, memory: 10 }], By::Memory);
+        assert_eq!(mem, vec![Row { name: "A".into(), value: 10.0, count: 1 }]);
+    }
+
+    /// Поток просыпается по просьбе карточки, отдаёт топ и засыпает, когда карточку закрыли.
+    #[test]
+    fn thread_serves_top_while_wanted() {
+        let shared = Arc::new(Mutex::new(Top::default()));
+        let tx = spawn(egui::Context::default(), shared.clone());
+        let wait = |by: By, seq: u64| {
+            let t = std::time::Instant::now();
+            loop {
+                {
+                    let s = shared.lock().unwrap();
+                    if s.seq > seq && s.by == Some(by) {
+                        assert!(!s.list.is_empty() && s.list.len() <= 40);
+                        assert!(s.list.iter().all(|p| p.pid != 0 && p.name != "System Idle Process"));
+                        return s.seq;
+                    }
+                }
+                assert!(t.elapsed() < Duration::from_secs(15), "нет обновления");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        tx.send(Some(By::Memory)).unwrap();
+        let seq = wait(By::Memory, 0);
+        {
+            let s = shared.lock().unwrap();
+            assert!(s.list.windows(2).all(|w| w[0].memory >= w[1].memory), "по памяти");
+        }
+        // повтор того же — без лишнего обхода
+        tx.send(Some(By::Memory)).unwrap();
+        tx.send(Some(By::Cpu)).unwrap();
+        wait(By::Cpu, seq);
+        tx.send(None).unwrap();
+        drop(tx);
     }
 }

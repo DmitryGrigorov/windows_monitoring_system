@@ -132,3 +132,35 @@ impl GpuCollector {
         Some(m)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vendors() {
+        assert_eq!(vendor_name(0x10DE), "NVIDIA");
+        assert_eq!(vendor_name(0x1002), "AMD");
+        assert_eq!(vendor_name(0x1022), "AMD");
+        assert_eq!(vendor_name(0x8086), "Intel");
+        assert_eq!(vendor_name(0x1234), "GPU");
+    }
+
+    /// Путь без NVML (AMD / Intel): DXGI + счётчики PDH; на этой машине — на её же видеокарте.
+    #[test]
+    fn dxgi_path_without_nvml() {
+        let mut pdh = Pdh::new().unwrap();
+        let mut g = GpuCollector::new(&mut pdh);
+        g.nvml = None;
+        pdh.collect();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        pdh.collect();
+        let lhm = LhmReadings { gpu_temp: Some(50.0), gpu_power: Some(70.0), ..Default::default() };
+        if let Some(m) = g.collect(&pdh, &lhm) {
+            assert!(!m.name.is_empty() && (0.0..=100.0).contains(&m.usage));
+            assert_eq!(m.temp_c, Some(50.0));
+        }
+        g.adapter = None;
+        assert!(g.collect(&pdh, &lhm).is_none(), "видеокарты нет");
+    }
+}

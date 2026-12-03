@@ -139,3 +139,16 @@ pub fn lookup_sid(sid: &str) -> Option<String> {
         Some(String::from_utf16_lossy(&name[..nl as usize]))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn well_known_sids_and_missing_processes() {
+        // «Локальная система» — имя зависит от языка Windows, но оно есть
+        assert!(super::lookup_sid("S-1-5-18").is_some_and(|n| !n.is_empty()));
+        assert_eq!(super::lookup_sid("не SID"), None);
+        assert!(super::terminate(u32::MAX - 1).is_err());
+        // у этого тестового процесса видимых окон нет
+        assert!(super::close_windows(std::process::id()).is_err());
+    }
+}

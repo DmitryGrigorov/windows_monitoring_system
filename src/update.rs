@@ -51,6 +51,15 @@ pub fn state() -> UpdateState {
     STATE.lock().unwrap().get_or_insert_with(|| UpdateState { current: current(), ..Default::default() }).clone()
 }
 
+/// Тесты, которые меняют глобальное состояние проверки, идут по одному.
+#[cfg(test)]
+pub static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub fn set_for_test(f: impl FnOnce(&mut UpdateState)) {
+    modify(f);
+}
+
 fn modify(f: impl FnOnce(&mut UpdateState)) {
     let mut g = STATE.lock().unwrap();
     f(g.get_or_insert_with(|| UpdateState { current: current(), ..Default::default() }));
@@ -99,7 +108,7 @@ fn safe_url(url: &str) -> String {
     }
 }
 
-fn fetch() -> Result<(String, String, String), String> {
+fn fetch(api: &str) -> Result<(String, String, String), String> {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .user_agent("material-hud-update-check")
@@ -109,7 +118,7 @@ fn fetch() -> Result<(String, String, String), String> {
         .tls_config(tls)
         .build()
         .into();
-    let mut resp = agent.get(API).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
+    let mut resp = agent.get(api).header("Accept", "application/vnd.github+json").call().map_err(|e| e.to_string())?;
     match resp.status().as_u16() {
         200 => {}
         404 => return Err("no published releases".into()),
@@ -124,12 +133,12 @@ fn fetch() -> Result<(String, String, String), String> {
 }
 
 /// Блокирующая проверка — только с фонового потока.
-fn check() {
+fn check(api: &str) {
     if state().checking {
         return;
     }
     modify(|s| s.checking = true);
-    let res = fetch();
+    let res = fetch(api);
     modify(|s| {
         s.checking = false;
         s.checked_at = Some(Instant::now());
@@ -149,12 +158,17 @@ fn check() {
 
 /// Поток проверки. `enabled` — настройка `system.updates.check`; сообщение в канал — «проверить сейчас».
 pub fn spawn(ctx: egui::Context, enabled: Arc<AtomicBool>) -> Sender<()> {
+    let first = if cfg!(debug_assertions) && std::env::var_os("MHUD_FAKE_VERSION").is_some() { Duration::from_secs(3) } else { FIRST_DELAY };
+    spawn_with(ctx, enabled, API, first)
+}
+
+fn spawn_with(ctx: egui::Context, enabled: Arc<AtomicBool>, api: &'static str, first: Duration) -> Sender<()> {
     let (tx, rx) = channel::<()>();
     std::thread::Builder::new()
         .name("update".into())
         .spawn(move || {
             // с подставной версией (проверка карточки в debug-сборке) минуту не ждём
-            let mut wait = if cfg!(debug_assertions) && std::env::var_os("MHUD_FAKE_VERSION").is_some() { Duration::from_secs(3) } else { FIRST_DELAY };
+            let mut wait = first;
             loop {
                 let forced = match rx.recv_timeout(wait) {
                     Ok(()) => true,
@@ -162,7 +176,7 @@ pub fn spawn(ctx: egui::Context, enabled: Arc<AtomicBool>) -> Sender<()> {
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 if forced || enabled.load(Ordering::Relaxed) {
-                    check();
+                    check(api);
                     ctx.request_repaint();
                 }
                 wait = PERIOD;
@@ -192,13 +206,101 @@ mod tests {
         assert_eq!(plain_notes("## What's new\n- **Fast** `mode`\n\n## Downloads\n- setup.exe"), "What's new · - Fast mode");
         assert_eq!(safe_url("https://github.com/DmitryGrigorov/windows_monitoring_system/releases/tag/v1"), "https://github.com/DmitryGrigorov/windows_monitoring_system/releases/tag/v1");
         assert_eq!(safe_url("https://evil.example/x"), RELEASES);
+        let long = "слово ".repeat(100);
+        let n = plain_notes(&long);
+        assert!(n.ends_with('…') && n.chars().count() == 301);
+    }
+
+    /// Локальный «GitHub»: отвечает на `n` запросов по очереди заданными ответами.
+    fn server(answers: Vec<(u16, String)>) -> &'static str {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/releases/latest", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for (code, body) in answers {
+                let Ok((mut s, _)) = l.accept() else { return };
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let _ = write!(s, "HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        Box::leak(url.into_boxed_str())
+    }
+
+    fn release(tag: &str) -> String {
+        serde_json::json!({"tag_name": tag, "html_url": format!("{RELEASES}/tag/{tag}"), "body": "## New\n- fix"}).to_string()
+    }
+
+    #[test]
+    fn fetch_answers() {
+        let api = server(vec![(200, release("v9.0.0")), (404, String::new()), (500, String::new()), (200, "{}".into()), (200, "[".into())]);
+        assert_eq!(fetch(api).unwrap().0, "v9.0.0");
+        assert_eq!(fetch(api).unwrap_err(), "no published releases");
+        assert_eq!(fetch(api).unwrap_err(), "GitHub HTTP 500");
+        assert_eq!(fetch(api).unwrap_err(), "no tag_name");
+        assert!(fetch(api).is_err());
+        // сервер больше не отвечает
+        assert!(fetch(api).is_err());
+    }
+
+    #[test]
+    fn public_spawn_stops_with_its_channel() {
+        // первая проверка — через минуту; канал закрыт сразу — поток выходит, в сеть не идёт
+        let tx = spawn(egui::Context::default(), Arc::new(AtomicBool::new(true)));
+        drop(tx);
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MHUD_FAKE_VERSION", "0.1.0");
+        assert_eq!(current(), "0.1.0");
+        drop(spawn(egui::Context::default(), Arc::new(AtomicBool::new(false))));
+        std::env::remove_var("MHUD_FAKE_VERSION");
+        assert_eq!(current(), env!("CARGO_PKG_VERSION"));
+    }
+
+    /// Состояние проверки глобальное: всё, что его меняет, — в одном тесте.
+    #[test]
+    fn thread_checks_on_demand_and_on_timer() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(state().current, current());
+        let api = server(vec![(200, release("v99.0.0")), (500, String::new()), (200, release("v99.0.1"))]);
+        let ctx = egui::Context::default();
+        let enabled = Arc::new(AtomicBool::new(false));
+        let wait_for = |pred: &dyn Fn(&UpdateState) -> bool| {
+            let t = Instant::now();
+            while !pred(&state()) {
+                assert!(t.elapsed() < Duration::from_secs(10), "проверка не закончилась: {:?}", state());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // проверки выключены и первая пауза длинная: только «Проверить сейчас»
+        let tx = spawn_with(ctx.clone(), enabled.clone(), api, Duration::from_secs(3600));
+        tx.send(()).unwrap();
+        wait_for(&|s| s.latest.is_some());
+        let s = state();
+        assert!(s.newer && !s.checking && s.error.is_none());
+        assert_eq!(s.latest.as_deref(), Some("99.0.0"));
+        assert_eq!(s.notes.as_deref(), Some("New · - fix"));
+        tx.send(()).unwrap();
+        wait_for(&|s| s.error.is_some());
+        assert_eq!(state().error.as_deref(), Some("GitHub HTTP 500"));
+        drop(tx);
+        // по таймеру — только когда проверки включены
+        enabled.store(true, Ordering::Relaxed);
+        let tx = spawn_with(ctx, enabled, api, Duration::from_millis(10));
+        wait_for(&|s| s.latest.as_deref() == Some("99.0.1"));
+        // уже идёт проверка — вторая не начинается
+        modify(|s| s.checking = true);
+        check(api);
+        modify(|s| s.checking = false);
+        drop(tx);
+        // следующим тестам — чистое состояние
+        modify(|s| *s = UpdateState { current: s.current.clone(), ..Default::default() });
     }
 
     /// Настоящий запрос к GitHub: `cargo test live_github -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn live_github() {
-        let (tag, url, _) = fetch().expect("GitHub answers");
+        let (tag, url, _) = fetch(API).expect("GitHub answers");
         println!("latest release: {tag} {url}");
         assert!(!tag.is_empty() && url.starts_with(RELEASES));
     }

@@ -1,4 +1,4 @@
-//! Цвета: капсула следует теме панели задач Windows, акцент — Material You (M3) из seed-цвета
+﻿//! Цвета: капсула следует теме панели задач Windows, акцент — Material You (M3) из seed-цвета
 //! (`DynamicScheme` с вариантом TonalSpot); окно настроек получает стиль egui в духе M3.
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 use material_colors::color::Rgb;
@@ -139,4 +139,63 @@ pub fn apply_settings_style(ctx: &egui::Context, m: &M3) {
         s.spacing.button_padding = egui::vec2(14.0, 6.0);
         s.spacing.interact_size.y = 30.0;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scheme_depends_on_seed_and_mode() {
+        let dark = M3::build("#3F51B5", true);
+        let light = M3::build("#3F51B5", false);
+        assert!(dark.dark && !light.dark);
+        assert_ne!(dark.primary, light.primary);
+        // тёмная поверхность темнее светлой
+        assert!(dark.surface.r() < light.surface.r());
+        assert_ne!(M3::build("#E91E63", true).primary, dark.primary);
+        // цвета предупреждений и раскладки CPU — свои для каждой темы
+        assert_eq!(dark.warn, hex(0xFFC266));
+        assert_eq!(light.warn, hex(0xB06000));
+        assert_ne!(dark.user, dark.kernel);
+    }
+
+    #[test]
+    fn bad_seed_falls_back_to_indigo() {
+        assert_eq!(M3::build("не цвет", true), M3::build("#3F51B5", true));
+        assert_eq!(M3::build("", false), M3::build("#3F51B5", false));
+    }
+
+    #[test]
+    fn alpha_clamps_and_keeps_rgb() {
+        let c = hex(0x112233);
+        // Color32 хранит цвет премультиплицированным: после деления цвет может уйти на единицу
+        let [r, g, b, a] = alpha(c, 0.5).to_srgba_unmultiplied();
+        assert_eq!(a, 128);
+        assert!([(r, 0x11), (g, 0x22), (b, 0x33)].iter().all(|(x, y)| x.abs_diff(*y) <= 1));
+        assert_eq!(alpha(c, 2.0).a(), 255);
+        assert_eq!(alpha(c, -1.0).a(), 0);
+    }
+
+    #[test]
+    fn taskbar_colors() {
+        assert_ne!(taskbar_fg(true), taskbar_fg(false));
+        assert_eq!(taskbar_backdrop(true, Some([1, 2, 3])), Color32::from_rgb(1, 2, 3));
+        assert_eq!(taskbar_backdrop(false, None), hex(0x1C1C1E));
+        assert_eq!(taskbar_backdrop(true, None), hex(0xF3F3F3));
+    }
+
+    #[test]
+    fn settings_style_uses_scheme() {
+        let ctx = egui::Context::default();
+        for dark in [true, false] {
+            let m = M3::build("#3F51B5", dark);
+            apply_settings_style(&ctx, &m);
+            let s = ctx.global_style();
+            assert_eq!(s.visuals.panel_fill, m.surface);
+            assert_eq!(s.visuals.dark_mode, dark);
+            assert_eq!(s.visuals.hyperlink_color, m.primary);
+            assert_eq!(s.spacing.interact_size.y, 30.0);
+        }
+    }
 }

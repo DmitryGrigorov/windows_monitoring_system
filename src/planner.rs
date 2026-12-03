@@ -107,6 +107,7 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
         // закрыть
         let close = Rect::from_min_size(pos2(r.max.x - 34.0, r.min.y + 8.0), vec2(26.0, 26.0));
         let resp = ui.interact(close, ui.scope_id().with(("x", i)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Закрыть")));
         if resp.hovered() {
             p.circle_filled(close.center(), 13.0, alpha(m3.on_surface, 0.08));
         }
@@ -126,6 +127,7 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
                 let w = p.layout_no_wrap(label.clone(), FontId::proportional(12.5), Color32::WHITE).size().x + 24.0;
                 let b = Rect::from_min_size(pos2(x, r.max.y - 38.0), vec2(w, 28.0));
                 let resp = ui.interact(b, ui.scope_id().with(("b", i, act)), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
                 p.rect_stroke(b, CornerRadius::same(14), Stroke::new(1.0, if resp.hovered() { m3.primary } else { m3.outline }), StrokeKind::Inside);
                 p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(12.5), m3.on_surface);
                 if resp.clicked() {
@@ -157,14 +159,18 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(fmt::month_title(month.year(), month.month0() as usize)).size(16.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("›").clicked() {
+                    let next = ui.button("›").on_hover_text(t("Следующий месяц"));
+                    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Следующий месяц")));
+                    if next.clicked() {
                         st.month = month.checked_add_months(chrono::Months::new(1));
                     }
                     if ui.button(t("Сегодня")).clicked() {
                         st.month = today.with_day(1);
                         st.selected = Some(today);
                     }
-                    if ui.button("‹").clicked() {
+                    let prev = ui.button("‹").on_hover_text(t("Предыдущий месяц"));
+                    prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Предыдущий месяц")));
+                    if prev.clicked() {
                         st.month = month.checked_sub_months(chrono::Months::new(1));
                     }
                 });
@@ -182,6 +188,7 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
                 let d = start + chrono::Days::new(i);
                 let cell = Rect::from_min_size(grid.min + vec2((i % 7) as f32 * cw, (i / 7) as f32 * ch), vec2(cw, ch));
                 let resp = ui.interact(cell, ui.scope_id().with(("day", i)), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, d == selected, fmt::long_date(&d)));
                 let c = cell.center();
                 let p = ui.painter();
                 let color = if d == today {
@@ -218,6 +225,11 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
             let mut submit = false;
             ui.horizontal(|ui| {
                 let edit = ui.add(egui::TextEdit::singleline(&mut st.new_task).hint_text(t("Новая задача, время можно в конце: «Созвон 14:30»")).desired_width(ui.available_width() - 100.0));
+                edit.widget_info(|| {
+                    let mut info = egui::WidgetInfo::text_edit(true, "", &st.new_task, t("Новая задача, время можно в конце: «Созвон 14:30»"));
+                    info.label = Some(t("Новая задача"));
+                    info
+                });
                 submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 submit |= ui.button(t("Добавить")).clicked();
                 if submit {
@@ -236,7 +248,9 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
                 for (id, done, time, title) in list {
                     ui.horizontal(|ui| {
                         let mut d = done;
-                        if ui.checkbox(&mut d, "").changed() {
+                        let check = ui.checkbox(&mut d, "").on_hover_text(t("Сделано"));
+                        check.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, d, &title));
+                        if check.changed() {
                             if let Some(task) = app.tasks_mut().get_mut(id) {
                                 task.done = d;
                             }
@@ -249,7 +263,9 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
                         }
                         ui.add(egui::Label::new(text).truncate());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("×").on_hover_text(t("Удалить")).clicked() {
+                            let del = ui.small_button("×").on_hover_text(t("Удалить"));
+                            del.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Удалить")));
+                            if del.clicked() {
                                 app.tasks_mut().remove(id);
                             }
                         });
@@ -271,7 +287,10 @@ fn pomodoro_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
     ui.horizontal_top(|ui| {
         ui.vertical(|ui| {
             ui.set_width(260.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(260.0, 220.0), Sense::hover());
+            let (rect, ring) = ui.allocate_exact_size(vec2(260.0, 220.0), Sense::hover());
+            let clock = pomodoro::clock(pomodoro::display_ms(&s, &app.cfg.pomodoro, now));
+            // циферблат нарисован фигурами: диктору — текстом
+            ring.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{clock} · {}", t(s.phase.label()))));
             let (c, r) = (rect.center(), 92.0);
             let p = ui.painter();
             p.circle_stroke(c, r, Stroke::new(10.0, if idle { alpha(m3.on_surface, 0.12) } else { alpha(color, 0.22) }));
@@ -284,7 +303,7 @@ fn pomodoro_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
                 }).collect();
                 p.add(Shape::Path(PathShape::line(pts, PathStroke::new(10.0, if s.running { color } else { alpha(color, 0.55) }))));
             }
-            p.text(c - vec2(0.0, 8.0), Align2::CENTER_CENTER, pomodoro::clock(pomodoro::display_ms(&s, &app.cfg.pomodoro, now)), FontId::proportional(40.0), m3.on_surface);
+            p.text(c - vec2(0.0, 8.0), Align2::CENTER_CENTER, clock, FontId::proportional(40.0), m3.on_surface);
             p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, t(s.phase.label()), FontId::proportional(13.0), if idle { m3.on_surface_variant } else { color });
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
@@ -337,8 +356,10 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
     let clocks = &mut app.cfg.clocks;
     for z in clocks.zones.iter_mut() {
         let zt = zones::at(z, now);
+        let city = if zones::is_local(z) { t("Время Windows") } else { zones::city_name(&z.time_zone) };
         ui.horizontal(|ui| {
-            ui.radio_value(&mut clocks.active_id, z.id.clone(), "").on_hover_text(t("Сделать главным"));
+            let main = ui.radio_value(&mut clocks.active_id, z.id.clone(), "").on_hover_text(t("Сделать главным"));
+            main.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, clocks.active_id == z.id, format!("{}: {city}", t("Сделать главным"))));
             ui.add_sized(vec2(64.0, 22.0), egui::Label::new(RichText::new(fmt::time_text(&zt.wall, hour12, false)).size(16.0).strong()));
             ui.add_sized(vec2(60.0, 22.0), egui::Label::new(RichText::new(&zt.code).color(m3.on_surface_variant)));
             ui.add_sized(vec2(190.0, 22.0), egui::Label::new(if zones::is_local(z) { format!("{} ({})", t("Время Windows"), fmt::utc_offset_code(zt.offset_min)) } else { format!("{} ({})", zones::city_name(&z.time_zone), fmt::utc_offset_code(zt.offset_min)) }).truncate().halign(egui::Align::LEFT));
@@ -346,8 +367,15 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
             let day = zones::day_text(&zt, &base);
             let note = if diff == 0 && day.is_empty() { String::new() } else if day.is_empty() { zones::diff_text(diff) } else { format!("{} · {day}", zones::diff_text(diff)) };
             ui.add_sized(vec2(110.0, 22.0), egui::Label::new(RichText::new(note).color(m3.on_surface_variant)).halign(egui::Align::LEFT));
-            ui.add(egui::TextEdit::singleline(&mut z.label).hint_text(t("Своё название")).desired_width(120.0));
-            if ui.add_enabled(count > 1, egui::Button::new("×").small()).on_hover_text(t("Удалить")).clicked() {
+            let name = ui.add(egui::TextEdit::singleline(&mut z.label).hint_text(t("Своё название")).desired_width(120.0));
+            name.widget_info(|| {
+                let mut info = egui::WidgetInfo::text_edit(true, "", &z.label, t("Своё название"));
+                info.label = Some(format!("{}: {city}", t("Своё название")));
+                info
+            });
+            let del = ui.add_enabled(count > 1, egui::Button::new("×").small()).on_hover_text(t("Удалить"));
+            del.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, count > 1, t("Удалить")));
+            if del.clicked() {
                 remove = Some(z.id.clone());
             }
         });
@@ -359,8 +387,8 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
         }
     }
     ui.add_space(12.0);
-    ui.label(RichText::new(t("Добавить город")).strong());
-    ui.add(egui::TextEdit::singleline(&mut st.zone_query).hint_text(t("Город или пояс: Токио, Berlin, America/…")).desired_width(320.0));
+    let title = ui.label(RichText::new(t("Добавить город")).strong()).id;
+    ui.add(egui::TextEdit::singleline(&mut st.zone_query).hint_text(t("Город или пояс: Токио, Berlin, America/…")).desired_width(320.0)).labelled_by(title);
     if !clocks.zones.iter().any(zones::is_local) && ui.button(t("Время Windows")).clicked() {
         clocks.zones.push(ClockZone::local());
     }
@@ -413,4 +441,159 @@ pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
         app.cfg.planner_tab = tab;
     });
     app.put_planner(st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{self, click, has, has_text, harness};
+    use egui::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn planner<'a>(tab: &str) -> egui_kittest::Harness<'a, App> {
+        let mut app = testkit::app();
+        app.cfg.planner_tab = tab.into();
+        let mut h = harness(app, |ui, app| {
+            let mut open = true;
+            show(ui.ctx(), app, &mut open);
+        });
+        h.run();
+        h
+    }
+
+    #[test]
+    fn tabs_switch() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("nonsense");
+        testkit::request_close(&mut h);
+        h.run();
+        assert_eq!(h.state().cfg.planner_tab, "calendar");
+        click(&mut h, Role::Button, "Pomodoro");
+        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
+        click(&mut h, Role::Button, "Часовые пояса");
+        assert_eq!(h.state().cfg.planner_tab, "zones");
+        click(&mut h, Role::Button, "Календарь и задачи");
+        assert_eq!(h.state().cfg.planner_tab, "calendar");
+    }
+
+    #[test]
+    fn calendar_adds_checks_and_removes_tasks() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("calendar");
+        let today = chrono::Local::now().date_naive();
+        assert!(has(&h, &fmt::month_title(today.year(), today.month0() as usize)));
+        assert!(has(&h, "На этот день задач нет"));
+        h.get_by_role_and_label(Role::TextInput, "Новая задача").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Новая задача").type_text("Созвон 14:30");
+        h.run();
+        click(&mut h, Role::Button, "Добавить");
+        assert_eq!(h.state().tasks().on(today).len(), 1);
+        assert_eq!(h.state().tasks().on(today)[0].title, "Созвон");
+        assert!(has(&h, "14:30") && has(&h, "Созвон"));
+        // пустое название не добавляется
+        click(&mut h, Role::Button, "Добавить");
+        assert_eq!(h.state().tasks().tasks.len(), 1);
+        click(&mut h, Role::CheckBox, "Созвон");
+        assert!(h.state().tasks().tasks[0].done);
+        click(&mut h, Role::Button, "Удалить");
+        assert!(h.state().tasks().tasks.is_empty());
+        // месяцы вперёд и назад, «Сегодня» возвращает
+        click(&mut h, Role::Button, "Следующий месяц");
+        let next = today.with_day(1).unwrap().checked_add_months(chrono::Months::new(1)).unwrap();
+        assert!(has(&h, &fmt::month_title(next.year(), next.month0() as usize)));
+        click(&mut h, Role::Button, "Предыдущий месяц");
+        click(&mut h, Role::Button, "Предыдущий месяц");
+        click(&mut h, Role::Button, "Сегодня");
+        assert!(has(&h, &fmt::month_title(today.year(), today.month0() as usize)));
+        // щелчок по дню соседнего месяца переключает месяц
+        let first = today.with_day(1).unwrap();
+        let before = first - chrono::Days::new(1);
+        let start = first - chrono::Days::new(first.weekday().num_days_from_monday() as u64);
+        let day = if start < first { start } else { first.checked_add_months(chrono::Months::new(1)).unwrap() + chrono::Days::new(0) };
+        let label = fmt::long_date(&day);
+        if h.query_all_by_label(&label).next().is_some() {
+            click(&mut h, Role::Button, &label);
+            assert!(has(&h, &fmt::month_title(day.year(), day.month0() as usize)));
+        }
+        let _ = before;
+    }
+
+    #[test]
+    fn pomodoro_buttons_drive_the_timer() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("pomodoro");
+        assert!(has(&h, "25:00 · Готов к фокусу"));
+        click(&mut h, Role::Button, "Старт");
+        assert!(h.state().pomo().state.running);
+        click(&mut h, Role::Button, "Пауза");
+        assert!(!h.state().pomo().state.running);
+        click(&mut h, Role::Button, "Продолжить");
+        click(&mut h, Role::Button, "Пропустить");
+        assert!(h.state().pomo().state.phase.is_break());
+        click(&mut h, Role::Button, "Сброс");
+        assert_eq!(h.state().pomo().state.phase, Phase::Idle);
+        click(&mut h, Role::CheckBox, "Перерыв начинается сам");
+        assert!(!h.state().cfg.pomodoro.auto_start_breaks);
+        assert!(has_text(&h, "До длинного перерыва: 0 / 4"));
+    }
+
+    #[test]
+    fn zones_add_rename_and_remove() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("zones");
+        assert!(has_text(&h, "Время Windows ("));
+        h.get_by_role_and_label(Role::TextInput, "Добавить город").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Добавить город").type_text("Токио");
+        h.run();
+        let tokyo = h.query_all_by_label_contains("Токио — UTC+9").next().map(|n| n.accesskit_node().label().unwrap_or_default()).expect("поиск нашёл Токио");
+        click(&mut h, Role::Button, &tokyo);
+        assert!(h.state().cfg.clocks.zones.iter().any(|z| z.time_zone == "Asia/Tokyo"));
+        click(&mut h, Role::RadioButton, "Сделать главным: Токио");
+        assert_eq!(h.state().cfg.clocks.active_id, "z-asia-tokyo");
+        // убрать главный — главным становится первый
+        let n = h.state().cfg.clocks.zones.len();
+        testkit::click_nth(&mut h, Role::Button, "Удалить", n - 1);
+        assert_eq!(h.state().cfg.clocks.active_id, h.state().cfg.clocks.zones[0].id);
+        // без «Времени Windows» появляется кнопка его вернуть
+        testkit::click_nth(&mut h, Role::Button, "Удалить", 0);
+        click(&mut h, Role::Button, "Время Windows");
+        assert!(h.state().cfg.clocks.zones.iter().any(zones::is_local));
+    }
+
+    #[test]
+    fn notice_cards_report_actions() {
+        let _l = crate::i18n::lock_lang("ru");
+        let m3 = M3::build("#3F51B5", true);
+        let notices = vec![
+            Notice { kind: NoticeKind::Task(7), title: "Созвон".into(), text: "Сегодня в 14:30".into(), at: std::time::Instant::now() },
+            Notice { kind: NoticeKind::Update("9.9.9".into()), title: "Material HUD 9.9.9".into(), text: "".into(), at: std::time::Instant::now() },
+            Notice { kind: NoticeKind::Sensors, title: "Нет датчиков".into(), text: "".into(), at: std::time::Instant::now() },
+            Notice { kind: NoticeKind::Pomo, title: "Фокус завершён".into(), text: "".into(), at: std::time::Instant::now() },
+        ];
+        let size = notify_size(notices.len());
+        assert_eq!(size.x, CARD_W + PAD * 2.0);
+        let mut got: Vec<String> = vec![];
+        for (label, n) in [("Готово", 0), ("Отложить на 10 минут", 0), ("Что нового", 0), ("Пропустить версию", 0), ("Скачать LibreHardwareMonitor", 0), ("Закрыть", 3)] {
+            let action = std::cell::Cell::new(None);
+            let mut h = egui_kittest::Harness::builder().with_size(size).allow_missing_glyphs().build_ui(|ui| {
+                if let Some(a) = notify_ui(ui, &m3, &notices) {
+                    action.set(Some(match a {
+                        NoticeAction::Dismiss(i) => format!("dismiss {i}"),
+                        NoticeAction::Done(i) => format!("done {i}"),
+                        NoticeAction::Snooze(i) => format!("snooze {i}"),
+                        NoticeAction::OpenUpdate(i) => format!("open {i}"),
+                        NoticeAction::SkipUpdate(i) => format!("skip {i}"),
+                        NoticeAction::GetSensors(i) => format!("sensors {i}"),
+                    }));
+                }
+            });
+            h.run();
+            h.get_all_by_role_and_label(Role::Button, label).nth(n).unwrap_or_else(|| panic!("нет «{label}»")).click();
+            h.run();
+            got.push(action.take().unwrap_or_default());
+        }
+        assert_eq!(got, ["done 0", "snooze 0", "open 1", "skip 1", "sensors 2", "dismiss 3"]);
+    }
 }

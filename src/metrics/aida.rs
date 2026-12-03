@@ -140,5 +140,31 @@ mod tests {
         assert_eq!(items.len(), 4);
         assert_eq!(super::pick(&items, "temp", &["TCPUPKG"], &[]), Some(66.0));
         assert_eq!(super::pick(&items, "pwr", &["PCPUPKG"], &[]), Some(90.09));
+        // по подписи, когда идентификатора нет
+        assert_eq!(super::pick(&items, "temp", &["NOPE"], &["cpu"]), Some(55.0));
+        assert_eq!(super::pick(&items, "fan", &["X"], &["Y"]), None);
+        // запятая вместо точки, мусор и оборванный блок
+        let items = super::parse_items("<temp><id>A</id><label>A</label><value>1,5</value></temp><temp><id>B</id><label>B</label><value>?</value></temp><temp><id>C");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].value, 1.5);
+        assert!(super::parse_items("<temp").is_empty());
+    }
+
+    #[test]
+    fn merge_fills_gaps() {
+        use super::LhmReadings;
+        let a = LhmReadings { cpu_temp: Some(50.0), ..Default::default() };
+        let b = LhmReadings { cpu_temp: Some(70.0), gpu_power: Some(200.0), ..Default::default() };
+        let m = super::merge(a.clone(), Some(b));
+        assert_eq!((m.cpu_temp, m.gpu_power), (Some(50.0), Some(200.0)));
+        assert_eq!(super::merge(a, None).gpu_power, None);
+    }
+
+    /// Настоящая разделяемая память AIDA64, если она запущена (у автора — да); иначе `None`.
+    #[test]
+    fn live_shared_memory() {
+        if let Some(r) = super::read() {
+            assert!(r.cpu_temp.is_none_or(|t| t > 0.0 && t < 150.0));
+        }
     }
 }

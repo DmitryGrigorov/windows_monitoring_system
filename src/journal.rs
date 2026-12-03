@@ -63,6 +63,83 @@ pub fn start(on_fatal: fn()) {
         write(&format!("PANIC in thread '{thread}' at {at}: {msg}"));
         default(info);
         on_fatal();
-        std::process::abort();
+        fatal_exit();
     }));
+}
+
+/// Процесс не остаётся жить с умершим потоком. В тестах вместо завершения — отметка.
+#[cfg(not(test))]
+fn fatal_exit() {
+    std::process::abort();
+}
+
+#[cfg(test)]
+pub static ABORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+fn fatal_exit() {
+    ABORTED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Тесты, которые паникуют нарочно, ставят хук паники или читают / переписывают журнал, идут по одному.
+#[cfg(test)]
+pub static PANIC_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text() -> String {
+        std::fs::read_to_string(path()).unwrap_or_default()
+    }
+
+    #[test]
+    fn writes_trims_and_limits() {
+        let _g = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        write("первая строка");
+        assert!(text().contains("первая строка"));
+        // повтор за минуту не пишется
+        write_limited("окно не создано");
+        write_limited("окно не создано");
+        assert_eq!(text().matches("окно не создано").count(), 1);
+        // файл больше лимита — старая половина отбрасывается
+        std::fs::write(path(), "x\n".repeat(LIMIT as usize)).unwrap();
+        write("после обрезки");
+        let t = text();
+        assert!(t.ends_with("после обрезки\n"));
+        // было 2 × LIMIT — осталась половина, обрезанная по границе строки
+        assert!(t.starts_with("x\n") && (t.len() as u64) <= LIMIT + 64);
+    }
+
+    #[test]
+    fn panic_hook_logs_and_restarts() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static RESTARTED: AtomicBool = AtomicBool::new(false);
+        fn restart() {
+            RESTARTED.store(true, Ordering::Relaxed);
+        }
+        let _g = PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::panic::take_hook();
+        start(restart);
+        assert!(text().contains("start "));
+        // пропущенный кадр окна-спутника — не авария
+        let _ = std::panic::catch_unwind(|| std::panic::panic_any(format!("x {SKIPPED_VIEWPORT}")));
+        assert!(!ABORTED.load(Ordering::Relaxed));
+        // любая другая паника: запись, перезапуск, завершение
+        let _ = std::panic::catch_unwind(|| panic!("unit-test panic"));
+        let _ = std::panic::take_hook();
+        std::panic::set_hook(prev);
+        assert!(text().contains("PANIC in thread") && text().contains("unit-test panic"));
+        assert!(RESTARTED.load(Ordering::Relaxed) && ABORTED.swap(false, Ordering::Relaxed));
+    }
+
+    #[test]
+    fn panic_payloads() {
+        let s: Box<dyn std::any::Any + Send> = Box::new("str");
+        assert_eq!(panic_message(&*s), "str");
+        let s: Box<dyn std::any::Any + Send> = Box::new(String::from("string"));
+        assert_eq!(panic_message(&*s), "string");
+        let s: Box<dyn std::any::Any + Send> = Box::new(42);
+        assert_eq!(panic_message(&*s), "");
+    }
 }

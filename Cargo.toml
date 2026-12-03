@@ -1,6 +1,6 @@
 [package]
 name = "material-hud-native"
-version = "0.3.5"
+version = "0.3.6"
 edition = "2021"
 description = "Material You system monitor in the Windows taskbar (native Rust + egui)"
 build = "build.rs"
@@ -62,3 +62,6 @@ strip = true
 # не "abort": панику пропущенного кадра окна-спутника нужно поймать (`app::show_child`);
 # остальные паники хук журнала завершает сам (`journal::start`)
 panic = "unwind"
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["eframe"] }

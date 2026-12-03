@@ -1,4 +1,4 @@
-//! Локализация RU/EN: ключ — сама русская строка, для английского берётся перевод из словаря.
+﻿//! Локализация RU/EN: ключ — сама русская строка, для английского берётся перевод из словаря.
 //! Язык глобальный (меняется из настроек), поэтому `t()` можно звать откуда угодно.
 //! Не вызывай `t()` в константах уровня модуля: язык может смениться после старта.
 use std::collections::HashMap;
@@ -47,6 +47,7 @@ const EN: &[(&str, &str)] = &[
     // единицы
     ("ГБ", "GB"),
     ("Вт", "W"),
+    ("ГБ/с", "GB/s"),
     ("МБ/с", "MB/s"),
     ("КБ/с", "KB/s"),
     ("Б/с", "B/s"),
@@ -448,10 +449,59 @@ const EN: &[(&str, &str)] = &[
     ("Видеокарта через NVML", "Graphics card via NVML"),
     ("работает", "works"),
     ("нет", "none"),
+    ("Следующий месяц", "Next month"),
+    ("Предыдущий месяц", "Previous month"),
+    ("Новая задача", "New task"),
+    ("Сделано", "Done"),
+    ("Закрыть", "Close"),
+    ("Поиск", "Search"),
+    ("Старт / пауза", "Start / pause"),
 ];
 
 #[cfg(test)]
 mod tests {
+    /// Каждая строка `t("…")` из исходников переведена: иначе английский интерфейс покажет русский текст.
+    #[test]
+    fn every_ui_string_has_an_english_translation() {
+        let dict = super::dict();
+        let mut missing = std::collections::BTreeSet::new();
+        for entry in walk(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").as_path()) {
+            let text = std::fs::read_to_string(&entry).unwrap();
+            // тестовые модули не в счёт: их строки — данные проверок
+            let code = text.split("#[cfg(test)]
+mod tests").next().unwrap_or(&text);
+            let mut rest = code;
+            while let Some(i) = rest.find("t(\"") {
+                let before = rest[..i].chars().last();
+                rest = &rest[i + 3..];
+                if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+                    continue;
+                }
+                let Some(end) = rest.find('"') else { break };
+                let key = &rest[..end];
+                if key.chars().any(|c| ('а'..='я').contains(&c.to_lowercase().next().unwrap_or(c)) || c == 'ё') && !dict.contains_key(key) {
+                    missing.insert(format!("{}: {key}", entry.file_name().unwrap().to_string_lossy()));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "нет перевода:
+{}", missing.into_iter().collect::<Vec<_>>().join("
+"));
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                out.push(p);
+            }
+        }
+        out
+    }
+
     #[test]
     fn dictionary_has_no_duplicate_keys() {
         let mut seen = std::collections::HashSet::new();

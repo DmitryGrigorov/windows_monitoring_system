@@ -345,7 +345,11 @@ impl AppConfig {
 }
 
 pub fn data_dir() -> PathBuf {
+    #[cfg(not(test))]
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    // тесты пишут файлы в свою временную папку, а не в настоящий %APPDATA% автора
+    #[cfg(test)]
+    let base = std::env::temp_dir().join(format!("mhud-test-{}", std::process::id()));
     let dir = base.join(APP_ID);
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -411,5 +415,59 @@ mod tests {
         // поле `floating` не пишется, пока его не задали
         let json = serde_json::to_string(&cfg.taskbar.sensors[0]).unwrap();
         assert!(!json.contains("floating"), "{json}");
+    }
+
+    #[test]
+    fn broken_values_are_repaired() {
+        let cfg = AppConfig::from_json(
+            r#"{"taskbar":{"font":"  "},"system":{"intervalMs":1},"monitor":{"refreshMs":999999},
+                "clocks":{"zones":[],"activeId":"nope"},"notifications":{"minutesBefore":-5},
+                "floating":{"opacity":0,"ghostOpacity":100,"cardSide":"top","ghost":"boo"}}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.taskbar.font, "Segoe UI");
+        assert_eq!((cfg.system.interval_ms, cfg.monitor.refresh_ms), (250, 10_000));
+        assert_eq!(cfg.clocks.zones, vec![ClockZone::local()]);
+        assert_eq!(cfg.clocks.active_id, "z-local");
+        assert_eq!(cfg.notifications.minutes_before, 0);
+        assert_eq!((cfg.floating.opacity, cfg.floating.ghost_opacity), (30.0, 90.0));
+        assert_eq!((cfg.floating.card_side.as_str(), cfg.floating.ghost.as_str()), ("auto", "off"));
+        // активная зона пропала — главной становится первая
+        let cfg = AppConfig::from_json(r#"{"clocks":{"zones":[{"id":"a","timeZone":"Asia/Tokyo"}],"activeId":"b"}}"#).unwrap();
+        assert_eq!(cfg.clocks.active_id, "a");
+        assert!(AppConfig::from_json("не json").is_err());
+    }
+
+    #[test]
+    fn ghost_flags() {
+        let mut f = Floating::default();
+        assert!(!f.ghost_on() && !f.passes_clicks());
+        f.ghost = "ghost".into();
+        assert!(f.ghost_on() && !f.passes_clicks());
+        f.ghost = "fade".into();
+        assert!(f.passes_clicks());
+        f.ghost = "off".into();
+        f.click_through = true;
+        assert!(f.ghost_on() && f.passes_clicks());
+    }
+
+    #[test]
+    fn save_and_load_in_test_folder() {
+        let path = config_path();
+        assert!(!path.starts_with(std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default()) || std::env::var_os("APPDATA").is_none());
+        let _ = std::fs::remove_file(&path);
+        // первый запуск — файл создаётся с умолчаниями
+        assert_eq!(load(), AppConfig::default());
+        assert!(path.exists());
+        let mut cfg = AppConfig::default();
+        cfg.taskbar.font_size = 17.0;
+        save(&cfg);
+        assert_eq!(load(), cfg);
+        // BOM от Блокнота не сбрасывает настройки
+        std::fs::write(&path, format!("\u{feff}{}", cfg.to_json())).unwrap();
+        assert_eq!(load(), cfg);
+        // испорченный файл — умолчания
+        std::fs::write(&path, "{").unwrap();
+        assert_eq!(load(), AppConfig::default());
     }
 }

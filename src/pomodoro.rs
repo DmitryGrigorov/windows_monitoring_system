@@ -319,4 +319,64 @@ mod tests {
         assert_eq!(back, st);
         assert_eq!(st.stats_since(0), (1, 25));
     }
+
+    #[test]
+    fn phases_progress_and_display() {
+        assert!(Phase::Short.is_break() && Phase::Long.is_break() && !Phase::Work.is_break() && !Phase::Idle.is_break());
+        let labels: Vec<&str> = [Phase::Idle, Phase::Work, Phase::Short, Phase::Long].iter().map(|p| p.label()).collect();
+        assert_eq!(labels, ["Готов к фокусу", "Фокус", "Короткий перерыв", "Длинный перерыв"]);
+        assert_eq!(profile("deep50").work, 50);
+        assert_eq!(profile("нет такого").id, "classic");
+
+        let mut c = cfg();
+        let mut s = State::default();
+        assert_eq!(s.progress(0), 0.0);
+        // в покое циферблат показывает длину фокуса профиля
+        c.profile_id = "deep90".into();
+        assert_eq!(display_ms(&s, &c, 0), 90 * MIN);
+        s.toggle(&c, 0);
+        assert_eq!(s.progress(45 * MIN), 0.5);
+        assert_eq!(s.progress(500 * MIN), 1.0);
+        assert_eq!(display_ms(&s, &c, 30 * MIN), 60 * MIN);
+        // в покое ±минуты не действуют, у пропуска из покоя нет события
+        let mut idle = State::default();
+        idle.adjust(true, 0);
+        assert_eq!(idle, State::default());
+        assert_eq!(idle.advance(&c, 0, true, &mut vec![]), None);
+        // короткая фаза меняется по минуте
+        s.duration = 5 * MIN;
+        s.adjust(true, 0);
+        assert_eq!(s.duration, 6 * MIN);
+    }
+
+    #[test]
+    fn auto_start_work_after_break() {
+        let mut c = cfg();
+        c.auto_start_work = true;
+        c.auto_start_breaks = false;
+        let mut s = State::default();
+        let mut hist = vec![];
+        s.toggle(&c, 0);
+        assert_eq!(s.tick(&c, 25 * MIN, &mut hist), Some(Event::WorkDone(Phase::Short)));
+        // перерыв ждёт запуска
+        assert!(!s.running);
+        assert_eq!(s.tick(&c, 99 * MIN, &mut hist), None);
+        assert_eq!(s.advance(&c, 30 * MIN, true, &mut hist), Some(Event::BreakDone));
+        assert_eq!((s.phase, s.running), (Phase::Work, true));
+    }
+
+    #[test]
+    fn store_save_load_and_prune() {
+        let day = 24 * 3600 * 1000;
+        let now = 1_000 * day;
+        let mut st = Store::default();
+        st.history = vec![Session { end: now - 200 * day, ms: MIN }, Session { end: now - day, ms: 25 * MIN }];
+        st.state.toggle(&cfg(), now);
+        st.save(now);
+        // история старше 120 дней не хранится
+        assert_eq!(st.history.len(), 1);
+        assert_eq!(Store::load(), st);
+        std::fs::write(Store::path(), "мусор").unwrap();
+        assert_eq!(Store::load(), Store::default());
+    }
 }

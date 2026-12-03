@@ -25,7 +25,7 @@ cargo run -- --monitor processes --filter 1234   # … с начальным ф�
 cargo run -- --planner pomodoro             # сразу открыть планировщик (calendar, pomodoro, zones)
 cargo run -- --dump-metrics m.json          # два замера сборщика → JSON, без окна
 cargo build                                 # проверка; предупреждений быть не должно
-cargo test                                  # юнит-тесты; два из них запускают и завершают настоящий дочерний ping
+cargo test                                  # юнит-тесты и тесты окон (egui_kittest); несколько запускают и завершают дочерний ping
 cargo build --release                       # target\release\material-hud-native.exe (~2 минуты)
 ```
 
@@ -324,6 +324,31 @@ WinAPI — через крейт `windows` 0.62 (как в версии на Tau
   1 процесс, 22 потока. Мерить по `TotalProcessorTime` и счётчику
   `\GPU Process Memory(pid_N_*)\Dedicated Usage`.
 - Перед выдачей: `cargo build` без предупреждений, `cargo test`, release-сборка.
+
+## Тесты и покрытие
+
+- Окна (настройки, монитор, планировщик, карточки, вся `App` с `logic` / `ui`) проверяются без окна через
+  dev-зависимость `egui_kittest` (фича `eframe`): `testkit.rs` — стенд (`harness`, `app()` = `App::for_test` без
+  трея, потоков и HWND, `metrics()` — вымышленная машина, `click` по роли и подписи). Элементы ищутся так, как их
+  видит экранный диктор, а стенд сам падает на элементе без имени: всё, что нарисовано фигурами и нажимается
+  (`ui.interact`, `allocate_exact_size(.., Sense::click())`), получает `widget_info` с подписью.
+- Шрифт в тестах — встроенный в egui (`fonts::test_definitions`); правило «ничего не прыгает» в `view.rs`
+  проверяется ещё и на настоящих шрифтах Windows (`fonts::windows_context`).
+- Тесты не трогают систему автора: `config::data_dir()` в тестах — временная папка, автозапуск — свой ключ
+  `HKCU\Software\MaterialHudNativeTest\Run`, `open_url` / `open_folder` / `chime` пишут в
+  `platform::SIDE_EFFECTS`, имена объектов единственного экземпляра — с суффиксом `.unittest-<pid>`, состояние
+  панели задач, курсор и кнопки мыши подменяются `taskbar::test_hooks` (тесты с ними — под `test_hooks::LOCK`,
+  с состоянием обновлений — под `update::TEST_LOCK`). Сеть — локальный сервер вместо GitHub.
+- Встроенные окна-спутники стенд ставит в левый верхний угол — на капсулу; тесты `App` отодвигают их (`park`).
+  Капсула принимает ввод только над своим слоем (`capsule_input(.., layer)`).
+- Покрытие без установки инструментов: `RUSTFLAGS=-C instrument-coverage`, отдельный `--target-dir`, затем
+  `llvm-profdata merge` и `llvm-cov report/show -sources src` из `rustup component llvm-tools`. 2026-12-03: 153 теста,
+  97 % строк. Поток `taskbar` тест запускает на скрытом окне-пустышке (`placement_thread_on_a_dummy_window`,
+  останавливается `test_hooks::STOP`; пока ждёт — разбирает сообщения окна, иначе поток `taskbar` встанет на
+  `SetWindowLongPtr`). Не покрыто нарочно: удержание фокуса панели (`set_foreground` забирает фокус у автора),
+  размещение при видимой панели (у автора она автоскрывается), меню трея у капсулы (модальное), выход из трея
+  (`process::exit`), `main()` с циклом eframe и запуском нового процесса, успешные пути LHM / WMI (не установлен)
+  и `close_windows` (нужно чужое видимое окно).
 
 ## Что ещё не перенесено
 

@@ -226,4 +226,47 @@ mod tests {
         assert_eq!(r.first().map(|x| (x.0.as_str(), x.2)), Some(("Asia/Tokyo", 540)));
         assert!(search("", now, 8).len() == 8);
     }
+
+    #[test]
+    fn local_and_unknown_zones() {
+        let _lang = crate::i18n::lock_lang("ru");
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let local = at(&ClockZone::local(), now);
+        assert_eq!(local.name, "Время Windows");
+        assert_eq!(local.wall, now.with_timezone(&Local).naive_local());
+        assert!(!local.code.is_empty());
+        // нераспознанный идентификатор — как пояс Windows, код — смещение
+        let bad = at(&zone("Mars/Olympus"), now);
+        assert_eq!(bad.offset_min, local.offset_min);
+        assert_eq!(at(&zone("UTC"), now).code, "UTC");
+        assert_eq!(at(&zone("Etc/GMT-2"), now).code, "UTC+2");
+        // своя длинная подпись — название, код из её букв
+        let mut z = zone("Europe/Helsinki");
+        z.label = "Бангалор офис".into();
+        let k = at(&z, now);
+        assert_eq!((k.name.as_str(), k.code.as_str(), k.offset_min), ("Бангалор офис", "БАН", 120));
+        // в английском — последняя часть идентификатора
+        drop(_lang);
+        let _en = crate::i18n::lock_lang("en");
+        assert_eq!(city_name("America/Los_Angeles"), "Los Angeles");
+        assert_eq!(at(&ClockZone::local(), now).name, "Windows time");
+    }
+
+    #[test]
+    fn active_zone_and_days() {
+        let _lang = crate::i18n::lock_lang("ru");
+        let mut c = Clocks { zones: vec![zone("a"), zone("b")], active_id: "b".into() };
+        assert_eq!(active(&c).id, "b");
+        c.active_id = "нет".into();
+        assert_eq!(active(&c).id, "a");
+        c.zones.clear();
+        assert_eq!(active(&c), ClockZone::local());
+        assert_eq!(next_id(&c, 1), "нет");
+        let now = Utc.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        let base = at(&zone("Europe/Moscow"), now);
+        assert_eq!(day_text(&base, &base), "");
+        let mut far = base.clone();
+        far.wall += chrono::Duration::days(2);
+        assert_eq!(day_text(&far, &base), "+2\u{a0}дн.");
+    }
 }

@@ -23,6 +23,8 @@ mod theme;
 mod update;
 mod view;
 mod zones;
+#[cfg(test)]
+mod testkit;
 
 /// `--dump-metrics <файл>` — два замера с паузой в секунду, второй пишется в файл как JSON.
 /// Для проверки сборщика без окна; не требует единственного экземпляра.
@@ -57,6 +59,30 @@ impl log::Log for AppLog {
         }
     }
     fn flush(&self) {}
+}
+
+/// Окна, которые аргументы просят открыть сразу.
+#[derive(Debug, PartialEq)]
+struct Windows {
+    /// `--settings [раздел]` (taskbar, floating, blocks, pomodoro, clocks, calendar, sources, look, system).
+    settings: Option<Option<String>>,
+    /// `--monitor [раздел]` (cpu, gpu, ram, net, disk, power, processes).
+    monitor: Option<Option<String>>,
+    /// `--planner [вкладка]` (calendar, pomodoro, zones).
+    planner_tab: Option<Option<String>>,
+    /// `--filter <текст>` — начальный фильтр списка процессов (для проверок).
+    filter: String,
+}
+
+fn windows_from(args: &[String]) -> Windows {
+    // флаг без раздела или с неизвестным разделом — окно открывается на разделе по умолчанию
+    let opt = |flag: &str, tabs: &[&str]| args.iter().position(|a| a == flag).map(|i| args.get(i + 1).filter(|t| tabs.contains(&t.as_str())).cloned());
+    Windows {
+        settings: opt("--settings", &settings::TABS),
+        monitor: opt("--monitor", &monitor::TABS),
+        planner_tab: opt("--planner", &planner::TABS),
+        filter: args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default(),
+    }
 }
 
 fn main() -> eframe::Result {
@@ -97,15 +123,8 @@ fn main() -> eframe::Result {
         .with_position([-32000.0, -32000.0])
         .with_inner_size([400.0, 48.0])
         .with_icon(egui::IconData { rgba, width, height });
-    // --settings [раздел] — сразу открыть окно настроек (taskbar, sources, look, planner, system)
-    let settings = args.iter().position(|a| a == "--settings").map(|i| args.get(i + 1).filter(|t| settings::TABS.contains(&t.as_str())).cloned());
-    // --monitor [раздел] — сразу открыть Системный монитор (cpu, gpu, ram, net, disk, power, processes)
-    let monitor = args.iter().position(|a| a == "--monitor").map(|i| args.get(i + 1).filter(|t| monitor::TABS.contains(&t.as_str())).cloned());
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
-    // --planner [вкладка] — сразу открыть планировщик (calendar, pomodoro, zones)
-    let planner_tab = args.iter().position(|a| a == "--planner").map(|i| args.get(i + 1).filter(|t| planner::TABS.contains(&t.as_str())).cloned());
-    // --filter <текст> — начальный фильтр списка процессов (для проверок)
-    let filter = args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+    let Windows { settings, monitor, planner_tab, filter } = windows_from(&args);
     let result = eframe::run_native("Material HUD", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
     // run_native возвращается, когда eframe остановился: выход из трея уже записан, всё остальное — здесь
     match &result {
@@ -145,5 +164,57 @@ fn restart_self() {
         }
         let r = std::process::Command::new(exe).args(args).env("MHUD_RESTARTS", (restarts + 1).to_string()).env("MHUD_WAIT_PID", std::process::id().to_string()).spawn();
         journal::write(&format!("restart #{}: {}", restarts + 1, if r.is_ok() { "started" } else { "failed" }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use log::Log;
+
+    #[test]
+    fn logger_writes_errors_to_the_journal() {
+        let _g = journal::PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let l = AppLog;
+        assert!(l.enabled(&log::Metadata::builder().level(log::Level::Warn).build()));
+        assert!(!l.enabled(&log::Metadata::builder().level(log::Level::Info).build()));
+        LOG_STDERR.store(true, std::sync::atomic::Ordering::Relaxed);
+        l.log(&log::Record::builder().level(log::Level::Info).target("t").args(format_args!("тихо")).build());
+        l.log(&log::Record::builder().level(log::Level::Warn).target("t").args(format_args!("предупреждение")).build());
+        l.log(&log::Record::builder().level(log::Level::Error).target("eframe").args(format_args!("unit-test error line")).build());
+        LOG_STDERR.store(false, std::sync::atomic::Ordering::Relaxed);
+        l.flush();
+        let log = std::fs::read_to_string(config::data_dir().join("log.txt")).unwrap_or_default();
+        assert!(log.contains("error eframe: unit-test error line"));
+    }
+
+    #[test]
+    fn command_line_windows() {
+        let a = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        assert_eq!(windows_from(&a("exe")), Windows { settings: None, monitor: None, planner_tab: None, filter: String::new() });
+        let w = windows_from(&a("exe --settings look --monitor nope --planner --filter 1234"));
+        assert_eq!(w.settings, Some(Some("look".into())));
+        assert_eq!(w.monitor, Some(None), "неизвестный раздел — раздел по умолчанию");
+        assert_eq!(w.planner_tab, Some(None));
+        assert_eq!(w.filter, "1234");
+    }
+
+    #[test]
+    fn dump_metrics_writes_json() {
+        let path = config::data_dir().join("m.json");
+        dump_metrics(path.to_str().unwrap());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"cpu\"") && text.contains("\"memory\""));
+    }
+
+    /// Без отметки о старте перезапуска нет; после пяти подряд — тоже (новый процесс не запускается).
+    #[test]
+    fn restart_guards() {
+        let _g = journal::PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        restart_self();
+        let _ = STARTED.set((std::time::Instant::now(), 5));
+        restart_self();
+        let log = std::fs::read_to_string(config::data_dir().join("log.txt")).unwrap_or_default();
+        assert!(log.contains("not restarting: 5 restarts in a row"));
     }
 }

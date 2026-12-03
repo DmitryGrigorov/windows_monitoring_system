@@ -39,6 +39,42 @@ pub struct Collector {
     core_names: Vec<(u32, u32, String)>,
 }
 
+/// Memory pressure from the share of available memory, compressed store, commit charge and hard faults.
+fn pressure_level(avail_ratio: f64, comp_ratio: f64, commit_ratio: f64, hard_faults: f32) -> &'static str {
+    let scarce = avail_ratio < 0.25;
+    if avail_ratio < 0.08 || (scarce && (commit_ratio > 0.95 || hard_faults > 800.0)) {
+        "critical"
+    } else if avail_ratio < 0.2 || comp_ratio > 0.08 || commit_ratio > 0.97 || (scarce && hard_faults > 200.0) {
+        "warn"
+    } else {
+        "normal"
+    }
+}
+
+/// Hysteresis for the shown level `(shown, candidate, candidate since)`: escalate after 2 s, calm down only after 6 s.
+fn settle(state: &mut (&'static str, &'static str, Instant), level: &'static str, now: Instant) -> &'static str {
+    let (shown, cand, _) = *state;
+    let rank = |l: &str| match l {
+        "critical" => 2,
+        "warn" => 1,
+        _ => 0,
+    };
+    if level == shown {
+        *state = (shown, shown, now);
+        return shown;
+    }
+    if level != cand {
+        *state = (shown, level, now);
+    }
+    let hold = if rank(level) > rank(shown) { 2.0 } else { 6.0 };
+    if now.duration_since(state.2).as_secs_f32() >= hold {
+        *state = (level, level, now);
+        level
+    } else {
+        shown
+    }
+}
+
 /// Windows has no load average; emulate the Unix one from
 /// (busy CPUs + processor queue length) with 1/5/15-min exponential decay.
 fn update_load(avg: &mut [f64; 3], sample: f64, dt: f64) {
@@ -340,32 +376,7 @@ impl Collector {
         // commit charge is harmless while the pagefile can still grow and
         // RAM is plentiful.
         let scarce = avail_ratio < 0.25;
-        let level = if avail_ratio < 0.08 || (scarce && (commit_ratio > 0.95 || hard_faults > 800.0)) {
-            "critical"
-        } else if avail_ratio < 0.2 || comp_ratio > 0.08 || commit_ratio > 0.97 || (scarce && hard_faults > 200.0) {
-            "warn"
-        } else {
-            "normal"
-        };
-        // Hysteresis: escalate after 2 s, calm down only after 6 s.
-        let (shown, cand, since) = self.mem_level;
-        let rank = |l: &str| match l { "critical" => 2, "warn" => 1, _ => 0 };
-        let level = if level == shown {
-            self.mem_level = (shown, shown, Instant::now());
-            shown
-        } else {
-            if level != cand {
-                self.mem_level = (shown, level, Instant::now());
-            }
-            let hold = if rank(level) > rank(shown) { 2.0 } else { 6.0 };
-            if self.mem_level.2.elapsed().as_secs_f32() >= hold && cand == level {
-                self.mem_level = (level, level, Instant::now());
-                level
-            } else {
-                shown
-            }
-        };
-        let _ = since;
+        let level = settle(&mut self.mem_level, pressure_level(avail_ratio, comp_ratio, commit_ratio, hard_faults), Instant::now());
         let fault_term = if scarce { (hard_faults as f64 / 50.0).min(20.0) } else { 0.0 };
         let pressure = (used_ratio * 100.0 + comp_ratio * 100.0 + fault_term).clamp(0.0, 100.0) as f32;
 
@@ -387,5 +398,51 @@ impl Collector {
             pressure,
             pressure_level: level,
         }
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    fn memory_pressure_levels_and_hysteresis() {
+        assert_eq!(pressure_level(0.5, 0.0, 0.5, 0.0), "normal");
+        assert_eq!(pressure_level(0.05, 0.0, 0.5, 0.0), "critical");
+        assert_eq!(pressure_level(0.2, 0.0, 0.99, 0.0), "critical");
+        assert_eq!(pressure_level(0.15, 0.0, 0.5, 0.0), "warn");
+        assert_eq!(pressure_level(0.5, 0.1, 0.5, 0.0), "warn");
+        assert_eq!(pressure_level(0.22, 0.0, 0.5, 300.0), "warn");
+        let t0 = Instant::now();
+        let s = |x: f32| t0 + Duration::from_secs_f32(x);
+        let mut st = ("normal", "normal", t0);
+        assert_eq!(settle(&mut st, "warn", s(0.0)), "normal");
+        assert_eq!(settle(&mut st, "warn", s(1.0)), "normal", "ещё рано");
+        assert_eq!(settle(&mut st, "warn", s(2.1)), "warn", "через 2 с — выше");
+        assert_eq!(settle(&mut st, "normal", s(3.0)), "warn");
+        assert_eq!(settle(&mut st, "normal", s(8.0)), "warn", "успокаивается только через 6 с");
+        assert_eq!(settle(&mut st, "normal", s(9.5)), "normal");
+        assert_eq!(settle(&mut st, "normal", s(10.0)), "normal");
+    }
+
+    /// Два замера на этой машине: значения в разумных пределах (как `--dump-metrics`).
+    #[test]
+    fn collector_reads_this_machine() {
+        let mut c = Collector::new();
+        let _ = c.collect(1000);
+        std::thread::sleep(Duration::from_millis(400));
+        let m = c.collect(1000);
+        assert!(!m.cpu.name.is_empty());
+        assert!((0.0..=100.0).contains(&m.cpu.usage));
+        assert!(!m.cpu.per_core.is_empty() && m.cpu.per_core.len() == m.cpu.breakdown.len());
+        assert!(m.memory.total > m.memory.in_use && m.memory.in_use > 0);
+        assert!(["normal", "warn", "critical"].contains(&m.memory.pressure_level));
+        assert!(m.cpu.processes > 10 && m.cpu.threads > m.cpu.processes);
+        assert!(m.net.rx_bps >= 0.0 && m.disk.read_bps >= 0.0);
+        assert_eq!(m.sensors.elevated, is_elevated());
+        if let Some(g) = &m.gpu {
+            assert!(!g.name.is_empty() && g.vram_total >= g.vram_used);
+        }
+        assert!(serde_json::to_string(&m).unwrap().contains("\"cpu\""));
     }
 }

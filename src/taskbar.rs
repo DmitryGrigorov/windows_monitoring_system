@@ -99,6 +99,43 @@ struct Shared {
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
+/// Тесты подменяют то, что даёт система: состояние панели, геометрию, курсор и кнопки мыши.
+/// Тесты, которые этим пользуются, идут по одному (`LOCK`).
+#[cfg(test)]
+pub mod test_hooks {
+    use std::sync::Mutex;
+    pub static LOCK: Mutex<()> = Mutex::new(());
+    pub static HELD: Mutex<Option<bool>> = Mutex::new(None);
+    pub static PRESSED: Mutex<Option<bool>> = Mutex::new(None);
+    /// Остановить поток `taskbar`, запущенный тестом.
+    pub static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub fn set_state(s: super::TaskbarState) {
+        super::with(|x| x.state = s);
+    }
+
+    pub fn set_geometry(band: [i32; 4], work: [i32; 4]) {
+        let r = |a: [i32; 4]| super::RECT { left: a[0], top: a[1], right: a[2], bottom: a[3] };
+        super::with(|x| {
+            x.band = r(band);
+            x.work = r(work);
+        });
+    }
+
+    /// (курсор над плавающей капсулой, Ctrl, курсор на значке).
+    pub fn set_ghost(over: bool, ctrl: bool, badge: bool) {
+        super::GHOST.store(over as u8 | (ctrl as u8) << 1 | (badge as u8) << 2, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn content() -> (f32, f32) {
+        super::with(|x| x.content)
+    }
+
+    pub fn card() -> isize {
+        super::with(|x| x.card)
+    }
+}
+
 fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     let mut g = SHARED.lock().unwrap();
     f(g.get_or_insert_with(|| Shared { content: (0.0, 0.0), state: TaskbarState::default(), opts: Opts { enabled: true, position: "auto".into(), offset: 8.0 }, card: 0, band: RECT::default(), work: RECT::default() }))
@@ -140,6 +177,10 @@ pub fn geometry() -> ([i32; 4], [i32; 4]) {
 
 /// Курсор на окне `anchor` (плавающая капсула), на карточке `card` или в полосе между ними.
 pub fn cursor_held_over(anchor: isize, card: isize) -> bool {
+    #[cfg(test)]
+    if let Some(v) = *test_hooks::HELD.lock().unwrap() {
+        return v;
+    }
     let scale = with(|s| s.state.scale);
     match rect_of(HWND(anchor as *mut _)) {
         Some(r) if anchor != 0 => cursor_in_hold_area(r, card, scale.max(1.0)),
@@ -149,6 +190,10 @@ pub fn cursor_held_over(anchor: isize, card: isize) -> bool {
 
 /// Курсор на капсуле, на карточке или в полосе между ними (с полем 8 логических пикселей).
 pub fn cursor_held() -> bool {
+    #[cfg(test)]
+    if let Some(v) = *test_hooks::HELD.lock().unwrap() {
+        return v;
+    }
     let (band, card, scale) = with(|s| (s.band, s.card, s.state.scale));
     cursor_in_hold_area(band, card, scale.max(1.0))
 }
@@ -222,6 +267,10 @@ fn poll_ghost(ctx: &egui::Context) {
 
 /// Нажата левая или правая кнопка мыши (для закрытия карточки щелчком в стороне).
 pub fn mouse_pressed() -> bool {
+    #[cfg(test)]
+    if let Some(v) = *test_hooks::PRESSED.lock().unwrap() {
+        return v;
+    }
     unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000 != 0 }
 }
 
@@ -494,6 +543,10 @@ pub fn spawn(band: isize, ctx: egui::Context) {
             // Последнее чужое окно переднего плана — ему возвращается фокус, если им стала капсула.
             let mut last_other: isize = 0;
             loop {
+                #[cfg(test)]
+                if test_hooks::STOP.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
                 let (steps, step_ms) = if slide_watch.is_some() { (15, 16) } else { (5, 50) };
                 for _ in 0..steps {
                     std::thread::sleep(Duration::from_millis(step_ms));
@@ -693,4 +746,115 @@ pub fn spawn(band: isize, ctx: egui::Context) {
             }
         })
         .expect("spawn taskbar thread");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::os_tests::Hidden;
+
+    #[test]
+    fn styles_zorder_and_queries_on_own_window() {
+        let win = Hidden::new("taskbar-test window");
+        attach(win.0);
+        let ex = unsafe { GetWindowLongPtrW(win.0, GWL_EXSTYLE) };
+        assert!(ex & WS_EX_NOACTIVATE.0 as isize != 0 && ex & WS_EX_TOOLWINDOW.0 as isize != 0);
+        let style = unsafe { GetWindowLongPtrW(win.0, GWL_STYLE) };
+        assert_eq!(style & WS_CAPTION.0 as isize, 0, "заголовок снят");
+        // второй раз ничего не меняется
+        attach(win.0);
+        make_tool_window(0);
+        make_tool_window(win.raw());
+        assert!(is_own_tool_window(win.0));
+        // z-порядок: скрытое окно поднимаем на верх своего слоя — оно никого не перекрывает
+        raise(win.0);
+        let tray = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.unwrap_or_default();
+        let _ = covered_by(win.0, tray);
+        assert!(rect_of(win.0).is_some());
+        assert!(rect_of(HWND(std::ptr::null_mut())).is_none());
+        // курсор не внутри пустого прямоугольника и не на скрытой карточке
+        assert!(!cursor_on(RECT::default()));
+        assert!(!cursor_in_hold_area(RECT::default(), 0, 1.0));
+        let far = RECT { left: -40000, top: -40000, right: -39990, bottom: -39990 };
+        assert!(!cursor_in_hold_area(far, win.raw(), 1.0));
+        assert!(!cursor_in_hold_area(far, 0, 1.0));
+        let everywhere = RECT { left: -100000, top: -100000, right: 100000, bottom: 100000 };
+        assert!(cursor_in_hold_area(everywhere, 0, 1.5));
+        // опрос системы: только чтение
+        let _ = read_theme();
+        let _ = fullscreen_app();
+        let _ = autohide();
+        std::env::set_var("MHUD_DEBUG_CARD", "1");
+        debug_log("test");
+        std::env::remove_var("MHUD_DEBUG_CARD");
+        assert_eq!(taskbar_of(Some((1, 2))), 2);
+        assert_eq!(taskbar_of(None), 0);
+    }
+
+    #[test]
+    fn shared_state_and_ghost_bits() {
+        let _g = test_hooks::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_opts(Opts { enabled: true, position: "left".into(), offset: 4.0 });
+        set_content_size(0.0, -5.0);
+        assert_eq!(test_hooks::content(), (1.0, 1.0), "размер не меньше пикселя");
+        set_card(0);
+        assert_eq!(test_hooks::card(), 0);
+        set_menu_open(true);
+        set_menu_open(false);
+        set_ghost_badge(egui::vec2(12.0, 5000.0), 11.0);
+        let b = GHOST_BADGE.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((b >> 20, b >> 10 & 0x3ff, b & 0x3ff), (12, 0x3ff, 11), "значения зажаты в 10 бит");
+        test_hooks::set_ghost(true, false, true);
+        assert_eq!(ghost_input(), (true, false, true));
+        // опрос призрака: без плавающей капсулы — всё сброшено; со скрытым окном — курсор не над ним
+        let ctx = egui::Context::default();
+        set_ghost_watch(true);
+        poll_ghost(&ctx);
+        assert_eq!(ghost_input(), (false, false, false));
+        let win = crate::platform::os_tests::Hidden::new("ghost-test");
+        set_floating(win.raw());
+        poll_ghost(&ctx);
+        assert!(!ghost_input().0);
+        set_floating(0);
+        set_ghost_watch(false);
+        // настоящие ответы WinAPI (без подмены)
+        *test_hooks::HELD.lock().unwrap() = None;
+        *test_hooks::PRESSED.lock().unwrap() = None;
+        let _ = cursor_held();
+        let _ = cursor_held_over(0, 0);
+        let _ = cursor_held_over(win.raw(), 0);
+        let _ = mouse_pressed();
+        // без окна капсулы поток не запускается
+        spawn(0, ctx);
+    }
+
+    /// Поток размещения на скрытом окне-пустышке этого процесса: ~1,5 с, затем остановка.
+    /// Фокус он не трогает (карточки нет), окно-пустышка ложится в панель задач или прячется вместе с ней.
+    #[test]
+    fn placement_thread_on_a_dummy_window() {
+        let _g = test_hooks::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = state();
+        let win = crate::platform::os_tests::Hidden::new("taskbar-thread-test");
+        set_card(0);
+        set_opts(Opts { enabled: true, position: "tray".into(), offset: 8.0 });
+        set_content_size(40.0, 48.0);
+        test_hooks::STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+        let ctx = egui::Context::default();
+        spawn(win.raw(), ctx.clone());
+        // окно-пустышка принадлежит этому потоку: пока ждём, разбираем его сообщения, как поток интерфейса
+        let pump = crate::platform::os_tests::pump;
+        pump(1600);
+        let st = state();
+        set_opts(Opts { enabled: true, position: "left".into(), offset: 8.0 });
+        pump(600);
+        set_opts(Opts { enabled: false, position: "auto".into(), offset: 8.0 });
+        pump(600);
+        test_hooks::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+        pump(500);
+        assert!(st.found, "панель задач найдена");
+        assert!(st.thickness > 20.0 && st.scale >= 1.0);
+        drop(win);
+        test_hooks::set_state(saved);
+        test_hooks::STOP.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }

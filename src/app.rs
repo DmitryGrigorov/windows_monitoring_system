@@ -88,6 +88,11 @@ fn push<T>(v: &mut Vec<T>, x: T) {
 }
 
 impl History {
+    #[cfg(test)]
+    pub fn add_for_test(&mut self, m: &Metrics) {
+        self.add(m);
+    }
+
     fn add(&mut self, m: &Metrics) {
         push(&mut self.cpu, m.cpu.usage);
         push(&mut self.gpu, m.gpu.as_ref().map(|g| g.usage).unwrap_or(0.0));
@@ -517,12 +522,11 @@ impl App {
         }
         if self.cfg.notifications.enabled {
             let local = chrono::Local::now().naive_local();
-            for id in self.tasks.due(local, self.cfg.notifications.minutes_before) {
-                if let Some(t) = self.tasks.tasks.iter().find(|t| t.id == id) {
-                    let time = t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default();
-                    self.notices.push(Notice { kind: NoticeKind::Task(id), title: t.title.clone(), text: format!("{} {time}", i18n::t("Сегодня в")), at: Instant::now() });
-                    platform::chime();
-                }
+            let due = self.tasks.due(local, self.cfg.notifications.minutes_before);
+            for t in self.tasks.tasks.iter().filter(|t| due.contains(&t.id)) {
+                let time = t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default();
+                self.notices.push(Notice { kind: NoticeKind::Task(t.id), title: t.title.clone(), text: format!("{} {time}", i18n::t("Сегодня в")), at: Instant::now() });
+                platform::chime();
             }
         }
         if self.tasks != self.tasks_saved {
@@ -588,10 +592,7 @@ impl App {
                 ctx.request_repaint();
             }
         }
-        let task_of = |n: &Notice| match n.kind {
-            NoticeKind::Task(id) => Some(id),
-            _ => None,
-        };
+        let task_of = |n: &Notice| if let NoticeKind::Task(id) = n.kind { Some(id) } else { None };
         match action {
             Some(NoticeAction::Dismiss(i)) if i < self.notices.len() => {
                 self.notices.remove(i);
@@ -681,6 +682,22 @@ impl App {
             None => vec![],
         };
         for a in actions {
+            self.tray_action(a);
+        }
+        if self.open_settings.swap(false, Ordering::Relaxed) {
+            self.settings_open = true;
+        }
+    }
+
+    /// Всё, что держится в памяти, — на диск (выход из трея и `on_exit`).
+    fn save_all(&mut self) {
+        config::save(&self.cfg);
+        self.tasks.save();
+        self.pomo.save(chrono::Utc::now().timestamp_millis());
+    }
+
+    fn tray_action(&mut self, a: TrayAction) {
+        {
             match a {
                 TrayAction::Monitor => self.open_monitor(None),
                 TrayAction::Planner => self.open_planner(None),
@@ -705,15 +722,10 @@ impl App {
                 }
                 TrayAction::Quit => {
                     crate::journal::write("exit: tray quit");
-                    config::save(&self.cfg);
-                    self.tasks.save();
-                    self.pomo.save(chrono::Utc::now().timestamp_millis());
+                    self.save_all();
                     std::process::exit(0);
                 }
             }
-        }
-        if self.open_settings.swap(false, Ordering::Relaxed) {
-            self.settings_open = true;
         }
     }
 
@@ -925,20 +937,42 @@ impl App {
                 close = true;
             }
             let painter = ui.painter().clone();
-            painter.extend(scene.shapes.clone());
-            let resp = ui.interact(scene.pin, ui.scope_id().with("pin"), Sense::click()).on_hover_text(i18n::t(if pinned { "Открепить" } else { "Закрепить" }));
+            // сцена — от левого верхнего угла окна; у настоящего окна это (0,0), у встроенного (тесты) — нет
+            let origin = ui.max_rect().min;
+            let o = origin.to_vec2();
+            ui.allocate_rect(egui::Rect::from_min_size(origin, scene.size), Sense::hover());
+            painter.extend(scene.shapes.iter().cloned().map(|mut s| {
+                if o != egui::Vec2::ZERO {
+                    s.translate(o);
+                }
+                s
+            }));
+            let (pin_rect, open_rect) = (scene.pin.translate(o), scene.open.translate(o));
+            let pin_label = i18n::t(if pinned { "Открепить" } else { "Закрепить" });
+            let resp = ui.interact(pin_rect, ui.scope_id().with("pin"), Sense::click()).on_hover_text(&pin_label);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, pinned, &pin_label));
             if resp.hovered() {
-                painter.circle_filled(scene.pin.center(), 14.0, alpha(m3.on_surface, 0.08));
+                painter.circle_filled(pin_rect.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             toggle_pin = resp.clicked();
             let planner_card = matches!(kind, SensorId::Time | SensorId::Pomodoro);
-            let resp = ui.interact(scene.open, ui.scope_id().with("open"), Sense::click()).on_hover_text(i18n::t(if planner_card { "Открыть планировщик" } else { "Подробнее в Системном мониторе" }));
+            let open_label = i18n::t(if planner_card { "Открыть планировщик" } else { "Подробнее в Системном мониторе" });
+            let resp = ui.interact(open_rect, ui.scope_id().with("open"), Sense::click()).on_hover_text(&open_label);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &open_label));
             if resp.hovered() {
-                painter.circle_filled(scene.open.center(), 14.0, alpha(m3.on_surface, 0.08));
+                painter.circle_filled(open_rect.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             open_monitor = resp.clicked();
             for (k, (r, a)) in scene.actions.iter().enumerate() {
+                let r = &r.translate(o);
                 let resp = ui.interact(*r, ui.scope_id().with(("act", k)), Sense::click());
+                // кнопки нарисованы в сцене карточки — диктору их название
+                let name = match a {
+                    card::Action::PomoToggle => i18n::t("Старт / пауза"),
+                    card::Action::PomoSkip => i18n::t("Пропустить"),
+                    card::Action::PomoReset => i18n::t("Сброс"),
+                };
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 if resp.hovered() {
                     painter.rect_filled(*r, CornerRadius::same(16), alpha(m3.on_surface, 0.08));
                 }
@@ -1008,17 +1042,19 @@ impl App {
             }
         }
         painter.extend(scene.shapes.clone());
-        self.capsule_input(ctx, &scene, Origin::Taskbar, self.hwnd, true);
+        self.capsule_input(ctx, &scene, Origin::Taskbar, self.hwnd, true, ui.layer_id());
     }
 
     /// Щелчки, колесо и правая кнопка над капсулой — общие для капсулы в панели задач и плавающей.
     /// `click_ok` — можно ли считать отпускание кнопки щелчком (у плавающей это не конец перетаскивания).
-    fn capsule_input(&mut self, ctx: &egui::Context, scene: &view::Scene, origin: Origin, hwnd: isize, click_ok: bool) {
-        let hover = ctx.input(|i| i.pointer.hover_pos());
+    /// `layer` — слой капсулы: ввод над чужим слоем (окно, всплывающее меню поверх неё) — не её.
+    fn capsule_input(&mut self, ctx: &egui::Context, scene: &view::Scene, origin: Origin, hwnd: isize, click_ok: bool, layer: egui::LayerId) {
+        let ours = |p: egui::Pos2| ctx.layer_id_at(p).is_none_or(|l| l == layer);
+        let hover = ctx.input(|i| i.pointer.hover_pos()).filter(|p| ours(*p));
         // двойной щелчок по блоку датчика — его раздел в Системном мониторе (не общий список процессов)
         let double = ctx.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary));
         if double {
-            if let Some((_, id)) = ctx.input(|i| i.pointer.interact_pos()).and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
+            if let Some((_, id)) = ctx.input(|i| i.pointer.interact_pos()).filter(|p| ours(*p)).and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
                 let id = *id;
                 self.close_card("double click");
                 match id {
@@ -1040,7 +1076,7 @@ impl App {
         }
         // щелчок по блоку — его карточка; по кольцу Pomodoro — старт / пауза
         if click_ok && ctx.input(|i| i.pointer.primary_clicked()) {
-            let pos = ctx.input(|i| i.pointer.interact_pos());
+            let pos = ctx.input(|i| i.pointer.interact_pos()).filter(|p| ours(*p));
             if let Some((zone, id)) = pos.and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
                 let on_ring = *id == SensorId::Pomodoro && pos.is_some_and(|p| p.x < zone.min.x + 6.0 + view::POMO_RING + 3.0);
                 if on_ring {
@@ -1051,7 +1087,9 @@ impl App {
             }
         }
         // правый щелчок в любом месте капсулы — меню трея прямо здесь
-        if ctx.input(|i| i.pointer.secondary_clicked()) {
+        // `ours` берёт контекст сам — не вызывать его внутри `ctx.input` (вложенная блокировка)
+        let (secondary, at) = ctx.input(|i| (i.pointer.secondary_clicked(), i.pointer.interact_pos()));
+        if secondary && at.is_none_or(ours) {
             self.close_card("context menu");
             if let Some(tr) = &self.tray {
                 tr.popup(hwnd);
@@ -1175,6 +1213,9 @@ impl App {
             }));
             // значок «щелчки сквозь капсулу» в правом нижнем углу; нажатие на него — не перетаскивание
             let badge = pill.max - badge_off;
+            // для экранного диктора значок — переключатель с названием (щелчок обрабатывается ниже)
+            let badge_resp = ui.interact(egui::Rect::from_center_size(badge, egui::Vec2::splat(BADGE_R * 2.0)), ui.scope_id().with("badge"), Sense::hover());
+            badge_resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, through, i18n::t("Щелчки сквозь капсулу")));
             on_badge = ui.ctx().input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos())).is_some_and(|h| h.distance(badge) <= BADGE_R);
             // призрак — у капсулы, значок остаётся непрозрачным
             touch_badge(ui.painter(), badge, through, &m3, fg, on_badge);
@@ -1188,7 +1229,7 @@ impl App {
             // Ввод этого окна читается только здесь, внутри его кадра: снаружи `ctx.input` — уже ввод
             // капсулы в панели задач. Области блоков — в координатах окна.
             let moved = view::Scene { shapes: vec![], size, zones: scene.zones.iter().map(|(z, id)| (z.translate(shift), *id)).collect() };
-            self.capsule_input(ui.ctx(), &moved, Origin::Floating(rect), hwnd, !dragged && !on_badge);
+            self.capsule_input(ui.ctx(), &moved, Origin::Floating(rect), hwnd, !dragged && !on_badge, ui.layer_id());
         });
         if toggle {
             self.cfg.floating.click_through = !self.cfg.floating.click_through;
@@ -1221,6 +1262,71 @@ impl App {
     }
 }
 
+/// Окна, чей кадр тест «не создаёт» (как сбой OpenGL).
+#[cfg(test)]
+pub static SKIP_FOR_TEST: Mutex<Vec<ViewportId>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+impl App {
+    /// `App` без трея, потоков и окон: для тестов окон (настройки, монитор, планировщик) и логики.
+    /// Каналы потоков ведут в никуда; метрики кладёт сам тест (`set_metrics`).
+    pub fn for_test(cfg: AppConfig) -> Self {
+        fn sink<T: Send + 'static>() -> Sender<T> {
+            let (tx, rx) = channel();
+            std::mem::forget(rx);
+            tx
+        }
+        Self {
+            m3: M3::build(&cfg.theme.seed, true),
+            m3_key: String::new(),
+            fonts_family: cfg.taskbar.font.clone(),
+            saved: cfg.clone(),
+            cfg,
+            save_at: None,
+            shared: Arc::new(Mutex::new(Shared::default())),
+            tx: sink(),
+            top: Arc::new(Mutex::new(Top::default())),
+            procs_tx: sink(),
+            procs_want: None,
+            pm: Arc::new(Mutex::new(procman::Shared::default())),
+            pm_tx: sink(),
+            monitor: MonitorUi::default(),
+            monitor_open: false,
+            monitor_focus: false,
+            pomo_saved: pomodoro::State::default(),
+            pomo: pomodoro::Store::default(),
+            tasks_saved: tasks::Store::default(),
+            tasks: tasks::Store::default(),
+            planner: PlannerUi::default(),
+            planner_open: false,
+            planner_focus: false,
+            notices: vec![],
+            notify_hwnd: 0,
+            tray: None,
+            tray_lang: String::new(),
+            open_settings: Arc::new(AtomicBool::new(false)),
+            settings_open: false,
+            settings_tab: "taskbar".into(),
+            update_enabled: Arc::new(AtomicBool::new(false)),
+            update_tx: sink(),
+            update_notified: String::new(),
+            card: None,
+            hwnd: 0,
+            last_content: egui::Vec2::ZERO,
+            float_hwnd: 0,
+            float_drag: None,
+            float_tray: None,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn set_metrics(&self, m: Option<Metrics>, hist: History) {
+        let mut s = self.shared.lock().unwrap();
+        s.metrics = m;
+        s.hist = hist;
+    }
+}
+
 /// Окно-спутник (immediate viewport). Если Windows не дала создать окно или его OpenGL-контекст (во
 /// время игры, при сбросе видеодрайвера), eframe пропускает кадр, не вызывая `add`, а egui на это
 /// паникует — раньше от этого закрывалось всё приложение. Здесь окно просто пропускает кадр и
@@ -1241,6 +1347,10 @@ pub fn show_child<T>(ctx: &egui::Context, id: ViewportId, builder: ViewportBuild
                 drop(skips);
                 std::panic::panic_any(format!("test: {}", crate::journal::SKIPPED_VIEWPORT));
             }
+        }
+        #[cfg(test)]
+        if SKIP_FOR_TEST.lock().unwrap().contains(&id) {
+            std::panic::panic_any(format!("test: {}", crate::journal::SKIPPED_VIEWPORT));
         }
         ctx.show_viewport_immediate(id, builder, add)
     })) {
@@ -1341,8 +1451,668 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         crate::journal::write("on_exit: saving");
-        config::save(&self.cfg);
-        self.tasks.save();
-        self.pomo.save(chrono::Utc::now().timestamp_millis());
+        self.save_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::taskbar::test_hooks;
+    use crate::testkit;
+    use egui::Role;
+    use egui_kittest::kittest::Queryable;
+    use egui_kittest::Harness;
+
+    /// Капсула видна: панель задач внизу экрана 1920×1080, толщина 48.
+    fn visible_taskbar() {
+        test_hooks::set_state(taskbar::TaskbarState { found: true, visible: true, thickness: 48.0, ..Default::default() });
+        test_hooks::set_geometry([600, 1032, 1400, 1080], [0, 0, 1920, 1032]);
+        *test_hooks::HELD.lock().unwrap() = Some(true);
+        *test_hooks::PRESSED.lock().unwrap() = Some(false);
+        test_hooks::set_ghost(false, false, false);
+    }
+
+    /// Всё приложение в стенде: `logic` и `ui` вызываются как в eframe.
+    fn app_harness(setup: impl FnOnce(&mut App)) -> Harness<'static, App> {
+        let mut app = testkit::app();
+        let m = testkit::metrics();
+        app.set_metrics(Some(m.clone()), testkit::history(&m, 40));
+        setup(&mut app);
+        let mut h = Harness::builder()
+            .with_size([1920.0, 1080.0])
+            .with_max_steps(6)
+            // короткий шаг: два щелчка подряд в `double_click_at` укладываются в порог двойного щелчка
+            .with_step_dt(0.02)
+            .allow_missing_glyphs()
+            .with_context_setup(|ctx| ctx.set_fonts(crate::fonts::test_definitions()))
+            .build_eframe(move |_cc| app);
+        h.run_ok();
+        h
+    }
+
+    /// В стенде окна-спутники встроены в корневое окно и встают в его левый верхний угол — на капсулу.
+    /// В настоящем приложении это отдельные окна; здесь их отодвигаем ниже капсулы.
+    fn park(h: &mut Harness<'_, App>) {
+        let mut moved = false;
+        for name in ["card", "monitor", "planner", "settings", "notify", "floating"] {
+            let id = egui::Id::unique(ViewportId::from_hash_of(name));
+            if let Some(mut st) = egui::AreaState::load(&h.ctx, id) {
+                if st.left_top_pos().y < 80.0 {
+                    st.set_left_top_pos(egui::pos2(st.left_top_pos().x, 120.0));
+                    h.ctx.memory_mut(|m| m.areas_mut().set_state(egui::LayerId::new(egui::Order::Middle, id), st));
+                    moved = true;
+                }
+            }
+        }
+        if moved {
+            h.run_ok();
+        }
+    }
+
+    fn click_at(h: &mut Harness<'_, App>, pos: egui::Pos2, button: egui::PointerButton) {
+        park(h);
+        h.hover_at(pos);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run_ok();
+        // следующий щелчок — уже не второй щелчок двойного
+        h.run_steps(20);
+    }
+
+    /// Двойной щелчок: два щелчка в соседних кадрах.
+    fn double_click_at(h: &mut Harness<'_, App>, pos: egui::Pos2) {
+        park(h);
+        h.hover_at(pos);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            }
+            h.step();
+        }
+        h.run_ok();
+    }
+
+    fn zone(h: &Harness<'_, App>, id: SensorId) -> egui::Rect {
+        let tb = taskbar::state();
+        h.state().capsule_scene(&h.ctx, &tb, false).zones.into_iter().find(|z| z.1 == id).unwrap_or_else(|| panic!("нет блока {id:?}")).0
+    }
+
+    const WHEEL: egui::MouseWheelSource = egui::MouseWheelSource::Wheel;
+
+    fn guard() -> std::sync::MutexGuard<'static, ()> {
+        let g = test_hooks::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        visible_taskbar();
+        g
+    }
+
+    #[test]
+    fn capsule_reports_its_size_and_opens_cards() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|_| {});
+        let (w, hgt) = test_hooks::content();
+        assert!(w > 100.0 && hgt == 48.0, "размер содержимого ушёл потоку taskbar: {w}×{hgt}");
+        // щелчок по блоку — карточка, повторный — закрыть
+        let cpu = zone(&h, SensorId::Cpu);
+        click_at(&mut h, cpu.center(), egui::PointerButton::Primary);
+        assert_eq!(h.state().card.as_ref().map(|c| c.kind), Some(SensorId::Cpu));
+        assert!(h.query_by_label("Закрепить").is_some());
+        assert_eq!(h.state().procs_want, Some(By::Cpu), "карточке CPU нужен топ процессов");
+        // закрепить и снова открепить
+        h.get_by_role_and_label(Role::Switch, "Закрепить").click();
+        h.run_ok();
+        assert!(h.state().card.as_ref().unwrap().pinned);
+        h.get_by_role_and_label(Role::Switch, "Открепить").click();
+        h.run_ok();
+        click_at(&mut h, cpu.center(), egui::PointerButton::Primary);
+        assert!(h.state().card.is_none());
+        // с карточки на карточку
+        { let p = zone(&h, SensorId::Ram).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        { let p = zone(&h, SensorId::Gpu).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        assert_eq!(h.state().card.as_ref().map(|c| c.kind), Some(SensorId::Gpu));
+        // «подробнее» — раздел монитора, карточка закрывается
+        h.get_by_role_and_label(Role::Button, "Подробнее в Системном мониторе").click();
+        h.run_ok();
+        assert!(h.state().card.is_none() && h.state().monitor_open);
+        assert_eq!(h.state().cfg.monitor.tab, "gpu");
+        assert!(h.query_by_label("Системный монитор — Material HUD").is_some());
+        // карточка времени ведёт в календарь
+        { let p = zone(&h, SensorId::Time).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        h.get_by_role_and_label(Role::Button, "Открыть планировщик").click();
+        h.run_ok();
+        assert!(h.state().planner_open);
+        assert_eq!(h.state().cfg.planner_tab, "calendar");
+    }
+
+    #[test]
+    fn pomodoro_block_and_card() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|_| {});
+        let z = zone(&h, SensorId::Pomodoro);
+        // щелчок по кольцу — старт, по времени рядом — карточка
+        click_at(&mut h, egui::pos2(z.min.x + 10.0, z.center().y), egui::PointerButton::Primary);
+        assert!(h.state().pomo.state.running);
+        let d = h.state().pomo.state.duration;
+        h.hover_at(z.center());
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: WHEEL });
+        h.run_ok();
+        assert!(h.state().pomo.state.duration > d, "колесо вверх — плюс минуты");
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: WHEEL });
+        h.run_ok();
+        assert_eq!(h.state().pomo.state.duration, d);
+        click_at(&mut h, egui::pos2(z.max.x - 6.0, z.center().y), egui::PointerButton::Primary);
+        assert_eq!(h.state().card.as_ref().map(|c| c.kind), Some(SensorId::Pomodoro));
+        for label in ["Старт / пауза", "Пропустить", "Сброс"] {
+            h.get_by_role_and_label(Role::Button, label).click();
+            h.run_ok();
+        }
+        assert_eq!(h.state().pomo.state.phase, pomodoro::Phase::Idle);
+        h.get_by_role_and_label(Role::Button, "Открыть планировщик").click();
+        h.run_ok();
+        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
+    }
+
+    #[test]
+    fn wheel_and_double_click() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|_| {});
+        let time = zone(&h, SensorId::Time);
+        h.hover_at(time.center());
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: WHEEL });
+        h.run_ok();
+        assert_eq!(h.state().cfg.clocks.active_id, "z-moscow", "колесо на времени — следующий пояс");
+        // двойной щелчок по времени — календарь, по блоку датчика — его раздел монитора. Карточка
+        // времени уже открыта: первый щелчок её закрывает, а не открывает встроенное окно поверх капсулы.
+        click_at(&mut h, time.center(), egui::PointerButton::Primary);
+        assert_eq!(h.state().card.as_ref().map(|c| c.kind), Some(SensorId::Time));
+        park(&mut h);
+        double_click_at(&mut h, time.center());
+        assert!(h.state().planner_open);
+        assert_eq!(h.state().cfg.planner_tab, "calendar");
+        h.run_steps(20);
+        let net = zone(&h, SensorId::Net);
+        double_click_at(&mut h, net.center());
+        assert!(h.state().monitor_open);
+        assert_eq!(h.state().cfg.monitor.tab, "net");
+        // правый щелчок закрывает карточку (меню трея в тестах нет)
+        { let p = zone(&h, SensorId::Ram).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        { let p = zone(&h, SensorId::Ram).center(); click_at(&mut h, p, egui::PointerButton::Secondary); }
+        assert!(h.state().card.is_none());
+    }
+
+    #[test]
+    fn card_watchdog_closes_it() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|_| {});
+        let ram = zone(&h, SensorId::Ram);
+        let open = |h: &mut Harness<'_, App>| {
+            *test_hooks::HELD.lock().unwrap() = Some(true);
+            click_at(h, ram.center(), egui::PointerButton::Primary);
+            assert!(h.state().card.is_some());
+        };
+        // курсор ушёл — через 250 мс
+        open(&mut h);
+        *test_hooks::HELD.lock().unwrap() = Some(false);
+        h.run_ok();
+        std::thread::sleep(Duration::from_millis(300));
+        h.run_ok();
+        assert!(h.state().card.is_none(), "cursor left");
+        // закреплённая не закрывается, пока не щёлкнуть в стороне
+        open(&mut h);
+        h.state_mut().card.as_mut().unwrap().pinned = true;
+        *test_hooks::HELD.lock().unwrap() = Some(false);
+        std::thread::sleep(Duration::from_millis(300));
+        h.run_ok();
+        assert!(h.state().card.is_some());
+        *test_hooks::PRESSED.lock().unwrap() = Some(true);
+        h.run_ok();
+        assert!(h.state().card.is_none(), "click elsewhere");
+        *test_hooks::PRESSED.lock().unwrap() = Some(false);
+        // капсула скрылась
+        open(&mut h);
+        test_hooks::set_state(taskbar::TaskbarState { visible: false, ..taskbar::state() });
+        h.run_ok();
+        assert!(h.state().card.is_none(), "capsule hidden");
+        visible_taskbar();
+        // верхняя панель задач и узкая рабочая область — карточка всё равно на экране
+        test_hooks::set_state(taskbar::TaskbarState { visible: true, edge: taskbar::Edge::Top, scale: 1.5, ..taskbar::state() });
+        test_hooks::set_geometry([0, 0, 0, 0], [0, 0, 0, 0]);
+        open(&mut h);
+        h.run_ok();
+    }
+
+    #[test]
+    fn floating_capsule() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|a| {
+            a.cfg.floating.enabled = true;
+            a.cfg.floating.x = Some(99999.0);
+            a.cfg.floating.y = Some(10.0);
+        });
+        assert!(h.query_by_role_and_label(Role::Switch, "Щелчки сквозь капсулу").is_some());
+        // значок переключает щелчки насквозь
+        let badge = h.get_by_role_and_label(Role::Switch, "Щелчки сквозь капсулу").rect().center();
+        click_at(&mut h, badge, egui::PointerButton::Primary);
+        assert!(h.state().cfg.floating.click_through);
+        click_at(&mut h, badge, egui::PointerButton::Primary);
+        assert!(!h.state().cfg.floating.click_through);
+        // режимы призрака: курсор над капсулой, Ctrl
+        for (mode, over, ctrl) in [("ghost", true, false), ("fade", true, true), ("away", false, false), ("off", true, false)] {
+            h.state_mut().cfg.floating.ghost = mode.into();
+            test_hooks::set_ghost(over, ctrl, false);
+            h.run_ok();
+        }
+        h.state_mut().cfg.floating.click_through = true;
+        h.run_ok();
+        h.state_mut().cfg.floating.click_through = false;
+        test_hooks::set_ghost(false, false, false);
+        // перетаскивание: нажатие и отпускание без сдвига — не перетаскивание
+        let pill = h.get_by_role_and_label(Role::Switch, "Щелчки сквозь капсулу").rect().center() - egui::vec2(30.0, 0.0);
+        h.hover_at(pill);
+        h.event(egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_ok();
+        assert!(h.state().float_drag.is_some());
+        h.state_mut().float_drag = Some((egui::pos2(-10000.0, -10000.0), egui::pos2(300.0, 200.0), false));
+        h.run_ok();
+        assert!(h.state().float_drag.unwrap().2, "сдвиг больше 4 px — перетаскивание");
+        h.event(egui::Event::PointerButton { pos: pill, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_ok();
+        assert!(h.state().float_drag.is_none());
+        assert!(h.state().cfg.floating.x.is_some(), "место запомнено");
+        // карточка из плавающей капсулы: строка и столбик, стороны
+        for (vertical, side) in [(false, "auto"), (true, "auto"), (true, "left"), (true, "right")] {
+            h.state_mut().cfg.floating.vertical = vertical;
+            h.state_mut().cfg.floating.card_side = side.into();
+            h.state_mut().close_card("test");
+            h.state_mut().toggle_card(SensorId::Cpu, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 40.0)), Origin::Floating(egui::Rect::from_min_size(egui::pos2(500.0, 5.0), egui::vec2(80.0, 300.0))));
+            h.run_ok();
+        }
+        // полноэкранное приложение прячет капсулу и её карточку
+        h.state_mut().float_hwnd = 1;
+        test_hooks::set_state(taskbar::TaskbarState { fullscreen: true, ..taskbar::state() });
+        h.run_ok();
+        assert!(h.state().card.is_none() && h.state().float_hwnd == 0);
+    }
+
+    #[test]
+    fn notices_and_their_buttons() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let _u = update::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::platform::SIDE_EFFECTS.lock().unwrap().clear();
+        // состояние проверки обновлений глобальное: начинаем с чистого
+        update::set_for_test(|s| *s = update::UpdateState { current: s.current.clone(), ..Default::default() });
+        let today = chrono::Local::now();
+        let soon = today + chrono::Duration::minutes(5);
+        let mut h = app_harness(|a| {
+            a.tasks.add(soon.date_naive(), &format!("Созвон {}", soon.format("%H:%M")));
+            a.tasks.add(soon.date_naive(), &format!("Обед {}", soon.format("%H:%M")));
+            a.started = Instant::now() - Duration::from_secs(60);
+            a.set_metrics(Some(Metrics::default()), History::default());
+        });
+        // напоминания о задачах и подсказка про датчики
+        assert!(h.state().notices.iter().any(|n| n.kind == NoticeKind::Sensors));
+        assert!(h.state().cfg.system.sensors_hint_shown);
+        assert_eq!(h.state().notices.iter().filter(|n| matches!(n.kind, NoticeKind::Task(_))).count(), 2);
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e == "chime"));
+        h.get_all_by_role_and_label(Role::Button, "Готово").next().unwrap().click();
+        h.run_ok();
+        assert!(h.state().tasks.tasks.iter().any(|t| t.done));
+        h.get_by_role_and_label(Role::Button, "Отложить на 10 минут").click();
+        h.run_ok();
+        assert!(h.state().tasks.tasks.iter().any(|t| t.snooze_until.is_some()));
+        h.get_by_role_and_label(Role::Button, "Скачать LibreHardwareMonitor").click();
+        h.run_ok();
+        assert!(h.state().settings_open && h.state().settings_tab == "sources");
+        // новая версия: карточка один раз
+        update::set_for_test(|s| {
+            s.latest = Some("9.9.9".into());
+            s.newer = true;
+            s.notes = Some(String::new());
+            s.url = Some("https://github.com/DmitryGrigorov/windows_monitoring_system/releases/tag/v9.9.9".into());
+        });
+        h.run_ok();
+        h.run_ok();
+        assert_eq!(h.state().notices.iter().filter(|n| matches!(n.kind, NoticeKind::Update(_))).count(), 1, "{:?} {:?}", h.state().notices, update::state());
+        assert!(h.state().notices.iter().any(|n| n.text.starts_with("Сейчас установлена")));
+        h.get_by_role_and_label(Role::Button, "Что нового").click();
+        h.run_ok();
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains("v9.9.9")));
+        h.state_mut().update_notified.clear();
+        h.run_ok();
+        h.get_by_role_and_label(Role::Button, "Пропустить версию").click();
+        h.run_ok();
+        assert_eq!(h.state().cfg.system.updates.skipped, "9.9.9");
+        // Pomodoro: конец фазы — сообщение, звук; больше четырёх карточек не бывает
+        for _ in 0..6 {
+            h.state_mut().notices.push(Notice { kind: NoticeKind::Task(0), title: "x".into(), text: "y".into(), at: Instant::now() });
+        }
+        h.state_mut().pomo.state = pomodoro::State { phase: pomodoro::Phase::Work, running: true, started_at: 0, accumulated: 0, duration: 60_000, completed_in_set: 0 };
+        h.run_ok();
+        assert!(h.state().notices.len() <= 4);
+        assert!(h.state().notices.iter().any(|n| n.kind == NoticeKind::Pomo));
+        h.state_mut().cfg.pomodoro.sound = false;
+        h.state_mut().pomo.state = pomodoro::State { phase: pomodoro::Phase::Short, running: true, started_at: 0, accumulated: 0, duration: 60_000, completed_in_set: 0 };
+        h.run_ok();
+        while !h.state().notices.is_empty() {
+            h.get_all_by_role_and_label(Role::Button, "Закрыть").next().unwrap().click();
+            h.run_ok();
+        }
+        update::set_for_test(|s| {
+            s.latest = None;
+            s.newer = false;
+        });
+    }
+
+    #[test]
+    fn windows_open_and_settings_apply() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|a| a.cfg.system.interval_ms = 2000);
+        // второй запуск приложения просит открыть настройки
+        h.state().open_settings.store(true, Ordering::Relaxed);
+        h.run_ok();
+        assert!(h.state().settings_open);
+        assert!(h.query_by_label("Настройки Material HUD").is_some());
+        // окна открываются повторно — выводятся вперёд
+        h.state_mut().open_monitor(Some("ram"));
+        h.state_mut().open_monitor(None);
+        h.state_mut().open_planner(Some("zones"));
+        h.state_mut().open_planner(None);
+        h.run_ok();
+        assert!(!h.state().monitor_focus && !h.state().planner_focus);
+        assert_eq!(h.state().procs_want, Some(By::Memory), "страница памяти заказывает топ");
+        // смена темы, шрифта, языка, периода — рассылка и сохранение через 400 мс
+        h.state_mut().cfg.theme.seed = "#009688".into();
+        h.state_mut().cfg.system.interval_ms = 500;
+        h.state_mut().cfg.system.language = "en".into();
+        h.run_ok();
+        assert!(h.state().save_at.is_some());
+        assert_eq!(h.state().m3.primary, M3::build("#009688", true).primary);
+        std::thread::sleep(Duration::from_millis(450));
+        h.run_ok();
+        assert!(h.state().save_at.is_none());
+        assert_eq!(config::load().theme.seed, "#009688");
+        i18n::set_lang("ru");
+        h.state_mut().cfg.system.language = "ru".into();
+        h.state_mut().cfg.taskbar.font = "Segoe UI".into();
+        h.state_mut().fonts_family = "другой".into();
+        h.run_ok();
+        assert_eq!(h.state().fonts_family, "Segoe UI");
+        // подложка капсулы, когда панель уехала, а курсор на капсуле
+        test_hooks::set_state(taskbar::TaskbarState { held: true, light: true, ..taskbar::state() });
+        h.run_ok();
+        // плавающую капсулу включили — пункт трея (без трея ничего не делает)
+        h.state_mut().cfg.floating.enabled = true;
+        h.run_ok();
+        assert_eq!(h.state().float_tray, Some(true));
+        h.state_mut().sync_tray_autostart();
+        h.state().check_update_now();
+        // выход: всё сохраняется
+        let mut app = testkit::app();
+        app.cfg.taskbar.font_size = 15.0;
+        <App as eframe::App>::on_exit(&mut app, None);
+        assert_eq!(config::load().taskbar.font_size, 15.0);
+    }
+
+    #[test]
+    fn logic_refuses_to_close_and_debug_switches() {
+        let _t = guard();
+        let mut h = app_harness(|_| {});
+        h.event(egui::Event::WindowFocused(true));
+        h.ctx.send_viewport_cmd(ViewportCommand::Close);
+        h.run_ok();
+        // переменные отладки: печать в stderr и остановка eframe
+        std::env::set_var("MHUD_DEBUG_REPAINT", "1");
+        std::env::set_var("MHUD_DEBUG_CARD", "1");
+        std::env::set_var("MHUD_TEST_EXIT_AFTER", "0");
+        let cpu = zone(&h, SensorId::Cpu).center();
+        click_at(&mut h, cpu, egui::PointerButton::Primary);
+        std::env::remove_var("MHUD_TEST_EXIT_AFTER");
+        std::env::remove_var("MHUD_DEBUG_REPAINT");
+        std::env::remove_var("MHUD_DEBUG_CARD");
+        let _p = crate::journal::PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("MHUD_TEST_PANIC_AFTER", "0");
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.run_ok()));
+        std::env::remove_var("MHUD_TEST_PANIC_AFTER");
+        assert!(r.is_err(), "тестовая паника");
+    }
+
+    #[test]
+    fn tray_actions() {
+        let _t = guard();
+        let _u = update::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::platform::SIDE_EFFECTS.lock().unwrap().clear();
+        let mut app = testkit::app();
+        app.tray_action(TrayAction::Monitor);
+        app.tray_action(TrayAction::Planner);
+        assert!(app.monitor_open && app.planner_open);
+        app.tray_action(TrayAction::Settings);
+        assert!(app.settings_open);
+        app.tray_action(TrayAction::Floating);
+        assert!(app.cfg.floating.enabled);
+        // обновления: новой версии нет — проверить сейчас и показать раздел «Система»
+        update::set_for_test(|s| s.newer = false);
+        app.settings_open = false;
+        app.tray_action(TrayAction::Update);
+        assert!(app.settings_open && app.settings_tab == "system");
+        update::set_for_test(|s| {
+            s.newer = true;
+            s.url = Some("https://github.com/DmitryGrigorov/windows_monitoring_system/releases/tag/v1".into());
+        });
+        app.tray_action(TrayAction::Update);
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.ends_with("/v1")));
+        update::set_for_test(|s| s.newer = false);
+        // автозапуск — в тестовом ключе реестра
+        let before = platform::autostart_enabled();
+        app.tray_action(TrayAction::Autostart);
+        assert_ne!(platform::autostart_enabled(), before);
+        app.tray_action(TrayAction::Autostart);
+        assert_eq!(platform::autostart_enabled(), before);
+        app.handle_tray();
+    }
+
+    /// Настоящий `App::new` из контекста стенда: потоки, значок в трее, конфиг из тестовой папки.
+    /// Окна у стенда нет — поток панели задач не запускается.
+    #[test]
+    fn app_new_starts_from_command_line_options() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let h = Harness::builder()
+            .with_size([800.0, 200.0])
+            .allow_missing_glyphs()
+            .build_eframe(|cc| App::new(cc, Some(Some("look".into())), Some(Some("ram".into())), "game".into(), Some(Some("zones".into()))));
+        let app = h.state();
+        assert!(app.settings_open && app.monitor_open && app.planner_open);
+        assert_eq!((app.settings_tab.as_str(), app.cfg.monitor.tab.as_str(), app.cfg.planner_tab.as_str()), ("look", "ram", "zones"));
+        assert_eq!(app.hwnd, 0);
+        drop(h);
+        let h = Harness::builder().with_size([800.0, 200.0]).allow_missing_glyphs().build_eframe(|cc| App::new(cc, None, None, String::new(), None));
+        assert!(!h.state().settings_open && h.state().settings_tab == "taskbar");
+    }
+
+    /// Окна-спутники находятся по заголовку: в стенде это скрытые окна этого процесса с теми же заголовками.
+    #[test]
+    fn found_windows_cards_from_floating_capsule_and_close_requests() {
+        use crate::platform::os_tests::Hidden;
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let (card_win, float_win, notify_win) = (Hidden::new(CARD_TITLE), Hidden::new(FLOAT_TITLE), Hidden::new(planner::NOTIFY_TITLE));
+        let mut h = app_harness(|a| {
+            a.cfg.floating.enabled = true;
+            a.cfg.floating.y = Some(5000.0);
+            a.cfg.floating.x = Some(100.0);
+            a.started = Instant::now() - Duration::from_secs(60);
+            a.notices.push(Notice { kind: NoticeKind::Pomo, title: "t".into(), text: "x".into(), at: Instant::now() });
+        });
+        assert_eq!(h.state().float_hwnd, float_win.raw());
+        assert_eq!(h.state().notify_hwnd, notify_win.raw());
+        // источник датчиков есть — подсказка больше не нужна
+        assert!(h.state().cfg.system.sensors_hint_shown);
+        // карточка из капсулы в панели: окно найдено и отдано потоку taskbar
+        { let p = zone(&h, SensorId::Cpu).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        assert_eq!(h.state().card.as_ref().map(|c| c.hwnd), Some(card_win.raw()));
+        assert_eq!(test_hooks::card(), card_win.raw());
+        // топ процессов приходит — карточка ставит его в спокойный порядок, каждое пятое — заново
+        for seq in 1..=6 {
+            {
+                let mut top = h.state().top.lock().unwrap();
+                top.seq = seq;
+                top.by = Some(By::Cpu);
+                top.list = vec![crate::metrics::model::ProcessInfo { pid: 1, name: "a.exe".into(), cpu: seq as f32, memory: 1 }];
+            }
+            h.run_ok();
+        }
+        assert_eq!(h.state().card.as_ref().unwrap().rows.len(), 1);
+        // карточка памяти — топ по памяти
+        { let p = zone(&h, SensorId::Ram).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        {
+            let mut top = h.state().top.lock().unwrap();
+            top.seq = 99;
+            top.by = Some(By::Memory);
+            top.list = vec![crate::metrics::model::ProcessInfo { pid: 1, name: "a.exe".into(), cpu: 1.0, memory: 1 << 30 }];
+        }
+        h.run_ok();
+        assert_eq!(h.state().card.as_ref().map(|c| c.rows.len()), Some(1));
+        // столбик у нижнего края экрана поднимается целиком на экран
+        h.state_mut().cfg.floating.vertical = true;
+        h.state_mut().cfg.floating.y = Some(900.0);
+        h.run_ok();
+        // колесо над блоком, у которого колесу дела нет
+        h.hover_at(zone(&h, SensorId::Ram).center());
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: WHEEL });
+        h.run_ok();
+        // карточки плавающей капсулы: строка (над / под ней), столбик (стороны)
+        for (vertical, side, y) in [(false, "auto", 500.0), (false, "auto", 0.0), (true, "auto", 300.0), (true, "auto", 300.0), (true, "left", 300.0), (true, "right", 300.0)] {
+            h.state_mut().cfg.floating.vertical = vertical;
+            h.state_mut().cfg.floating.card_side = side.into();
+            h.state_mut().close_card("test");
+            let x = if side == "auto" && vertical && h.state().card.is_none() { 1850.0 } else { 300.0 };
+            h.state_mut().toggle_card(SensorId::Ram, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 40.0)), Origin::Floating(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(80.0, 60.0))));
+            h.run_ok();
+        }
+        // плавающая капсула выключена, пока открыта её карточка
+        h.state_mut().cfg.floating.enabled = false;
+        h.run_ok();
+        assert!(h.state().card.is_none() && h.state().float_hwnd == 0);
+        // двойной щелчок по Pomodoro — его вкладка планировщика
+        let pz = zone(&h, SensorId::Pomodoro);
+        double_click_at(&mut h, egui::pos2(pz.max.x - 4.0, pz.center().y));
+        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
+        // крестик: окна закрываются, капсулу закрыть нельзя
+        h.state_mut().settings_open = true;
+        h.state_mut().monitor_open = true;
+        { let p = zone(&h, SensorId::Gpu).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
+        testkit::request_close(&mut h);
+        h.run_ok();
+        assert!(!h.state().settings_open && !h.state().monitor_open && !h.state().planner_open);
+        assert!(h.state().card.is_none(), "window closed");
+        drop((card_win, float_win, notify_win));
+    }
+
+    /// Настоящий `App` с настоящим значком в трее: пункты трея следуют настройкам.
+    #[test]
+    fn tray_follows_settings() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let _u = update::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::platform::TEST_INSTANCE.with(|s| *s.borrow_mut() = Some(format!(".tray-{}", std::process::id())));
+        let mut h = Harness::builder().with_size([800.0, 200.0]).allow_missing_glyphs().build_eframe(|cc| App::new(cc, None, None, String::new(), None));
+        if h.state().tray.is_none() {
+            return;
+        }
+        // второй запуск приложения просит показать настройки
+        assert!(!platform::claim_single_instance() || !platform::claim_single_instance());
+        let t = Instant::now();
+        while !h.state().settings_open && t.elapsed() < Duration::from_secs(5) {
+            h.run_ok();
+        }
+        assert!(h.state().settings_open);
+        h.state().sync_tray_autostart();
+        h.state_mut().tray_action(TrayAction::Autostart);
+        h.state_mut().tray_action(TrayAction::Autostart);
+        h.state_mut().cfg.system.language = "en".into();
+        h.state_mut().cfg.floating.enabled = true;
+        update::set_for_test(|s| {
+            s.latest = Some("9.9.9".into());
+            s.newer = true;
+        });
+        h.run_ok();
+        update::set_for_test(|s| *s = update::UpdateState { current: s.current.clone(), ..Default::default() });
+        h.state_mut().cfg.system.language = "ru".into();
+        h.run_ok();
+        i18n::set_lang("ru");
+    }
+
+    #[test]
+    fn skipped_viewport_frame_is_survived() {
+        let _p = crate::journal::PANIC_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let ctx = egui::Context::default();
+        let id = ViewportId::from_hash_of("skip-test");
+        SKIP_FOR_TEST.lock().unwrap().push(id);
+        let mut called = false;
+        ctx.run_ui(Default::default(), |ui| {
+            let r = show_child(ui.ctx(), id, ViewportBuilder::default(), |_, _| called = true);
+            assert!(r.is_none());
+        })
+        .textures_delta
+        .clear();
+        assert!(!called);
+        SKIP_FOR_TEST.lock().unwrap().retain(|x| *x != id);
+        // чужая паника не глотается
+        let r = std::panic::catch_unwind(|| {
+            let ctx = egui::Context::default();
+            ctx.run_ui(Default::default(), |ui| {
+                show_child(ui.ctx(), ViewportId::from_hash_of("boom"), ViewportBuilder::default(), |_, _| panic!("boom"));
+            })
+            .textures_delta
+            .clear();
+        });
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn helpers() {
+        assert_eq!(tab_of(SensorId::Disk), "disk");
+        assert_eq!(tab_of(SensorId::Power), "power");
+        assert_eq!(tab_of(SensorId::Cpu), "cpu");
+        assert_eq!(tab_of(SensorId::Time), "processes");
+        assert_eq!(top_by(SensorId::Net), None);
+        let (pill, off) = floating_pill(egui::vec2(100.0, 44.0), true);
+        assert_eq!((pill, off), (egui::vec2(100.0, 62.0), egui::vec2(13.0, 13.0)));
+        let app = testkit::app();
+        assert_eq!(<App as eframe::App>::clear_color(&app, &egui::Visuals::dark()), [0.0; 4]);
+        let mut h = History::default();
+        let mut m = testkit::metrics();
+        for _ in 0..HISTORY + 5 {
+            h.add(&m);
+        }
+        assert_eq!(h.cpu.len(), HISTORY);
+        m.memory.pressure_level = "critical";
+        m.power.system_w = None;
+        h.add(&m);
+        assert_eq!(*h.pressure_level.last().unwrap(), 2);
+    }
+
+    /// Поток метрик: замер, смена периода, остановка.
+    #[test]
+    fn metrics_worker_thread() {
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let tx = spawn_worker(egui::Context::default(), shared.clone(), 300);
+        let t = Instant::now();
+        while shared.lock().unwrap().metrics.is_none() {
+            assert!(t.elapsed() < Duration::from_secs(20), "нет замера");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        tx.send(Cmd::Interval(250)).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(shared.lock().unwrap().hist.cpu.len() >= 2);
+        drop(tx);
     }
 }

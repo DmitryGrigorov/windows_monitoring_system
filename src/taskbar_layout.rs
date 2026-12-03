@@ -150,6 +150,25 @@ pub fn place(l: &Layout, lo: i32, hi: i32, len: i32, margin: i32, prefer_left: b
 mod tests {
     use super::*;
 
+    #[test]
+    fn items_and_live_scan() {
+        assert!(is_item("StartButton", ""));
+        assert!(is_item("", "Taskbar.TaskListButtonAutomationPeer"));
+        assert!(is_item("", "SystemTray.NormalButton"));
+        assert!(!is_item("Clock", "TextBlock"));
+        // UI Automation панели задач этой машины — только чтение
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if let Ok(uia) = unsafe { CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) } {
+            if let Some(l) = scan(&uia) {
+                assert!(l.ok && !l.busy.is_empty());
+                assert!(l.busy.windows(2).all(|w| w[0].1 < w[1].0), "участки слиты и упорядочены");
+            }
+        }
+        let _ = current();
+    }
+
     fn layout(busy: &[(i32, i32)]) -> Layout {
         Layout { busy: busy.to_vec(), tray: busy.last().copied(), start: None, ok: true }
     }

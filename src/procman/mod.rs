@@ -513,6 +513,36 @@ mod tests {
         assert!(kids.iter().all(|k| !alive.contains_key(k)), "descendants are gone");
     }
 
+    /// Поток выполняет команды интерфейса и обновляет таблицу, пока список на экране.
+    #[test]
+    fn thread_lists_and_acts_on_a_child() {
+        let mut child = dummy();
+        let pid = child.id();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let tx = spawn(egui::Context::default(), shared.clone());
+        let wait = |what: &str, ok: &dyn Fn(&Shared) -> bool| {
+            let t = Instant::now();
+            while !ok(&shared.lock().unwrap()) {
+                assert!(t.elapsed() < Duration::from_secs(15), "не дождались: {what}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        // действие до показа списка тоже работает (таблица создаётся по требованию)
+        tx.send(Cmd::Priority(vec![pid], "high".into())).unwrap();
+        wait("приоритет", &|s| s.errors_seq == 1);
+        assert!(shared.lock().unwrap().errors.is_empty());
+        tx.send(Cmd::Watch(Some(500))).unwrap();
+        wait("таблица", &|s| s.list.rows.iter().any(|r| r.pid == pid && r.priority == Some("high")));
+        tx.send(Cmd::Priority(vec![pid], "nonsense".into())).unwrap();
+        wait("ошибка", &|s| s.errors_seq == 2 && s.errors.len() == 1);
+        tx.send(Cmd::Kill(vec![pid], "terminate".into())).unwrap();
+        wait("завершение", &|s| s.errors_seq == 3);
+        assert!(child.wait().is_ok());
+        wait("процесс ушёл", &|s| !s.list.rows.iter().any(|r| r.pid == pid));
+        tx.send(Cmd::Watch(None)).unwrap();
+        drop(tx);
+    }
+
     #[test]
     fn vram_instance_names() {
         assert_eq!(vram_instance_pid("pid_12345_luid_0x00000000_0x0000E6F4_phys_0"), Some(12345));

@@ -1,4 +1,4 @@
-//! Форматирование значений капсулы: скорости, гигабайты, время, дата, код часового пояса.
+﻿//! Форматирование значений капсулы: скорости, гигабайты, время, дата, код часового пояса.
 use crate::i18n::{is_en, t};
 use chrono::{DateTime, Datelike, Local, Offset, Timelike};
 
@@ -18,9 +18,15 @@ pub fn speed(bps: f64) -> String {
     format!("{n}{NBSP}{unit}")
 }
 
+/// Самая длинная скорость — по ней капсула резервирует ширину.
+pub const SPEED_WIDEST: f64 = 999.9 * MB;
+
 /// Число и единица отдельно (узкий столбик плавающей капсулы ставит их друг под другом).
+/// От 1000 МБ/с — гигабайты: NVMe на 3 ГБ/с иначе давал «3072.0 МБ/с» и раздвигал блок.
 pub fn speed_parts(bps: f64) -> (String, String) {
-    if bps >= MB {
+    if bps >= 1000.0 * MB {
+        (format!("{:.1}", bps / GB), t("ГБ/с"))
+    } else if bps >= MB {
         (format!("{:.1}", bps / MB), t("МБ/с"))
     } else if bps >= 1024.0 {
         (format!("{:.0}", bps / 1024.0), t("КБ/с"))
@@ -232,5 +238,72 @@ mod tests {
         assert_eq!(temp(Some(54.6)), "55°");
         assert_eq!(temp(None), "—°");
         assert_eq!(gb(14_066_253_824, 1), "13.1");
+    }
+
+    #[test]
+    fn speed_unit_boundaries() {
+        let _lang = crate::i18n::lock_lang("ru");
+        assert_eq!(speed_parts(1023.0), ("1023".into(), "Б/с".into()));
+        assert_eq!(speed_parts(1024.0), ("1".into(), "КБ/с".into()));
+        assert_eq!(speed_parts(MB), ("1.0".into(), "МБ/с".into()));
+        assert_eq!(speed_parts(SPEED_WIDEST), ("999.9".into(), "МБ/с".into()));
+        assert_eq!(speed_parts(1000.0 * MB), ("1.0".into(), "ГБ/с".into()));
+        assert_eq!(speed_parts(3.5 * GB), ("3.5".into(), "ГБ/с".into()));
+        // отрицательное (сбой счётчика) — ноль, а не «-3»
+        assert_eq!(speed_parts(-3.0).0, "0");
+    }
+
+    #[test]
+    fn clock_pm_with_seconds() {
+        let d = Local.with_ymd_and_hms(2026, 11, 29, 13, 4, 5).unwrap();
+        assert_eq!(time_text(&d, true, true), "1:04:05\u{a0}PM");
+        let noon = Local.with_ymd_and_hms(2026, 11, 29, 12, 0, 0).unwrap();
+        assert_eq!(time_text(&noon, true, false), "12:00\u{a0}PM");
+    }
+
+    #[test]
+    fn dates_in_both_languages() {
+        let d = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        {
+            let _lang = crate::i18n::lock_lang("ru");
+            assert_eq!(date_text(&d, false), "вс, 29\u{a0}нояб.");
+            assert_eq!(date_text(&d, true), "вс, 29");
+            assert_eq!(long_date(&d), "Воскресенье, 29 ноября");
+            assert_eq!(month_title(2026, 4), "Май 2026");
+            assert_eq!(weekdays_short()[0], "пн");
+        }
+        let _lang = crate::i18n::lock_lang("en");
+        assert_eq!(date_text(&d, false), "Sun, Nov 29");
+        assert_eq!(date_text(&d, true), "Sun, 29");
+        assert_eq!(long_date(&d), "Sunday, November 29");
+        assert_eq!(month_title(2026, 4), "May 2026");
+        assert_eq!(weekdays_short()[6], "Sun");
+    }
+
+    #[test]
+    fn sizes_and_optional_values() {
+        let _lang = crate::i18n::lock_lang("en");
+        assert_eq!(bytes(1.25 * GB), "1.25\u{a0}GB");
+        assert_eq!(bytes(340.0 * MB), "340\u{a0}MB");
+        assert_eq!(bytes(12.34 * MB), "12.3\u{a0}MB");
+        assert_eq!(bytes(2048.0), "2\u{a0}KB");
+        assert_eq!(opt(Some(3.14159), 2, " GHz"), "3.14 GHz");
+        assert_eq!(opt(Some(f32::NAN), 0, "W"), "—");
+        assert_eq!(opt(None, 0, "W"), "—");
+        assert_eq!(temp_c(Some(54.6)), "55°C");
+        // 0 и 1 — датчик молчит, а не мороз
+        assert_eq!(temp_c(Some(0.0)), "—");
+        assert_eq!(temp(Some(1.0)), "—°");
+    }
+
+    #[test]
+    fn fans_and_uptime() {
+        let _lang = crate::i18n::lock_lang("ru");
+        assert_eq!(fan_text(Some(1350.0), Some(40.0)), "1350\u{a0}об/мин");
+        assert_eq!(fan_text(Some(0.0), None), "стоит (тихий режим)");
+        assert_eq!(fan_text(None, Some(40.4)), "40%");
+        assert_eq!(fan_text(None, None), "—");
+        assert_eq!(uptime(3 * 86400 + 4 * 3600 + 5 * 60 + 6), "3\u{a0}д 04:05:06");
+        assert_eq!(uptime(59), "00:00:59");
     }
 }

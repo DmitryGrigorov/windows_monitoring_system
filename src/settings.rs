@@ -101,13 +101,25 @@ fn section(ui: &mut Ui, m: &M3, glyph: char, title: &str, subtitle: Option<&str>
     ui.add_space(14.0);
 }
 
+const ROW_LABEL: &str = "settings-row-label";
+
+/// Подписать элемент управления строкой `row`, в которой он стоит (для экранного диктора).
+fn labelled(ui: &Ui, resp: egui::Response) -> egui::Response {
+    match ui.ctx().data(|d| d.get_temp::<egui::Id>(egui::Id::unique(ROW_LABEL))) {
+        Some(id) => resp.labelled_by(id),
+        None => resp,
+    }
+}
+
 /// Строка настройки: подпись и пояснение слева, элемент управления справа.
 fn row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         let w = ui.available_width();
         ui.allocate_ui_with_layout(vec2(w * 0.55, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(t(label)).size(14.0));
+            let id = ui.label(RichText::new(t(label)).size(14.0)).id;
+            // элемент справа подписывается этой строкой (`labelled`)
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(ROW_LABEL), id));
             if let Some(h) = hint {
                 ui.label(RichText::new(t(h)).size(12.0).color(m.on_surface_variant));
             }
@@ -116,13 +128,14 @@ fn row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, control: impl FnOnc
     });
 }
 
-/// Переключатель M3.
-fn switch(ui: &mut Ui, m: &M3, on: &mut bool, enabled: bool) -> egui::Response {
+/// Переключатель M3. `label` — его имя для экранного диктора (сам он нарисован фигурами).
+fn switch(ui: &mut Ui, m: &M3, on: &mut bool, enabled: bool, label: &str) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(48.0, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, *on, label));
     let k = ui.ctx().animate_bool(resp.id, *on);
     let mut p = ui.painter().clone();
     if !enabled {
@@ -143,7 +156,7 @@ fn switch_row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, on: &mut boo
 fn switch_row_if(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, on: &mut bool, enabled: bool) -> bool {
     let mut changed = false;
     row(ui, m, label, hint, |ui| {
-        changed = switch(ui, m, on, enabled).changed();
+        changed = switch(ui, m, on, enabled, &t(label)).changed();
     });
     changed
 }
@@ -181,18 +194,21 @@ fn slider_row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, v: &mut f32,
     ui.add_enabled_ui(enabled, |ui| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t(label)).size(14.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let value = if v.fract().abs() > 0.01 { format!("{v:.1}") } else { format!("{}", *v as i64) };
-                    ui.label(bold(format!("{value}{unit}"), 13.5).color(m.primary));
-                });
-            });
+            let name = ui
+                .horizontal(|ui| {
+                    let id = ui.label(RichText::new(t(label)).size(14.0)).id;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let value = if v.fract().abs() > 0.01 { format!("{v:.1}") } else { format!("{}", *v as i64) };
+                        ui.label(bold(format!("{value}{unit}"), 13.5).color(m.primary));
+                    });
+                    id
+                })
+                .inner;
             if let Some(h) = hint {
                 ui.label(RichText::new(t(h)).size(12.0).color(m.on_surface_variant));
             }
             ui.spacing_mut().slider_width = ui.available_width();
-            ui.add(Slider::new(v, range).step_by(step).show_value(false));
+            ui.add(Slider::new(v, range).step_by(step).show_value(false)).labelled_by(name);
         });
     });
 }
@@ -203,7 +219,10 @@ fn caption(ui: &mut Ui, m: &M3, text: &str) {
 
 fn icon_button(ui: &mut Ui, glyph: char, tip: &str, enabled: bool) -> bool {
     let b = Button::new(RichText::new(glyph.to_string()).family(fonts::icons())).frame(false);
-    ui.add_enabled(enabled, b).on_hover_text(t(tip)).clicked()
+    let resp = ui.add_enabled(enabled, b);
+    // подпись кнопки — значок шрифта; диктору нужно слово
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, t(tip)));
+    resp.on_hover_text(t(tip)).clicked()
 }
 
 /* ───────────────────────────── Live Preview ───────────────────────────── */
@@ -412,12 +431,14 @@ fn blocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
                     let slot = &mut tb.sensors[i];
                     column(ui, &mut |ui| {
                         let mut on = slot.shown(true);
-                        if switch(ui, m, &mut on, true).changed() {
+                        let name = format!("{} — {}", sensor_label(slot.id), t("Поверх окон"));
+                        if switch(ui, m, &mut on, true, &name).changed() {
                             slot.floating = Some(on);
                         }
                     });
                     column(ui, &mut |ui| {
-                        switch(ui, m, &mut slot.visible, true);
+                        let name = format!("{} — {}", sensor_label(slot.id), t("Панель задач"));
+                        switch(ui, m, &mut slot.visible, true, &name);
                     });
                 });
             });
@@ -570,6 +591,8 @@ fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
             for (name, hex) in SEEDS {
                 let color = Color32::from_hex(hex).unwrap_or(m.primary);
                 let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
+                let chosen = app.cfg.theme.seed.eq_ignore_ascii_case(hex);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, chosen, name));
                 ui.painter().circle_filled(r.center(), 13.0, color);
                 if app.cfg.theme.seed.eq_ignore_ascii_case(hex) {
                     ui.painter().circle_stroke(r.center(), 16.5, Stroke::new(2.0, m.on_surface));
@@ -581,7 +604,8 @@ fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
         });
         row(ui, m, "Свой цвет", Some("Палитра или #RRGGBB"), |ui| {
             // справа налево: поле HEX, левее — образец, по щелчку открывает палитру egui (оттенок / насыщенность / яркость)
-            ui.add(egui::TextEdit::singleline(&mut app.cfg.theme.seed).desired_width(90.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut app.cfg.theme.seed).desired_width(90.0));
+            labelled(ui, r);
             let mut c = Color32::from_hex(app.cfg.theme.seed.trim()).unwrap_or(m.primary);
             ui.spacing_mut().interact_size = vec2(46.0, 30.0);
             if egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque).changed() {
@@ -599,7 +623,8 @@ fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
     section(ui, m, ic::FONT, "Шрифт капсулы", Some("Любой шрифт, установленный в Windows; если такого нет — Segoe UI"), |ui| {
         slider_row(ui, m, "Размер", None, &mut app.cfg.taskbar.font_size, 10.0..=18.0, 0.5, " px", true);
         row(ui, m, "Семейство", None, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.cfg.taskbar.font).desired_width(200.0));
+            let r = ui.add(egui::TextEdit::singleline(&mut app.cfg.taskbar.font).desired_width(200.0));
+            labelled(ui, r);
         });
     });
 }
@@ -650,7 +675,7 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
     section(ui, m, ic::FOLDER, "Файлы", None, |ui| {
         row(ui, m, "Папка настроек", Some("config.json, задачи, Pomodoro и журнал log.txt"), |ui| {
             if ui.button(t("Открыть")).clicked() {
-                let _ = std::process::Command::new("explorer").arg(crate::config::data_dir()).spawn();
+                crate::platform::open_folder(&crate::config::data_dir());
             }
         });
     });
@@ -729,6 +754,7 @@ fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
             let Some(&(_, glyph, label, _)) = PAGES.iter().find(|p| p.0 == *id) else { continue };
             let sel = tab == id;
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, t(label)));
             let col = if sel { m.on_secondary_container } else { m.on_surface_variant };
             if sel {
                 ui.painter().rect_filled(r, CornerRadius::same(21), m.secondary_container);
@@ -754,4 +780,269 @@ fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
             seg(ui, m, &mut app.cfg.system.language, &[("ru".into(), "RU".into()), ("en".into(), "EN".into())]);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+    use crate::testkit::{self, click, click_label, has, has_text, harness};
+    use egui::Role;
+
+    fn settings<'a>(app: App) -> egui_kittest::Harness<'a, App> {
+        let mut h = harness(app, |ui, app| {
+            let mut open = true;
+            show(ui.ctx(), app, &mut open);
+            // крестик закрывает окно
+            if !open {
+                app.settings_tab = "closed".into();
+            }
+        });
+        h.run();
+        h
+    }
+
+    fn on(tab: &str) -> egui_kittest::Harness<'static, App> {
+        let mut app = testkit::app();
+        app.settings_tab = tab.into();
+        let m = testkit::metrics();
+        app.set_metrics(Some(m.clone()), testkit::history(&m, 30));
+        settings(app)
+    }
+
+    #[test]
+    fn every_page_opens_from_the_menu() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("nonsense");
+        // неизвестный раздел — «Панель задач»
+        assert_eq!(h.state().settings_tab, "taskbar");
+        for (id, _, label, title) in PAGES {
+            click(&mut h, Role::Tab, &t(label));
+            assert_eq!(h.state().settings_tab, id);
+            assert!(has(&h, &t(title)), "заголовок «{title}»");
+        }
+        // язык интерфейса — в любом разделе
+        click(&mut h, Role::Button, "EN");
+        assert_eq!(h.state().cfg.system.language, "en");
+        assert!(has_text(&h, "Material HUD "));
+    }
+
+    #[test]
+    fn taskbar_page_controls() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("taskbar");
+        assert!(has(&h, "В панели задач") && has_text(&h, "Поверх всех окон · выключена"));
+        click(&mut h, Role::Button, "Слева");
+        assert_eq!(h.state().cfg.taskbar.position, "left");
+        // пока линий нет, «по краям» недоступно
+        click(&mut h, Role::Switch, "И по внешним краям капсулы");
+        assert!(h.state().cfg.taskbar.edge_dividers, "выключенный переключатель не реагирует");
+        click(&mut h, Role::Switch, "Линии между блоками");
+        assert!(h.state().cfg.taskbar.dividers);
+        click(&mut h, Role::Switch, "И по внешним краям капсулы");
+        assert!(!h.state().cfg.taskbar.edge_dividers);
+        click(&mut h, Role::Switch, "Показывать капсулу в панели задач");
+        assert!(!h.state().cfg.taskbar.enabled);
+        assert!(has_text(&h, "В панели задач · выключена"));
+    }
+
+    #[test]
+    fn floating_page_controls() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("floating");
+        h.state_mut().cfg.floating.x = Some(100.0);
+        h.state_mut().cfg.floating.y = Some(100.0);
+        h.run();
+        click(&mut h, Role::Button, "Вернуть в угол");
+        assert_eq!(h.state().cfg.floating.x, None);
+        click(&mut h, Role::Switch, "Капсула поверх всех окон");
+        assert!(h.state().cfg.floating.enabled);
+        click(&mut h, Role::Button, "Столбиком");
+        assert!(h.state().cfg.floating.vertical);
+        click(&mut h, Role::Button, "Справа");
+        assert_eq!(h.state().cfg.floating.card_side, "right");
+        for (mode, label, hint) in [
+            ("ghost", "Под курсором", "полупрозрачной"),
+            ("fade", "Под курсором, щелчки насквозь", "почти исчезает"),
+            ("away", "Пока курсор в стороне", "пока курсор в стороне"),
+            ("off", "Выключен", "всегда непрозрачная"),
+        ] {
+            click(&mut h, Role::Button, label);
+            assert_eq!(h.state().cfg.floating.ghost, mode);
+            assert!(has_text(&h, hint), "{mode}");
+        }
+        assert!(has_text(&h, "С текущими данными"));
+        click(&mut h, Role::Switch, "Щелчки сквозь капсулу");
+        assert!(h.state().cfg.floating.click_through);
+        assert!(has_text(&h, "Значок в углу нажимается и без Ctrl"));
+        // призрак у столбика — справа
+        assert!(has_text(&h, "справа — она же в тусклом состоянии"));
+        click(&mut h, Role::Button, "В строку");
+        assert!(has_text(&h, "ниже — она же в тусклом состоянии"));
+    }
+
+    #[test]
+    fn blocks_page_reorders_and_toggles() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("blocks");
+        let first = h.state().cfg.taskbar.sensors[0].id;
+        testkit::click_nth(&mut h, Role::Button, "Ниже", 0);
+        assert_eq!(h.state().cfg.taskbar.sensors[1].id, first);
+        testkit::click_nth(&mut h, Role::Button, "Выше", 1);
+        assert_eq!(h.state().cfg.taskbar.sensors[0].id, first);
+        let disk = format!("{} — {}", sensor_label(SensorId::Disk), t("Панель задач"));
+        click(&mut h, Role::Switch, &disk);
+        assert!(h.state().cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Disk).unwrap().visible);
+        let cpu = format!("{} — {}", sensor_label(SensorId::Cpu), t("Поверх окон"));
+        click(&mut h, Role::Switch, &cpu);
+        assert_eq!(h.state().cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Cpu).unwrap().floating, Some(false));
+        click(&mut h, Role::Button, "График");
+        assert_eq!(h.state().cfg.taskbar.cpu_graph, "spark");
+        click(&mut h, Role::Switch, "Температуры");
+        assert!(!h.state().cfg.taskbar.show_temps);
+        // «красный» не ниже «жёлтого»
+        h.state_mut().cfg.thresholds.temp_crit = 60.0;
+        h.state_mut().cfg.thresholds.temp_warn = 90.0;
+        h.run();
+        assert_eq!(h.state().cfg.thresholds.temp_crit, 90.0);
+    }
+
+    #[test]
+    fn sources_page_states() {
+        let _l = crate::i18n::lock_lang("ru");
+        crate::platform::SIDE_EFFECTS.lock().unwrap().clear();
+        let mut h = on("sources");
+        assert!(has_text(&h, "приходят из AIDA64"));
+        click(&mut h, Role::Button, "Скачать LibreHardwareMonitor");
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains(crate::platform::LHM_URL)));
+        assert!(has(&h, "Видеокарта NVIDIA"));
+        // другой производитель, нет видеокарты, нет данных
+        let mut m = testkit::metrics();
+        m.gpu.as_mut().unwrap().vendor = "AMD".into();
+        m.sensors.lhm_wmi = true;
+        h.state().set_metrics(Some(m.clone()), Default::default());
+        h.run();
+        assert!(has(&h, "Видеокарта AMD") && has_text(&h, "дополняет AIDA64"));
+        m.gpu = None;
+        m.sensors = Default::default();
+        h.state().set_metrics(Some(m), Default::default());
+        h.run();
+        assert!(has_text(&h, "Видеокарта не найдена") && has(&h, "нужно действие"));
+        h.state().set_metrics(None, Default::default());
+        h.run();
+        assert!(has(&h, "…"));
+    }
+
+    #[test]
+    fn mini_app_pages_open_the_planner() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("pomodoro");
+        click_label(&mut h, &format!("{} — 50 / 10 / 30 {}", t("Глубокая работа 50/10"), t("мин")));
+        assert_eq!(h.state().cfg.pomodoro.profile_id, "deep50");
+        click(&mut h, Role::Switch, "Звук в конце фазы");
+        assert!(!h.state().cfg.pomodoro.sound);
+        click(&mut h, Role::Button, "Открыть Pomodoro");
+        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
+
+        click(&mut h, Role::Tab, "Часы");
+        click(&mut h, Role::Button, "Сделать главным");
+        assert_eq!(h.state().cfg.clocks.active_id, "z-moscow");
+        click(&mut h, Role::Switch, "12-часовой формат");
+        assert!(h.state().cfg.taskbar.hour12);
+        assert!(has_text(&h, " AM ·") || has_text(&h, " PM ·"));
+        click(&mut h, Role::Button, "Открыть часовые пояса");
+        assert_eq!(h.state().cfg.planner_tab, "zones");
+
+        click(&mut h, Role::Tab, "Календарь");
+        click(&mut h, Role::Switch, "Напоминать о задачах со временем");
+        assert!(!h.state().cfg.notifications.enabled);
+        click(&mut h, Role::Button, "Открыть календарь");
+        assert_eq!(h.state().cfg.planner_tab, "calendar");
+    }
+
+    #[test]
+    fn clocks_in_other_days_scroll_and_close() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut app = testkit::app();
+        app.settings_tab = "clocks".into();
+        // Киритимати (+14) и Паго-Паго (−11): у одного из них всегда другой день
+        app.cfg.clocks.zones.push(crate::config::ClockZone { id: "z-k".into(), time_zone: "Pacific/Kiritimati".into(), label: String::new() });
+        app.cfg.clocks.zones.push(crate::config::ClockZone { id: "z-p".into(), time_zone: "Pacific/Pago_Pago".into(), label: String::new() });
+        std::env::set_var("MHUD_SETTINGS_SCROLL", "40");
+        let mut h = settings(app);
+        std::env::remove_var("MHUD_SETTINGS_SCROLL");
+        assert!(has_text(&h, "Завтра") || has_text(&h, "Вчера"));
+        // элемент вне строки `row` — без подписи строки
+        h.state().m3();
+        testkit::request_close(&mut h);
+        h.run();
+    }
+
+    #[test]
+    fn look_page_colors() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("look");
+        click(&mut h, Role::RadioButton, "Teal");
+        assert_eq!(h.state().cfg.theme.seed, "#009688");
+        // свой цвет — в поле HEX; образец рядом открывает палитру
+        h.get_by_role_and_label(Role::TextInput, "Свой цвет").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Свой цвет").type_text("0");
+        h.run();
+        assert!(h.state().cfg.theme.seed.len() == 8 && h.state().cfg.theme.seed != "#009688", "ввод дошёл до поля");
+        // ни одна строка не подписана — подпись не нужна
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.remove::<egui::Id>(egui::Id::unique(ROW_LABEL)));
+        ctx.run_ui(Default::default(), |ui| {
+            let r = ui.label("x");
+            let _ = labelled(ui, r);
+        })
+        .textures_delta
+        .clear();
+    }
+
+    #[test]
+    fn system_page_actions() {
+        let _l = crate::i18n::lock_lang("ru");
+        let _u = update::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        crate::platform::SIDE_EFFECTS.lock().unwrap().clear();
+        let _ = crate::platform::set_autostart(false);
+        let mut h = on("system");
+        click(&mut h, Role::Switch, "Автозапуск с Windows");
+        assert!(crate::platform::autostart_enabled(), "тестовый ключ автозапуска");
+        click(&mut h, Role::Switch, "Автозапуск с Windows");
+        assert!(!crate::platform::autostart_enabled());
+        click(&mut h, Role::Button, "Открыть");
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.starts_with("folder ")));
+        click(&mut h, Role::Button, "Проверить сейчас");
+        h.state_mut().cfg.system.updates.skipped = "9.9.9".into();
+        update::set_for_test(|s| {
+            s.checking = false;
+            s.error = None;
+            s.latest = Some("9.9.9".into());
+            s.newer = true;
+            s.url = Some("https://github.com/DmitryGrigorov/windows_monitoring_system/releases/tag/v9.9.9".into());
+        });
+        h.run();
+        assert!(has_text(&h, "Доступна версия 9.9.9"));
+        click(&mut h, Role::Button, "Открыть страницу версии");
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains("v9.9.9")));
+        click(&mut h, Role::Button, "Вернуть");
+        assert!(h.state().cfg.system.updates.skipped.is_empty());
+        for (st, text) in [((true, None, false), "Проверяем…"), ((false, Some("boom"), false), "Не удалось проверить: boom"), ((false, None, false), "Установлена последняя версия")] {
+            update::set_for_test(|s| {
+                s.checking = st.0;
+                s.error = st.1.map(String::from);
+                s.newer = st.2;
+            });
+            h.run();
+            assert!(has_text(&h, text), "{text}");
+        }
+        update::set_for_test(|s| {
+            s.latest = None;
+            s.checking = false;
+        });
+        h.run();
+        assert!(has_text(&h, "Проверка ещё не выполнялась"));
+    }
 }

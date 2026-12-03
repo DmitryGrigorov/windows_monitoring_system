@@ -183,6 +183,7 @@ fn top_panel(ui: &mut Ui, p: &Page, width: f32, title: &str, sort: &'static str,
     let mut nav = None;
     for (i, (r, name)) in hits.into_iter().enumerate() {
         let resp = ui.interact(r, ui.scope_id().with(("top", sort, i)), Sense::click()).on_hover_text(t("Показать в диспетчере процессов"));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if resp.hovered() {
             ui.painter().rect_filled(r, CornerRadius::same(6), alpha(p.m3.on_surface, 0.08));
         }
@@ -502,6 +503,11 @@ fn mini_area(painter: &egui::Painter, rect: Rect, data: &[f32], color: Color32, 
 
 fn rail_item(ui: &mut Ui, m3: &M3, active: bool, title: &str, value: &str, graph: Option<(&[f32], Color32, f32)>) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::selected(egui::Role::Tab, true, active, title);
+        info.current_text_value = Some(value.to_string());
+        info
+    });
     let p = ui.painter();
     let fg = if active {
         p.rect_filled(rect, CornerRadius::same(10), m3.secondary_container);
@@ -806,6 +812,11 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
     // панель инструментов; в узком окне переносится на вторую строку, а не уезжает за край
     ui.horizontal_wrapped(|ui| {
         let edit = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t("Поиск: имя, PID, пользователь, команда")).desired_width(240.0)).on_hover_text(t("Несколько слов через пробел — должны совпасть все. F3 или Ctrl+F"));
+        edit.widget_info(|| {
+            let mut info = egui::WidgetInfo::text_edit(true, "", &st.filter, t("Поиск: имя, PID, пользователь, команда"));
+            info.label = Some(t("Поиск"));
+            info
+        });
         if std::mem::take(&mut st.focus_filter) {
             edit.request_focus();
         }
@@ -818,7 +829,8 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
                 }
             })
             .response
-            .on_hover_text(t("Чьи процессы показывать"));
+            .on_hover_text(t("Чьи процессы показывать"))
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, owner_label(&cfg.owner)));
         ui.checkbox(&mut cfg.active_only, t("Активные")).on_hover_text(t("Только процессы, которые сейчас нагружают процессор или диск"));
         ui.checkbox(&mut cfg.vram_only, t("С видеопамятью"));
         // меню не закрывается после щелчка: обычно включают и выключают сразу несколько столбцов
@@ -874,13 +886,17 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
             }
             let pids: Vec<u32> = st.selected.iter().copied().collect();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("prio").selected_text(t("Приоритет")).show_ui(ui, |ui| {
-                    for p in PRIORITIES {
-                        if ui.selectable_label(false, priority_label(p)).clicked() {
-                            let _ = tx.send(Cmd::Priority(pids.clone(), p.to_string()));
+                egui::ComboBox::from_id_salt("prio")
+                    .selected_text(t("Приоритет"))
+                    .show_ui(ui, |ui| {
+                        for p in PRIORITIES {
+                            if ui.selectable_label(false, priority_label(p)).clicked() {
+                                let _ = tx.send(Cmd::Priority(pids.clone(), p.to_string()));
+                            }
                         }
-                    }
-                });
+                    })
+                    .response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t("Приоритет")));
                 if ui.button(t("Завершить дерево")).clicked() {
                     request(st, &tx, pids.clone(), "tree");
                 }
@@ -908,6 +924,7 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
         let r = Rect::from_min_size(pos2(x, hrect.min.y), vec2(c.width, 28.0));
         let resp = ui.interact(r, ui.scope_id().with(("col", c.key)), Sense::click());
         let active = cfg.sort == c.key;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::ColumnHeader, true, active, &c.label));
         let label = if active { format!("{} {}", c.label, if cfg.sort_desc { "▾" } else { "▴" }) } else { c.label.clone() };
         let color = if active { m3.primary } else if resp.hovered() { m3.on_surface } else { m3.on_surface_variant };
         let (pos, align) = if c.right { (pos2(r.max.x - 8.0, r.center().y), Align2::RIGHT_CENTER) } else { (pos2(r.min.x + 8.0, r.center().y), Align2::LEFT_CENTER) };
@@ -938,6 +955,7 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
             let (rect, resp) = ui.allocate_exact_size(vec2(avail, ROW_H), Sense::click());
             let p = ui.painter();
             let selected = st.selected.contains(&r.pid);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Row, true, selected, format!("{} · PID {}", r.name, r.pid)));
             if selected {
                 p.rect_filled(rect, CornerRadius::same(6), alpha(m3.primary, 0.22));
             } else if resp.hovered() {
@@ -1209,6 +1227,373 @@ pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
         st.closed(app.procman_tx());
     }
     app.put_monitor(st);
+}
+
+#[cfg(test)]
+mod ui_tests {
+    use super::*;
+    use crate::metrics::model::ProcessInfo;
+    use crate::testkit::{self, click, has, has_text, harness};
+    use egui::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    fn row(pid: u32, ppid: Option<u32>, name: &str, cpu: f32) -> ProcRow {
+        ProcRow {
+            pid,
+            ppid,
+            name: name.into(),
+            exe: Some(format!("C:\\Apps\\{name}")),
+            cmd: format!("\"C:\\Apps\\{name}\" --flag {pid}"),
+            user: if pid < 100 { "SYSTEM".into() } else { "tester".into() },
+            is_mine: pid >= 100,
+            is_system: pid < 100,
+            priority: Some(if pid == 300 { "high" } else if pid == 301 { "idle" } else { "normal" }),
+            cpu,
+            working_set: if pid == 4 { 0 } else { pid as u64 * 1_000_000 },
+            private_bytes: pid as u64 * 500_000,
+            vram: if pid == 300 { 512 << 20 } else { 0 },
+            disk_read_bps: if pid == 301 { 2.0e6 } else { 0.0 },
+            disk_write_bps: if pid == 301 { 0.5 } else { 0.0 },
+            threads: 4,
+            cpu_time_ms: pid as u64 * 61_000,
+            start_time: 0,
+        }
+    }
+
+    /// Вымышленные процессы: дерево из родителя с двумя потомками и пара отдельных.
+    fn fill(app: &App) {
+        let mut s = app.procman().lock().unwrap();
+        s.seq += 1;
+        s.list = ProcList { rows: vec![row(4, None, "System", 0.4), row(200, None, "shell.exe", 1.0), row(300, Some(200), "game.exe", 42.0), row(301, Some(200), "backup.exe", 0.0), row(400, None, "editor.exe", 0.0)] };
+    }
+
+    fn monitor<'a>(tab: &str, metrics: bool) -> egui_kittest::Harness<'a, App> {
+        let mut app = testkit::app();
+        app.cfg.monitor.tab = tab.into();
+        if metrics {
+            let m = testkit::metrics();
+            app.set_metrics(Some(m.clone()), testkit::history(&m, 70));
+        }
+        fill(&app);
+        let mut h = harness(app, |ui, app| {
+            let mut open = true;
+            show(ui.ctx(), app, &mut open);
+        });
+        h.run();
+        h
+    }
+
+    #[test]
+    fn resource_pages_and_rail() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("nonsense", true);
+        assert_eq!(h.state().cfg.monitor.tab, "processes");
+        for (id, title) in [("cpu", "Процессор"), ("gpu", "Видеокарта"), ("ram", "Память"), ("net", "Сеть"), ("disk", "Диск"), ("power", "Потребление"), ("processes", "Процессы")] {
+            click(&mut h, Role::Tab, title);
+            assert_eq!(h.state().cfg.monitor.tab, id);
+        }
+        // «Все процессы» на странице диска — к процессам с сортировкой по диску
+        click(&mut h, Role::Tab, "Диск");
+        click(&mut h, Role::Button, "Все процессы");
+        assert_eq!((h.state().cfg.monitor.tab.as_str(), h.state().cfg.monitor.sort.as_str()), ("processes", "disk"));
+    }
+
+    #[test]
+    fn pages_without_data_or_sensors() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("cpu", false);
+        assert!(has(&h, "Ждём данные датчиков…"));
+        // без видеокарты и датчиков мощности пунктов нет
+        let mut m = testkit::metrics();
+        m.gpu = None;
+        m.sensors = Default::default();
+        m.cpu.temp_c = None;
+        m.power = Default::default();
+        h.state().set_metrics(Some(m.clone()), testkit::history(&m, 5));
+        h.run();
+        assert!(h.query_by_role_and_label(Role::Tab, "Видеокарта").is_none());
+        assert!(h.query_by_role_and_label(Role::Tab, "Потребление").is_none());
+        // ноутбук: батарея
+        m.power = crate::metrics::model::PowerMetrics { has_battery: true, battery_pct: Some(55.0), on_ac: Some(false), battery_w: Some(11.0), system_w: None };
+        h.state().set_metrics(Some(m.clone()), testkit::history(&m, 5));
+        h.run();
+        click(&mut h, Role::Tab, "Потребление");
+        click(&mut h, Role::Tab, "Память");
+        for level in ["warn", "critical"] {
+            m.memory.pressure_level = level;
+            h.state().set_metrics(Some(m.clone()), testkit::history(&m, 5));
+            h.run();
+        }
+        click(&mut h, Role::Tab, "Сеть");
+        click(&mut h, Role::Tab, "Процессор");
+    }
+
+    #[test]
+    fn top_list_leads_to_the_process() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("cpu", true);
+        {
+            let mut top = h.state().top().lock().unwrap();
+            top.seq = 1;
+            top.by = Some(By::Cpu);
+            top.list = vec![ProcessInfo { pid: 300, name: "game.exe".into(), cpu: 40.0, memory: 1 << 30 }, ProcessInfo { pid: 400, name: "editor.exe".into(), cpu: 2.0, memory: 1 << 28 }];
+        }
+        h.run();
+        click(&mut h, Role::Button, "game");
+        assert_eq!(h.state().cfg.monitor.tab, "processes");
+        assert_eq!(h.get_by_role_and_label(Role::TextInput, "Поиск").accesskit_node().value().as_deref(), Some("game"));
+        assert!(has_text(&h, "Показано: 2 / 5"), "game.exe и его родитель в дереве");
+        click(&mut h, Role::Tab, "Память");
+        {
+            let mut top = h.state().top().lock().unwrap();
+            top.seq = 2;
+            top.by = Some(By::Memory);
+        }
+        h.run();
+        click(&mut h, Role::Button, "Все процессы");
+        assert_eq!(h.state().cfg.monitor.sort, "mem");
+    }
+
+    #[test]
+    fn process_table_search_sort_and_select() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("processes", true);
+        assert!(has_text(&h, "Показано: 5 / 5"));
+        assert!(has(&h, "game.exe · PID 300"));
+        // поиск: все слова должны совпасть; число — ещё и PID
+        h.get_by_role_and_label(Role::TextInput, "Поиск").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Поиск").type_text("editor");
+        h.run();
+        assert!(has_text(&h, "Показано: 1 / 5"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(has_text(&h, "Показано: 5 / 5"), "Esc очищает поиск");
+        // сортировка по заголовку: числа — по убыванию, повторный щелчок — наоборот
+        click(&mut h, Role::ColumnHeader, "TIME+");
+        assert_eq!((h.state().cfg.monitor.sort.as_str(), h.state().cfg.monitor.sort_desc), ("time", true));
+        click(&mut h, Role::ColumnHeader, "TIME+");
+        assert!(!h.state().cfg.monitor.sort_desc);
+        click(&mut h, Role::ColumnHeader, "Имя / командная строка");
+        assert!(!h.state().cfg.monitor.sort_desc, "текст — по алфавиту");
+        for key in ["PID", "Пользователь", "Приоритет", "RAM", "VRAM", "Диск R / W", "CPU %"] {
+            click(&mut h, Role::ColumnHeader, key);
+        }
+        // выбор: щелчок, Ctrl+щелчок добавляет
+        click(&mut h, Role::Row, "game.exe · PID 300");
+        assert!(has(&h, "Выбрано: 1"));
+        h.get_by_role_and_label(Role::Row, "editor.exe · PID 400").click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert!(has(&h, "Выбрано: 2"));
+        h.get_by_role_and_label(Role::Row, "editor.exe · PID 400").click_modifiers(egui::Modifiers::COMMAND);
+        h.run();
+        assert!(has(&h, "Выбрано: 1"));
+        // завершение — только после подтверждения
+        click(&mut h, Role::Button, "Завершить");
+        assert!(has(&h, "Завершить процесс?") && has_text(&h, "game.exe (300)"));
+        click(&mut h, Role::Button, "Отмена");
+        assert!(!has(&h, "Завершить процесс?"));
+        click(&mut h, Role::Button, "Завершить дерево");
+        assert!(has(&h, "Завершить дерево процессов?"));
+        h.get_all_by_role_and_label(Role::Button, "Завершить").last().unwrap().click();
+        h.run();
+        assert!(!has(&h, "Завершить дерево процессов?") && !has_text(&h, "Выбрано"), "подтверждено — выбор сброшен");
+        // «закрыть окно» без подтверждения; F9 — завершить выбранное
+        click(&mut h, Role::Row, "editor.exe · PID 400");
+        click(&mut h, Role::Button, "Закрыть окно");
+        assert!(!has(&h, "Завершить процесс?"));
+        h.key_press(egui::Key::F9);
+        h.run();
+        assert!(has(&h, "Завершить процесс?"));
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!has(&h, "Завершить процесс?"));
+        // Esc снимает выбор
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!has_text(&h, "Выбрано"));
+    }
+
+    #[test]
+    fn toolbar_filters_columns_and_pause() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("processes", true);
+        click(&mut h, Role::CheckBox, "Дерево");
+        assert!(!h.state().cfg.monitor.tree);
+        h.key_press(egui::Key::F5);
+        h.run();
+        assert!(h.state().cfg.monitor.tree, "F5 — дерево");
+        click(&mut h, Role::CheckBox, "Активные");
+        assert!(has_text(&h, "Показано: 4 / 5"), "backup.exe ничего не делает");
+        click(&mut h, Role::CheckBox, "Активные");
+        click(&mut h, Role::CheckBox, "С видеопамятью");
+        assert!(has_text(&h, "Показано: 2 / 5"), "game.exe и его родитель");
+        click(&mut h, Role::CheckBox, "С видеопамятью");
+        // чьи процессы
+        click(&mut h, Role::ComboBox, "Все процессы");
+        click(&mut h, Role::Button, "Системные");
+        assert_eq!(h.state().cfg.monitor.owner, "system");
+        assert!(has_text(&h, "Показано: 1 / 5"));
+        // столбцы: выключенный пропадает из таблицы
+        click(&mut h, Role::Button, "Столбцы");
+        click(&mut h, Role::CheckBox, "Пользователь");
+        assert!(h.state().cfg.monitor.hidden_columns.contains(&"user".to_string()));
+        assert!(h.query_by_role_and_label(Role::ColumnHeader, "Пользователь").is_none());
+        click(&mut h, Role::CheckBox, "Private");
+        assert!(!h.state().cfg.monitor.hidden_columns.contains(&"private".to_string()));
+        // пауза: новые данные не приходят
+        h.key_press(egui::Key::Escape);
+        h.run();
+        click(&mut h, Role::CheckBox, "Пауза");
+        {
+            let mut s = h.state().procman().lock().unwrap();
+            s.seq += 1;
+            s.list.rows.truncate(1);
+        }
+        h.run();
+        assert!(has_text(&h, "/ 5"));
+        click(&mut h, Role::CheckBox, "Пауза");
+        assert!(has_text(&h, "/ 1"));
+    }
+
+    #[test]
+    fn errors_and_context_menu() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("processes", true);
+        {
+            let mut s = h.state().procman().lock().unwrap();
+            s.errors_seq += 1;
+            s.errors = vec![(4, "Refusing to terminate this process".into()), (5, "x".into())];
+        }
+        h.run();
+        assert!(has(&h, "PID 4: Этот процесс завершать нельзя (+1)"));
+        h.get_by_role_and_label(Role::Row, "game.exe · PID 300").click_secondary();
+        h.run();
+        assert!(has(&h, "game.exe · PID 300") && has(&h, "Копировать путь"));
+        click(&mut h, Role::Button, "Копировать путь");
+        h.get_by_role_and_label(Role::Row, "game.exe · PID 300").click_secondary();
+        h.run();
+        click(&mut h, Role::Button, "Копировать командную строку");
+        h.get_by_role_and_label(Role::Row, "game.exe · PID 300").click_secondary();
+        h.run();
+        // «Завершить» есть и в нижней строке (строка выбрана), и в меню — меню рисуется последним
+        h.get_all_by_role_and_label(Role::Button, "Завершить").last().unwrap().click();
+        h.run();
+        assert!(has(&h, "Завершить процесс?"));
+        click(&mut h, Role::Button, "Отмена");
+        h.get_by_role_and_label(Role::Row, "game.exe · PID 300").click_secondary();
+        h.run();
+        click(&mut h, Role::Button, "Приоритет");
+        click(&mut h, Role::Button, "Низкий");
+        // приоритет из нижней строки для выбранного
+        click(&mut h, Role::Row, "game.exe · PID 300");
+        click(&mut h, Role::ComboBox, "Приоритет");
+        click(&mut h, Role::Button, "Высокий");
+    }
+
+    #[test]
+    fn tree_nodes_collapse() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = monitor("processes", true);
+        assert!(has(&h, "game.exe · PID 300"));
+        // стрелка раскрытия — слева от имени, после столбца PID
+        let r = h.get_by_role_and_label(Role::Row, "shell.exe · PID 200").rect();
+        let at = egui::pos2(r.min.x + 68.0 + 8.0 + 6.0, r.center().y);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run();
+        assert!(!has(&h, "game.exe · PID 300"), "ветка свёрнута");
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        }
+        h.run();
+        assert!(has(&h, "game.exe · PID 300"));
+    }
+
+    #[test]
+    fn edge_cases_of_pages_and_table() {
+        let _l = crate::i18n::lock_lang("ru");
+        // без видеокарты страница GPU говорит об этом; без датчиков мощности — тоже
+        let mut h = monitor("gpu", true);
+        let mut m = testkit::metrics();
+        m.gpu = None;
+        m.power = Default::default();
+        h.state().set_metrics(Some(m.clone()), testkit::history(&m, 3));
+        // (страницы ресурсов нарисованы фигурами — проверяется сам проход отрисовки)
+        h.run();
+        h.state_mut().cfg.monitor.tab = "power".into();
+        h.run();
+        // процессы без метрик: сводки нет, таблица есть
+        h.state().set_metrics(None, Default::default());
+        h.state_mut().cfg.monitor.tab = "processes".into();
+        h.run();
+        assert!(has_text(&h, "Показано: 5 / 5"));
+        // F3 — к поиску; пустой список ошибок (действие удалось) — без строки ошибки
+        h.key_press(egui::Key::F3);
+        h.run();
+        {
+            let mut s = h.state().procman().lock().unwrap();
+            s.errors_seq += 1;
+            s.errors.clear();
+        }
+        h.run();
+        assert!(!has_text(&h, "PID 4:"));
+        // выбор семи процессов — в подтверждении пять имён и «+2»
+        {
+            let mut s = h.state().procman().lock().unwrap();
+            s.seq += 1;
+            s.list.rows = (1000..1007).map(|p| row(p, None, &format!("p{p}.exe"), 1.0)).collect();
+        }
+        h.run();
+        for p in 1000..1007 {
+            h.get_by_role_and_label(Role::Row, &format!("p{p}.exe · PID {p}")).click_modifiers(egui::Modifiers::COMMAND);
+            h.run();
+        }
+        click(&mut h, Role::Button, "Завершить");
+        assert!(has_text(&h, "… +2"));
+        // закрытие окна крестиком: поток засыпает, выбор сброшен
+        testkit::request_close(&mut h);
+        h.run();
+        // «кто нагружает»: каждое пятое обновление — полная пересортировка
+        let mut h = monitor("cpu", true);
+        for seq in 1..=6 {
+            {
+                let mut top = h.state().top().lock().unwrap();
+                top.seq = seq;
+                top.by = Some(By::Cpu);
+                top.list = vec![ProcessInfo { pid: 1, name: "a.exe".into(), cpu: seq as f32, memory: 1 }];
+            }
+            h.run();
+        }
+        assert_eq!(backend_text("other"), "other");
+        let raw = r#""C:\x\app.exe --y"#;
+        assert_eq!(args_of(raw, "app.exe"), raw, "незакрытая кавычка: строка целиком");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut st = MonitorUi::default();
+        request(&mut st, &tx, vec![], "terminate");
+        assert!(st.confirm.is_none() && rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn closing_puts_the_thread_to_sleep() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut st = MonitorUi::with_filter("x".into());
+        st.closed(&tx);
+        assert!(rx.try_recv().is_err(), "поток и так спал");
+        st.watching = Some(1500);
+        st.selected.insert(1);
+        st.closed(&tx);
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Watch(None))));
+        assert!(st.selected.is_empty());
+        assert_eq!(top_by("ram"), Some(By::Memory));
+        assert_eq!(top_by("net"), None);
+        assert_eq!(priority_label("aboveNormal"), t("Выше обычного"));
+        assert_eq!(priority_label("realtime"), t("Реального времени"));
+        assert_eq!(backend_text("Process has no windows — use Terminate"), t("У процесса нет окон — используйте «Завершить»"));
+        assert_eq!(short_rate(0.5), "—");
+        assert_eq!(owner_label("mine"), t("Мои процессы"));
+    }
 }
 
 #[cfg(test)]

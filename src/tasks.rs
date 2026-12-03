@@ -166,4 +166,22 @@ mod tests {
         assert!(s.add(d(1), "давно 08:00"));
         assert!(s.due(at(1, 12, 0), 10).is_empty());
     }
+
+    #[test]
+    fn remove_save_and_load() {
+        let mut s = Store::default();
+        assert!(s.add(d(3), "a"));
+        assert!(s.add(d(3), "b 10:00"));
+        let id = s.tasks[0].id;
+        s.remove(id);
+        assert_eq!(s.tasks.len(), 1);
+        assert!(s.get_mut(id).is_none());
+        // номера не переиспользуются
+        assert!(s.add(d(3), "c"));
+        assert!(s.tasks.iter().all(|t| t.id != id));
+        s.save();
+        assert_eq!(Store::load(), s);
+        std::fs::write(Store::path(), "[").unwrap();
+        assert_eq!(Store::load(), Store::default());
+    }
 }

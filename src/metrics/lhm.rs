@@ -131,3 +131,50 @@ fn parse(s: &[Sensor]) -> LhmReadings {
         battery_rate_w: pick(s, &["/battery"], "Power", &["Discharge Rate", "Charge/Discharge Rate", "Discharge/Charge Rate"]),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(id: &str, name: &str, kind: &str, value: f32) -> Sensor {
+        Sensor { identifier: id.into(), name: name.into(), sensor_type: kind.into(), value }
+    }
+
+    #[test]
+    fn parses_lhm_sensors() {
+        let list = vec![
+            s("/amdcpu/0/temperature/2", "Core (Tctl/Tdie)", "Temperature", 61.5),
+            s("/amdcpu/0/power/0", "Package", "Power", 88.0),
+            s("/amdcpu/0/clock/1", "Core #1", "Clock", 4500.0),
+            s("/amdcpu/0/clock/2", "Core #2", "Clock", 5100.0),
+            s("/amdcpu/0/clock/9", "Bus Speed", "Clock", 100.0),
+            s("/gpu-nvidia/0/temperature/0", "GPU Core", "Temperature", 45.0),
+            s("/gpu-nvidia/0/temperature/2", "GPU Hot Spot", "Temperature", 55.0),
+            s("/gpu-nvidia/0/power/0", "GPU Package", "Power", 60.0),
+            s("/gpu-nvidia/0/fan/0", "GPU Fan 1", "Fan", 0.0),
+            s("/gpu-nvidia/0/clock/0", "GPU Core", "Clock", 2520.0),
+            s("/nvme/0/temperature/0", "Composite Temperature", "Temperature", 41.0),
+            s("/battery/0/power/0", "Discharge Rate", "Power", 12.5),
+        ];
+        let r = parse(&list);
+        assert_eq!((r.cpu_temp, r.cpu_power, r.cpu_clock), (Some(61.5), Some(88.0), Some(5100.0)));
+        assert_eq!((r.gpu_temp, r.gpu_hotspot, r.gpu_power, r.gpu_fan_rpm, r.gpu_core_clock), (Some(45.0), Some(55.0), Some(60.0), Some(0.0), Some(2520.0)));
+        assert_eq!((r.disk_temp, r.battery_rate_w), (Some(41.0), Some(12.5)));
+        // ничего нет — пусто, а не нули
+        let e = parse(&[]);
+        assert!(e.cpu_temp.is_none() && e.cpu_clock.is_none());
+    }
+
+    /// WMI LibreHardwareMonitor на этой машине: есть он или нет, чтение не падает.
+    #[test]
+    fn live_wmi() {
+        let mut l = Lhm::new();
+        let _ = l.available();
+        let _ = l.read();
+        // повторная попытка подключения — не раньше чем через 15 с
+        l.conn = None;
+        l.retry_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let _ = l.read();
+        let _ = l.read();
+    }
+}

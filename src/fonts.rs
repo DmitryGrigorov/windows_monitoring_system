@@ -1,4 +1,4 @@
-//! Шрифты Windows: список семейств из реестра и загрузка нужного семейства в egui.
+﻿//! Шрифты Windows: список семейств из реестра и загрузка нужного семейства в egui.
 //! egui не умеет выбирать толщину внутри семейства, поэтому для капсулы регистрируются
 //! отдельные семейства «w300»…«w800» — каждое указывает на ближайшее начертание.
 use egui::{FontData, FontDefinitions, FontFamily};
@@ -182,4 +182,70 @@ pub fn build(widget_family: &str) -> FontDefinitions {
         defs.families.insert(weight_family(w), fallback(first));
     }
     defs
+}
+
+/// Контекст egui для тестов сцен: встроенный шрифт egui под всеми нашими семействами
+/// (без чтения шрифтов Windows — ширины не зависят от машины) и один пройденный кадр,
+/// после которого `fonts_mut` работает и вне кадра.
+#[cfg(test)]
+pub fn test_definitions() -> FontDefinitions {
+    let mut defs = FontDefinitions::default();
+    let prop = defs.families[&FontFamily::Proportional].clone();
+    for w in WEIGHTS {
+        defs.families.insert(weight_family(w), prop.clone());
+    }
+    defs.families.insert(icons(), prop.clone());
+    defs.families.insert(ui_bold(), prop);
+    defs
+}
+
+#[cfg(test)]
+pub fn test_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(test_definitions());
+    // атлас шрифтов уходит в «рендерер», которого в тестах нет: дельту текстур выбрасываем сами
+    ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    ctx
+}
+
+/// То же на настоящих шрифтах Windows (как у капсулы): ширины Segoe UI отличаются от встроенного шрифта.
+#[cfg(test)]
+pub fn windows_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(build("Segoe UI"));
+    ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+    ctx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn style_suffixes_are_parsed() {
+        assert_eq!(parse_name("Segoe UI Semibold Italic (TrueType)"), vec![("Segoe UI".to_string(), 600, true)]);
+        assert_eq!(parse_name("Segoe UI (TrueType)"), vec![("Segoe UI".to_string(), 400, false)]);
+        assert_eq!(parse_name("Bahnschrift Light Condensed (TrueType)"), vec![("Bahnschrift".to_string(), 300, false)]);
+        // сборный файл: «A & B»
+        assert_eq!(parse_name("Cambria & Cambria Math (TrueType)").len(), 2);
+        // вертикальные шрифты («@MS Gothic») не нужны
+        assert!(parse_name("@MS Gothic (TrueType)").is_empty());
+    }
+
+    #[test]
+    fn weight_family_snaps_to_nearest() {
+        assert_eq!(weight_family(400), FontFamily::Name("w400".into()));
+        assert_eq!(weight_family(650), FontFamily::Name("w600".into()));
+        assert_eq!(weight_family(100), FontFamily::Name("w300".into()));
+        assert_eq!(weight_family(900), FontFamily::Name("w800".into()));
+    }
+
+    #[test]
+    fn test_context_lays_out_every_weight() {
+        let ctx = test_context();
+        for w in WEIGHTS {
+            let g = ctx.fonts_mut(|f| f.layout_no_wrap("00:00".into(), egui::FontId::new(13.0, weight_family(w)), egui::Color32::WHITE));
+            assert!(g.size().x > 10.0);
+        }
+    }
 }

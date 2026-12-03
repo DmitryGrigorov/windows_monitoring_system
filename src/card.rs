@@ -822,3 +822,316 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
 
     Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open, actions }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metrics::model::{CoreLoad, GpuMetrics};
+
+    fn zone(day: u32) -> crate::zones::ZoneTime {
+        crate::zones::ZoneTime {
+            wall: NaiveDate::from_ymd_opt(2026, 2, day).unwrap().and_hms_opt(9, 43, 0).unwrap(),
+            offset_min: 180,
+            code: "МСК".into(),
+            name: "Москва".into(),
+        }
+    }
+
+    fn metrics(load: f32) -> Metrics {
+        let mut m = Metrics::default();
+        m.cpu.name = "AMD Ryzen 9 7950X 16-Core Processor".into();
+        m.cpu.usage = load;
+        m.cpu.temp_c = Some(40.0 + load / 2.0);
+        m.cpu.freq_mhz = Some(4500.0);
+        m.cpu.power_w = Some(load * 2.0);
+        m.cpu.total_breakdown = CoreLoad { user: load * 0.6, kernel: load * 0.3, io: load * 0.05, low: load * 0.05, total: load };
+        m.cpu.load_avg = [1.0, 2.0, 3.0];
+        m.gpu = Some(GpuMetrics {
+            name: "NVIDIA GeForce RTX 4090".into(),
+            usage: load,
+            temp_c: Some(50.0),
+            hotspot_c: Some(60.0),
+            fan_rpm: Some(0.0),
+            power_w: Some(300.0),
+            power_limit_w: Some(450.0),
+            vram_used: 8 << 30,
+            vram_total: 24 << 30,
+            ..Default::default()
+        });
+        m.memory = crate::metrics::model::MemoryMetrics {
+            total: 32 << 30,
+            in_use: 16 << 30,
+            apps: 12 << 30,
+            compressed: 1 << 30,
+            cached: 10 << 30,
+            free: 6 << 30,
+            pressure_level: "normal",
+            ..Default::default()
+        };
+        m.net.rx_bps = load as f64 * 1e6;
+        m.disk.read_bps = load as f64 * 1e7;
+        m.disk.temp_c = Some(45.0);
+        m.power.system_w = Some(350.0);
+        m.sensors.lhm = true;
+        m
+    }
+
+    fn history(n: usize) -> History {
+        let v: Vec<f32> = (0..n).map(|i| (i * 13 % 100) as f32).collect();
+        History {
+            cpu: v.clone(),
+            gpu: v.clone(),
+            cpu_temp: v.clone(),
+            gpu_temp: v.clone(),
+            pressure: v.clone(),
+            pressure_level: (0..n).map(|i| (i % 3) as u8).collect(),
+            rx: v.clone(),
+            tx: v.clone(),
+            disk_r: v.clone(),
+            disk_w: v.clone(),
+            power: v,
+        }
+    }
+
+    struct Fx {
+        cfg: AppConfig,
+        m3: M3,
+        hist: History,
+        cores: Cores,
+        procs: Vec<Row>,
+        zone: crate::zones::ZoneTime,
+        others: Vec<(String, String, String, String)>,
+        agenda: Vec<(String, String)>,
+        pomo: PomoCard,
+        pinned: bool,
+    }
+
+    impl Fx {
+        fn new() -> Self {
+            let mut cores = Cores::default();
+            cores.update(&(0..16).map(|i| i as f32 * 6.0).collect::<Vec<_>>());
+            Fx {
+                cfg: AppConfig::default(),
+                m3: M3::build("#3F51B5", true),
+                hist: history(HISTORY),
+                cores,
+                procs: vec![],
+                zone: zone(14),
+                others: vec![],
+                agenda: vec![],
+                pomo: PomoCard { idle: true, text: "25:00".into(), phase: "Фокус".into(), today: "Сегодня: 0".into(), profile: "Классика".into(), ..Default::default() },
+                pinned: false,
+            }
+        }
+
+        fn scene(&self, ctx: &egui::Context, kind: SensorId, m: Option<&Metrics>) -> Scene {
+            let busy = |d: NaiveDate| d.day() % 5 == 0;
+            build(ctx, &Input { kind, cfg: &self.cfg, m3: &self.m3, metrics: m, hist: &self.hist, cores: &self.cores, procs: &self.procs, zone: &self.zone, others: &self.others, agenda: &self.agenda, busy: &busy, pomo: &self.pomo, pinned: self.pinned })
+        }
+    }
+
+    const ALL: [SensorId; 8] = crate::config::SENSOR_IDS;
+
+    #[test]
+    fn every_card_fits_its_window() {
+        let ctx = crate::fonts::test_context();
+        for lang in ["ru", "en"] {
+            let _l = crate::i18n::lock_lang(lang);
+            let fx = Fx::new();
+            let m = metrics(50.0);
+            for kind in ALL {
+                let s = fx.scene(&ctx, kind, Some(&m));
+                assert_eq!(s.size.x, width(kind) + MARGIN * 2.0, "{kind:?}");
+                let card = Rect::from_min_size(pos2(MARGIN, MARGIN), s.size - Vec2::splat(MARGIN * 2.0));
+                assert!(card.contains_rect(s.pin) && card.contains_rect(s.open), "{kind:?}: кнопки внутри карточки");
+                assert!(s.open.max.x <= s.pin.min.x, "{kind:?}: «подробнее» левее «закрепить»");
+                // всё, кроме тени, — внутри окна
+                let window = Rect::from_min_size(Pos2::ZERO, s.size);
+                for sh in &s.shapes[1..] {
+                    let r = sh.visual_bounding_rect();
+                    assert!(!r.is_positive() || window.expand(1.0).contains_rect(r), "{kind:?}: фигура {r:?} за окном {window:?}");
+                }
+            }
+        }
+    }
+
+    /// Высота карточки не зависит от показаний и длины списков — окно не «прыгает».
+    #[test]
+    fn card_height_is_stable() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        for kind in [SensorId::Cpu, SensorId::Gpu, SensorId::Ram, SensorId::Net, SensorId::Disk, SensorId::Power] {
+            fx.procs = vec![];
+            fx.hist = history(3);
+            let a = fx.scene(&ctx, kind, Some(&metrics(1.0)));
+            fx.procs = (0..9).map(|i| Row { name: format!("очень длинное имя процесса номер {i}.exe"), value: 100.0 - i as f64, count: i + 1 }).collect();
+            fx.hist = history(HISTORY + 30);
+            let b = fx.scene(&ctx, kind, Some(&metrics(100.0)));
+            assert_eq!(a.size, b.size, "{kind:?}");
+        }
+        // месяц всегда в шесть недель: февраль и август одной высоты
+        let feb = fx.scene(&ctx, SensorId::Time, None);
+        fx.zone.wall = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap().and_hms_opt(23, 0, 0).unwrap();
+        assert_eq!(feb.size, fx.scene(&ctx, SensorId::Time, None).size);
+        // Pomodoro: кнопки и подписи не меняют высоту
+        let idle = fx.scene(&ctx, SensorId::Pomodoro, None);
+        fx.pomo = PomoCard { running: true, progress: 0.7, text: "7:30".into(), phase: "Перерыв".into(), ..fx.pomo.clone() };
+        assert_eq!(idle.size, fx.scene(&ctx, SensorId::Pomodoro, None).size);
+    }
+
+    #[test]
+    fn time_card_lists_zones_and_tasks() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        let bare = fx.scene(&ctx, SensorId::Time, None).size.y;
+        fx.others = vec![("Нью-Йорк".into(), "01:43".into(), "−8 ч".into(), "".into()), ("Токио".into(), "15:43".into(), "+6 ч".into(), "Завтра".into())];
+        let zones = fx.scene(&ctx, SensorId::Time, None).size.y;
+        assert!(zones > bare);
+        fx.agenda = (0..3).map(|i| (format!("1{i}:00"), format!("Задача {i}"))).collect();
+        let three = fx.scene(&ctx, SensorId::Time, None).size.y;
+        // «Задач на сегодня нет» сменилось тремя строками
+        assert!(three > zones);
+        // больше четырёх — четыре строки и «и ещё N»
+        fx.agenda = (0..9).map(|i| (String::new(), format!("Задача {i}"))).collect();
+        let many = fx.scene(&ctx, SensorId::Time, None).size.y;
+        fx.agenda.truncate(4);
+        let four = fx.scene(&ctx, SensorId::Time, None).size.y;
+        assert!(many > four && four > three);
+    }
+
+    #[test]
+    fn pomodoro_buttons_follow_state() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        let actions = |fx: &Fx| fx.scene(&ctx, SensorId::Pomodoro, None).actions.iter().map(|a| a.1).collect::<Vec<_>>();
+        // в покое пропускать и сбрасывать нечего
+        assert_eq!(actions(&fx), vec![Action::PomoToggle]);
+        fx.pomo.idle = false;
+        fx.pomo.running = true;
+        fx.pomo.progress = 0.4;
+        assert_eq!(actions(&fx), vec![Action::PomoToggle, Action::PomoSkip, Action::PomoReset]);
+        fx.pomo.running = false;
+        fx.pomo.is_break = true;
+        let s = fx.scene(&ctx, SensorId::Pomodoro, None);
+        assert_eq!(s.actions.len(), 3);
+        // кнопки одной ширины, в одну строку, не накрывают друг друга
+        let w = s.actions[0].0.width();
+        assert!(s.actions.iter().all(|(r, _)| (r.width() - w).abs() < 0.01 && r.min.y == s.actions[0].0.min.y));
+        assert!(s.actions.windows(2).all(|p| p[0].0.max.x < p[1].0.min.x));
+    }
+
+    #[test]
+    fn cards_without_data() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        fx.cores = Cores::default();
+        // до первого замера — короткая карточка «ждём данные»
+        let waiting = fx.scene(&ctx, SensorId::Cpu, None).size.y;
+        assert!(waiting < fx.scene(&ctx, SensorId::Cpu, Some(&metrics(10.0))).size.y);
+        let mut m = metrics(10.0);
+        m.gpu = None;
+        assert!(fx.scene(&ctx, SensorId::Gpu, Some(&m)).size.y < fx.scene(&ctx, SensorId::Gpu, Some(&metrics(10.0))).size.y);
+        // нет датчиков, батарея ноутбука, видеокарта без видеопамяти и горячей точки
+        m.sensors.lhm = false;
+        m.cpu.temp_c = None;
+        m.cpu.power_w = None;
+        m.power = crate::metrics::model::PowerMetrics { has_battery: true, battery_pct: Some(80.0), on_ac: Some(true), battery_w: Some(15.0), system_w: None };
+        for kind in ALL {
+            fx.scene(&ctx, kind, Some(&m));
+        }
+        m.power = Default::default();
+        m.gpu = Some(GpuMetrics { vram_total: 0, ..Default::default() });
+        m.memory.pressure_level = "critical";
+        for kind in ALL {
+            fx.scene(&ctx, kind, Some(&m));
+        }
+        m.memory.pressure_level = "warn";
+        fx.scene(&ctx, SensorId::Ram, Some(&m));
+    }
+
+    #[test]
+    fn pin_icon_shows_state() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        let color = |s: &Scene| match &s.shapes[s.shapes.len() - 2] {
+            Shape::Text(t) => t.override_text_color,
+            other => panic!("ожидался значок, а не {other:?}"),
+        };
+        let off = color(&fx.scene(&ctx, SensorId::Cpu, None));
+        fx.pinned = true;
+        let on = color(&fx.scene(&ctx, SensorId::Cpu, None));
+        assert_eq!(on, Some(fx.m3.primary));
+        assert_ne!(on, off);
+    }
+
+    #[test]
+    fn cores_are_smoothed_and_marker_is_sticky() {
+        let mut c = Cores::default();
+        c.update(&[10.0, 50.0, 20.0]);
+        assert_eq!(c.busiest, 1);
+        c.update(&[10.0, 50.0, 60.0]);
+        assert!((c.ema[2] - 36.0).abs() < 1e-4, "сглаживание 0.6 / 0.4");
+        // ядро 2 не стало загруженнее на 10 пунктов — маркер остаётся
+        c.update(&[10.0, 50.0, 60.0]);
+        assert_eq!(c.busiest, 1);
+        for _ in 0..10 {
+            c.update(&[10.0, 40.0, 90.0]);
+        }
+        assert_eq!(c.busiest, 2);
+        // число ядер сменилось — без сглаживания
+        c.update(&[5.0]);
+        assert_eq!((c.ema.clone(), c.busiest), (vec![5.0], 0));
+    }
+
+    #[test]
+    fn column_primitives() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let m3 = M3::build("#3F51B5", false);
+        let mut c = Col::new(&ctx, &m3, 10.0, 0.0, 300.0);
+        // последние замеры прижаты к правому краю
+        let pts = c.area_points(&[0.0, 50.0, 100.0], 100.0, 40.0);
+        assert_eq!(pts.last().unwrap().x, 310.0);
+        assert!(pts[0].y > pts[2].y);
+        assert!(c.area_points(&vec![1.0; HISTORY * 2], 1.0, 10.0).len() == HISTORY);
+
+        let y0 = c.y;
+        c.header("Процессор", Some("Ryzen 9"), "42", "%", "4.5 ГГц", None);
+        c.header("Сеть", None, "—", "", "", Some(m3.bad));
+        c.panel_title("Загрузка");
+        c.caption("За 2 мин", "100%");
+        c.stats(&[("Частота".into(), "4.50 ГГц".into(), None), ("Вентилятор".into(), "стоит (тихий режим) и ещё очень длинный текст".into(), Some(m3.warn))]);
+        c.stats(&[]);
+        c.range_line(&[0.0, 0.0, 45.0, 60.0, 95.0], m3.primary, 40.0, 30.0, 100.0, &[(75.0, m3.warn), (90.0, m3.bad)]);
+        c.range_line(&[0.0, 0.0], m3.primary, 40.0, 30.0, 100.0, &[]);
+        c.core_grid(&(0..20).map(|i| CoreLoad { user: i as f32, kernel: 5.0, io: 1.0, low: 1.0, total: i as f32 + 20.0 }).collect::<Vec<_>>());
+        c.core_grid(&[CoreLoad { total: 3.0, ..Default::default() }]);
+        c.segmented(&[(0, m3.primary), (5, m3.tertiary), (u64::MAX / 2, m3.io)], 10, 8.0);
+        c.pressure(&[10.0, 50.0, 95.0], &[0, 1, 2], 20.0);
+        c.pressure(&[10.0, 50.0], &[], 20.0);
+        c.bar(0.0, m3.primary);
+        c.bar(150.0, m3.primary);
+        c.legend(&[(m3.user, "один".into(), "1%".into())]);
+        c.lines(&[1.0], &[1.0, 2.0], m3.primary, m3.tertiary, 20.0, 2.0);
+        c.area(&[1.0], m3.primary, 20.0, 2.0);
+        c.core_heatmap(&Cores::default());
+        assert!(c.y > y0 + 300.0, "каждый элемент сдвигает столбец вниз");
+        assert!(!c.out.is_empty());
+    }
+
+    #[test]
+    fn temp_color_and_gb_text() {
+        let cfg = AppConfig::default();
+        let m3 = M3::build("#3F51B5", true);
+        assert_eq!(temp_color(&cfg, &m3, None), None);
+        assert_eq!(temp_color(&cfg, &m3, Some(80.0)), Some(m3.warn));
+        assert_eq!(temp_color(&cfg, &m3, Some(95.0)), Some(m3.bad));
+        let _l = crate::i18n::lock_lang("en");
+        assert_eq!(gb_text(3 << 30, 1), "3.0\u{a0}GB");
+    }
+}

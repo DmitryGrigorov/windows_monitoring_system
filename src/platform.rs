@@ -17,6 +17,20 @@ pub enum TrayAction {
     Quit,
 }
 
+/// Пункт меню трея по его id.
+fn menu_action(id: &str) -> Option<TrayAction> {
+    Some(match id {
+        "monitor" => TrayAction::Monitor,
+        "planner" => TrayAction::Planner,
+        "update" => TrayAction::Update,
+        "settings" => TrayAction::Settings,
+        "floating" => TrayAction::Floating,
+        "autostart" => TrayAction::Autostart,
+        "quit" => TrayAction::Quit,
+        _ => return None,
+    })
+}
+
 pub struct Tray {
     icon: TrayIcon,
     menu: Menu,
@@ -65,16 +79,7 @@ impl Tray {
         let tx_menu = std::sync::Mutex::new(tx.clone());
         let c1 = ctx.clone();
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
-            let a = match e.id().as_ref() {
-                "monitor" => TrayAction::Monitor,
-                "planner" => TrayAction::Planner,
-                "update" => TrayAction::Update,
-                "settings" => TrayAction::Settings,
-                "floating" => TrayAction::Floating,
-                "autostart" => TrayAction::Autostart,
-                "quit" => TrayAction::Quit,
-                _ => return,
-            };
+            let Some(a) = menu_action(e.id().as_ref()) else { return };
             let _ = tx_menu.lock().unwrap().send(a);
             c1.request_repaint();
         })));
@@ -146,7 +151,11 @@ impl Tray {
 
 /* ───────────────────────────── автозапуск ───────────────────────────── */
 
+#[cfg(not(test))]
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Тесты пишут в свой безобидный ключ, а не в настоящий автозапуск автора.
+#[cfg(test)]
+const RUN_KEY: &str = r"Software\MaterialHudNativeTest\Run";
 /// Своё имя: запись версии на Tauri («Material HUD») не затрагивается.
 const RUN_NAME: &str = "MaterialHudNative";
 
@@ -158,6 +167,8 @@ pub fn autostart_enabled() -> bool {
 /// Запись в HKCU\…\Run: старт тихо, сразу в трей (`--autostart`).
 pub fn set_autostart(on: bool) -> Result<(), String> {
     use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
+    #[cfg(test)]
+    let _ = winreg::RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY);
     let key = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(RUN_KEY, KEY_SET_VALUE).map_err(|e| e.to_string())?;
     if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -173,6 +184,7 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 
 /* ───────────────────────────── единственный экземпляр ───────────────────────────── */
 
+#[cfg(not(test))]
 use windows::core::w;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE};
@@ -180,8 +192,17 @@ use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, OpenEventW, 
 /// Имя объекта ядра для единственного экземпляра. `MHUD_INSTANCE=test` даёт отдельное имя: проверочный
 /// экземпляр запускается рядом с рабочим и не открывает у него настройки (см. «Как проверять»).
 fn instance_name(what: &str) -> Vec<u16> {
+    #[cfg(not(test))]
     let suffix = std::env::var("MHUD_INSTANCE").map(|s| format!(".{s}")).unwrap_or_default();
+    // тесты не трогают объекты работающего экземпляра автора; у каждого теста-потока могут быть свои
+    #[cfg(test)]
+    let suffix = TEST_INSTANCE.with(|s| s.borrow().clone()).unwrap_or_else(|| format!(".unittest-{}", std::process::id()));
     format!("Local\\MaterialHudNative{suffix}.{what}").encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static TEST_INSTANCE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// true — мы первый экземпляр. Иначе просим первый открыть настройки и выходим.
@@ -292,14 +313,34 @@ pub fn open_url(url: &str) {
     if !url.starts_with("https://") {
         return;
     }
-    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
-    unsafe {
-        windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+    #[cfg(test)]
+    SIDE_EFFECTS.lock().unwrap().push(format!("open {url}"));
+    #[cfg(not(test))]
+    {
+        let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), windows::core::PCWSTR(wide.as_ptr()), None, None, windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL);
+        }
     }
 }
 
+/// Открыть папку в Проводнике.
+pub fn open_folder(path: &std::path::Path) {
+    #[cfg(test)]
+    SIDE_EFFECTS.lock().unwrap().push(format!("folder {}", path.display()));
+    #[cfg(not(test))]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+}
+
+/// Тесты не открывают браузер, Проводник и не звенят: действия записываются сюда.
+#[cfg(test)]
+pub static SIDE_EFFECTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// Короткий системный звук: конец фазы Pomodoro, напоминание.
 pub fn chime() {
+    #[cfg(test)]
+    SIDE_EFFECTS.lock().unwrap().push("chime".into());
+    #[cfg(not(test))]
     unsafe {
         let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(windows::Win32::UI::WindowsAndMessaging::MB_ICONASTERISK);
     }
@@ -338,4 +379,149 @@ pub fn time_zone_key() -> String {
         .open_subkey(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation")
         .and_then(|k| k.get_value::<String, _>("TimeZoneKeyName"))
         .unwrap_or_default()
+}
+
+/// Проверки на собственном скрытом окне: стили, подкласс, поиск по заголовку. Ничего на экране автора.
+#[cfg(test)]
+pub mod os_tests {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WS_CAPTION, WS_SYSMENU};
+
+    /// Скрытое окно этого процесса (класс STATIC); уничтожается вместе с `Hidden`.
+    pub struct Hidden(pub HWND);
+
+    impl Hidden {
+        pub fn new(title: &str) -> Self {
+            let t: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+            let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR(t.as_ptr()), WS_CAPTION | WS_SYSMENU, -32000, -32000, 120, 40, None, None, None, None) }.expect("hidden window");
+            Self(h)
+        }
+
+        pub fn raw(&self) -> isize {
+            self.0 .0 as isize
+        }
+    }
+
+    impl Drop for Hidden {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    /// Разбирать сообщения окон этого потока `ms` миллисекунд (вместо `sleep`, когда другой поток шлёт им сообщения).
+    pub fn pump(ms: u64) {
+        use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < until {
+            let mut msg = MSG::default();
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                unsafe {
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn subclass_and_lookup_on_own_window() {
+        let win = Hidden::new("Material HUD unit-test window");
+        // скрытое окно — FindWindow его находит, а чужого окна с таким заголовком нет
+        assert_eq!(super::find_own_window("Material HUD unit-test window"), win.raw());
+        assert_eq!(super::find_own_window("нет такого окна 12345"), 0);
+        // окно рабочего стола Проводника — чужое
+        assert_eq!(super::find_own_window("Program Manager"), 0);
+        super::fix_mouse_reenter(0);
+        super::fix_mouse_reenter(win.raw());
+        unsafe {
+            // клиентская область — всё окно
+            assert_eq!(SendMessageW(win.0, super::WM_NCCALCSIZE, Some(WPARAM(1)), Some(LPARAM(0))).0, 0);
+            SendMessageW(win.0, super::WM_MOUSELEAVE, None, None);
+            SendMessageW(win.0, super::WM_MOUSEMOVE, None, Some(LPARAM(5 | 7 << 16)));
+            SendMessageW(win.0, super::WM_MOUSEMOVE, None, Some(LPARAM(5 | 7 << 16)));
+        }
+        drop(win); // WM_NCDESTROY снимает подкласс
+    }
+
+    #[test]
+    fn tray_menu_items() {
+        use super::TrayAction::*;
+        let ids = ["monitor", "planner", "update", "settings", "floating", "autostart", "quit", "separator"];
+        let got: Vec<_> = ids.iter().map(|i| super::menu_action(i)).collect();
+        assert_eq!(got, [Some(Monitor), Some(Planner), Some(Update), Some(Settings), Some(Floating), Some(Autostart), Some(Quit), None]);
+    }
+
+    /// Настоящий значок в трее (как у тестового запуска приложения) — на долю секунды.
+    #[test]
+    fn tray_icon_texts() {
+        let _l = crate::i18n::lock_lang("ru");
+        let Some(mut tray) = super::Tray::new(egui::Context::default()) else { return };
+        assert_eq!(tray.update_text(), "Проверить обновления");
+        tray.set_update("9.9.9");
+        assert_eq!(tray.update_text(), "Доступна версия 9.9.9");
+        tray.set_update("9.9.9");
+        tray.set_autostart(true);
+        tray.set_floating(true);
+        tray.set_floating(true);
+        tray.set_lang(true);
+        tray.set_lang(true);
+        tray.set_lang(false);
+        // меню у капсулы: без окна ничего не показывается
+        tray.popup(0);
+        assert!(tray.rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn single_instance_with_test_names() {
+        super::TEST_INSTANCE.with(|s| *s.borrow_mut() = Some(format!(".single-{}", std::process::id())));
+        // первый «экземпляр» — мы; второй просит первый открыть настройки
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::listen_second_instance(move || {
+            let _ = tx.send(());
+        });
+        assert!(super::claim_single_instance());
+        assert!(!super::claim_single_instance());
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(5)).is_ok(), "сигнал дошёл");
+    }
+
+    #[test]
+    fn small_system_helpers() {
+        let (rgba, w, h) = super::icon_rgba(include_bytes!("../assets/tray.png"));
+        assert_eq!(rgba.len() as u32, w * h * 4);
+        let p = super::cursor_pos();
+        assert!(p.x.is_finite() && p.y.is_finite());
+        assert!(!super::session_ending());
+        assert!(!super::time_zone_key().is_empty());
+        // процесс уже вышел — ждать нечего; живой — ждём не дольше заданного
+        let mut child = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        super::wait_for_exit(pid, 5000);
+        super::wait_for_exit(u32::MAX - 1, 10);
+        // только https
+        super::SIDE_EFFECTS.lock().unwrap().retain(|e| !e.contains("example"));
+        super::open_url("http://example.com");
+        assert!(!super::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains("example")));
+        let win = Hidden::new("hwnd-of");
+        struct H(isize);
+        impl raw_window_handle::HasWindowHandle for H {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+                let mut w = raw_window_handle::Win32WindowHandle::new(std::num::NonZeroIsize::new(self.0).unwrap());
+                w.hinstance = None;
+                Ok(unsafe { raw_window_handle::WindowHandle::borrow_raw(raw_window_handle::RawWindowHandle::Win32(w)) })
+            }
+        }
+        assert_eq!(super::hwnd_of(&H(win.raw())), win.raw());
+        struct NoWin;
+        impl raw_window_handle::HasWindowHandle for NoWin {
+            fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+                Err(raw_window_handle::HandleError::Unavailable)
+            }
+        }
+        assert_eq!(super::hwnd_of(&NoWin), 0);
+    }
 }

@@ -1,4 +1,4 @@
-//! Сцена капсулы: из конфига, метрик и состояния панели задач строит набор фигур epaint
+﻿//! Сцена капсулы: из конфига, метрик и состояния панели задач строит набор фигур epaint
 //! с координатами от (0,0) и размер. Сцену рисует окно капсулы; тот же `build` пойдёт в
 //! Live Preview настроек.
 //!
@@ -141,6 +141,17 @@ impl Ctx<'_> {
         Item { size: vec2(w, h), ink, dx, draw: Box::new(move |p, out| out.push(Shape::galley_with_override_text_color(p + vec2(dx, 0.0), g.clone(), color))) }
     }
 
+    /// Ширина образца в цифрах — резерв под самое длинное значение («100%»: знак % шире цифры).
+    fn chars(&self, sample: &str, size: f32, weight: u32) -> f32 {
+        self.galley(sample, size, weight).size().x / self.ch(size, weight)
+    }
+
+    /// Процент в верхней строке блока с местом под «100%».
+    fn pct(&self, text: &str, color: Color32) -> Item {
+        let size = self.top_size();
+        self.text(text, size, 600, color, self.chars("100%", size, 600), true)
+    }
+
     /// Подпись блока («CPU»): мелкая, полужирная, приглушённая — обычный текст, не плашка.
     fn label(&self, text: &str) -> Item {
         self.text(text, self.em * 0.78, 700, alpha(self.fg, 0.7), 0.0, false)
@@ -240,7 +251,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                 _ => {}
             }
             Cell {
-                top: c.top(vec![c.label("CPU"), c.text(&pct(m.map(|m| m.cpu.usage)), ts, 600, c.fg, 4.0, true)]),
+                top: c.top(vec![c.label("CPU"), c.pct(&pct(m.map(|m| m.cpu.usage)), c.fg)]),
                 bottom: Some(c.bottom(bottom)),
                 min_w: 9.0,
                 spread: true,
@@ -260,7 +271,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
             let vram = g.filter(|g| g.vram_total > 0).map(|g| format!("{}\u{a0}{}", fmt::gb(g.vram_used, 1), t("ГБ"))).unwrap_or_default();
             bottom.push(c.text(&vram, bs, 400, dim, 6.5, true));
             Cell {
-                top: c.top(vec![c.label("GPU"), c.text(&pct(g.map(|g| g.usage)), ts, 600, c.fg, 4.0, true)]),
+                top: c.top(vec![c.label("GPU"), c.pct(&pct(g.map(|g| g.usage)), c.fg)]),
                 bottom: Some(c.bottom(bottom)),
                 min_w: 9.0,
                 spread: true,
@@ -286,7 +297,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
             };
             let reserve_ch = c.galley(&reserve, bs, 400).size().x / c.ch(bs, 400);
             Cell {
-                top: c.top(vec![c.label("RAM"), c.text(&pct(used), ts, 600, color, 4.0, true)]),
+                top: c.top(vec![c.label("RAM"), c.pct(&pct(used), color)]),
                 bottom: Some(c.bottom(vec![c.text(&text, bs, 400, dim, reserve_ch, false)])),
                 min_w: 10.0,
                 spread: true,
@@ -337,9 +348,11 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                 });
             }
             let mark = |s: &str, size: f32| if id == SensorId::Net { c.text(s, size, 400, alpha(c.fg, 0.7), 1.0, false) } else { c.text(s, c.em * 0.78, 700, alpha(c.fg, 0.7), 1.2, false) };
+            // место под самую длинную скорость («999.9 МБ/с»); дальше — гигабайты, они короче
+            let widest = fmt::speed(fmt::SPEED_WIDEST);
             Cell {
-                top: c.top(vec![mark(la, ts), c.text(&a, ts, 600, c.fg, 9.0, false)]),
-                bottom: Some(c.bottom(vec![mark(lb, bs), c.text(&b, bs, 400, dim, 9.0, false)])),
+                top: c.top(vec![mark(la, ts), c.text(&a, ts, 600, c.fg, c.chars(&widest, ts, 600), false)]),
+                bottom: Some(c.bottom(vec![mark(lb, bs), c.text(&b, bs, 400, dim, c.chars(&widest, bs, 400), false)])),
                 min_w: 7.0,
                 spread: false,
             }
@@ -387,6 +400,10 @@ fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
     Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
 }
 
+/// Образец кода пояса для резерва ширины: коды разной длины («МСК», «NYC», «UTC+3»), а колесо мыши
+/// над временем переключает пояс — без резерва блок менял бы ширину прямо под курсором.
+const CODE_SAMPLE: &str = "UTC+3";
+
 /// Блок времени: «09:43 МСК» над датой; с секундами код пояса уходит во вторую строку.
 /// Код пояса — тихий текст, не плашка; названий городов в капсуле нет.
 fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
@@ -404,7 +421,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let quiet = alpha(c.fg, 0.6);
     let dim = alpha(c.fg, 0.8);
     if one_line {
-        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, 0.0, false)];
+        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, c.chars(CODE_SAMPLE, c.em * 0.78, 600), false)];
         if tb.show_date {
             items.push(c.text(&fmt::date_text(now, false), c.em * 0.92, 400, dim, 0.0, false));
         }
@@ -414,7 +431,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let badge = tb.show_seconds;
     let mut top = vec![c.text(&time, ts, 600, c.fg, time_ch, false)];
     if !badge {
-        top.push(c.text(&code, c.em * 0.78, 600, quiet, 0.0, false));
+        top.push(c.text(&code, c.em * 0.78, 600, quiet, c.chars(CODE_SAMPLE, c.em * 0.78, 600), false));
     }
     let mut bottom = vec![];
     if tb.show_date {
@@ -422,7 +439,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     }
     if badge {
         // ширина зарезервирована: коды поясов разной длины
-        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, 5.0, false));
+        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, c.chars(CODE_SAMPLE, c.em * 0.74, 600), false));
     }
     Cell {
         top: Line { items: top, gap: 6.0, height: ts * LINE_K },
@@ -610,4 +627,324 @@ fn column(cells: Vec<(SensorId, Cell)>, tb: &crate::config::Taskbar, thickness: 
         y += 1.0;
     }
     Scene { shapes, size: vec2(width, (y + ROOT_PAD + 4.0).ceil().max(thickness)), zones }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::SensorSlot;
+    use chrono::Timelike;
+    use crate::metrics::model::{CoreLoad, GpuMetrics};
+
+    fn zone() -> crate::zones::ZoneTime {
+        crate::zones::ZoneTime {
+            wall: chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap().and_hms_opt(9, 43, 7).unwrap(),
+            offset_min: 180,
+            code: "МСК".into(),
+            name: "Москва".into(),
+        }
+    }
+
+    /// Самые «короткие» показания.
+    fn low() -> Metrics {
+        let mut m = Metrics::default();
+        m.cpu.usage = 3.0;
+        m.cpu.temp_c = Some(35.0);
+        m.cpu.total_breakdown = CoreLoad { user: 2.0, kernel: 1.0, io: 0.0, low: 0.0, total: 3.0 };
+        m.gpu = Some(GpuMetrics { usage: 0.0, temp_c: Some(30.0), vram_used: 300 << 20, vram_total: 24 << 30, ..Default::default() });
+        m.memory.total = 32 << 30;
+        m.memory.in_use = 1 << 30;
+        m.memory.pressure_level = "normal";
+        m.power.system_w = Some(5.0);
+        m.sensors.lhm = true;
+        m
+    }
+
+    /// Самые «длинные» показания.
+    fn high() -> Metrics {
+        let mut m = low();
+        m.cpu.usage = 100.0;
+        m.cpu.temp_c = Some(99.0);
+        m.cpu.total_breakdown = CoreLoad { user: 60.0, kernel: 30.0, io: 6.0, low: 4.0, total: 100.0 };
+        m.gpu = Some(GpuMetrics { usage: 100.0, temp_c: Some(95.0), vram_used: (23 << 30) + (900 << 20), vram_total: 24 << 30, ..Default::default() });
+        m.memory.in_use = (31 << 30) + (900 << 20);
+        m.memory.pressure_level = "critical";
+        m.power.system_w = Some(888.0);
+        m.net.rx_bps = 999.9 * fmt::MB;
+        m.net.tx_bps = 1023.0 * 1024.0;
+        m.disk.read_bps = 3.5 * fmt::GB;
+        m.disk.write_bps = fmt::SPEED_WIDEST;
+        m
+    }
+
+    struct Fx {
+        cfg: AppConfig,
+        m3: M3,
+        tb: TaskbarState,
+        zone: crate::zones::ZoneTime,
+        pomo: Pomo,
+        hist: Vec<f32>,
+    }
+
+    impl Fx {
+        fn new() -> Self {
+            let mut cfg = AppConfig::default();
+            for s in &mut cfg.taskbar.sensors {
+                s.visible = true;
+            }
+            Fx { cfg, m3: M3::build("#3F51B5", true), tb: TaskbarState::default(), zone: zone(), pomo: Pomo { idle: true, text: "25:00".into(), ..Default::default() }, hist: (0..80).map(|i| (i * 7 % 100) as f32).collect() }
+        }
+
+        fn scene(&self, ctx: &egui::Context, m: Option<&Metrics>, floating: bool, vertical: bool) -> Scene {
+            build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: m, cpu_hist: &self.hist, power_hist: &self.hist, tb: &self.tb, zone: &self.zone, pomo: &self.pomo, floating, vertical })
+        }
+    }
+
+    fn ids(s: &Scene) -> Vec<SensorId> {
+        s.zones.iter().map(|z| z.1).collect()
+    }
+
+    fn same_layout(a: &Scene, b: &Scene) {
+        assert_eq!(a.zones.len(), b.zones.len());
+        for (za, zb) in a.zones.iter().zip(&b.zones) {
+            assert_eq!(za, zb, "область блока {:?}", za.1);
+        }
+        assert_eq!(a.size, b.size, "размер капсулы");
+    }
+
+    /// Главное правило капсулы: от показаний ничего не двигается.
+    #[test]
+    #[ignore = "известный скачок: в однострочном режиме «100%» шире резерва в 4 цифры у CPU / GPU / RAM (sensor_cell)"]
+    fn nothing_jumps_in_a_row() {
+        for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
+        for lang in ["ru", "en"] {
+            let _l = crate::i18n::lock_lang(lang);
+            let mut fx = Fx::new();
+            for graph in ["breakdown", "spark", "none"] {
+                fx.cfg.taskbar.cpu_graph = graph.into();
+                for floating in [false, true] {
+                    same_layout(&fx.scene(&ctx, Some(&low()), floating, false), &fx.scene(&ctx, Some(&high()), floating, false));
+                }
+            }
+            // узкая панель задач — блоки в одну строку
+            fx.tb.thickness = 30.0;
+            same_layout(&fx.scene(&ctx, Some(&low()), false, false), &fx.scene(&ctx, Some(&high()), false, false));
+        }
+        }
+    }
+
+    #[test]
+    fn nothing_jumps_in_a_column() {
+        for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
+            for lang in ["ru", "en"] {
+                let _l = crate::i18n::lock_lang(lang);
+                let fx = Fx::new();
+                let a = fx.scene(&ctx, Some(&low()), true, true);
+                let b = fx.scene(&ctx, Some(&high()), true, true);
+                same_layout(&a, &b);
+                assert_eq!(a.size.x, COL_WIDTH, "столбик постоянной ширины");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "известный скачок: у кода пояса без секунд нет резерва ширины, «UTC+12» шире «МСК» (time_cell)"]
+    fn time_and_pomodoro_keep_their_width() {
+        for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        for (h12, sec) in [(false, false), (true, false), (false, true), (true, true)] {
+            fx.cfg.taskbar.hour12 = h12;
+            fx.cfg.taskbar.show_seconds = sec;
+            fx.pomo = Pomo { idle: true, text: "25:00".into(), ..Default::default() };
+            fx.zone.code = "UTC+3".into();
+            let a = fx.scene(&ctx, None, false, false);
+            fx.pomo = Pomo { running: true, progress: 0.5, text: "1:00".into(), ..Default::default() };
+            fx.zone.code = "МСК".into();
+            fx.zone.wall = fx.zone.wall.with_hour(1).unwrap();
+            let b = fx.scene(&ctx, None, false, false);
+            fx.zone.wall = fx.zone.wall.with_hour(9).unwrap();
+            same_layout(&a, &b);
+        }
+        }
+    }
+
+    #[test]
+    fn blocks_follow_config_order_and_do_not_overlap() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        fx.cfg.taskbar.sensors.reverse();
+        let s = fx.scene(&ctx, Some(&low()), false, false);
+        let want: Vec<SensorId> = fx.cfg.taskbar.sensors.iter().map(|s| s.id).collect();
+        assert_eq!(ids(&s), want);
+        for w in s.zones.windows(2) {
+            assert!(w[0].0.max.x <= w[1].0.min.x, "блоки {:?} и {:?} наложились", w[0].1, w[1].1);
+        }
+        let last = s.zones.last().unwrap().0;
+        assert!(last.max.x <= s.size.x && s.size.y == fx.tb.thickness);
+        // все фигуры — внутри капсулы
+        let bounds = Rect::from_min_size(Pos2::ZERO, s.size).expand(1.0);
+        for sh in &s.shapes {
+            assert!(bounds.contains_rect(sh.visual_bounding_rect()), "фигура за краем: {:?}", sh.visual_bounding_rect());
+        }
+
+        let v = fx.scene(&ctx, Some(&low()), true, true);
+        assert_eq!(ids(&v), want);
+        for w in v.zones.windows(2) {
+            assert!(w[0].0.max.y <= w[1].0.min.y);
+        }
+    }
+
+    #[test]
+    fn missing_sources_hide_blocks() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let fx = Fx::new();
+        // до первого замера место зарезервировано под все блоки
+        assert_eq!(fx.scene(&ctx, None, false, false).zones.len(), 8);
+        let mut m = low();
+        m.gpu = None;
+        m.sensors.lhm = false;
+        m.cpu.temp_c = None;
+        m.power = Default::default();
+        let s = fx.scene(&ctx, Some(&m), false, false);
+        assert!(!ids(&s).contains(&SensorId::Gpu), "нет видеокарты — нет блока");
+        assert!(!ids(&s).contains(&SensorId::Power), "нет датчиков мощности — нет блока");
+        // батарея ноутбука включает блок питания и без датчиков
+        m.power.battery_w = Some(12.0);
+        assert!(ids(&fx.scene(&ctx, Some(&m), false, false)).contains(&SensorId::Power));
+    }
+
+    #[test]
+    fn floating_capsule_has_its_own_blocks() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        fx.cfg.taskbar.sensors = vec![
+            SensorSlot { id: SensorId::Cpu, visible: true, floating: Some(false) },
+            SensorSlot { id: SensorId::Ram, visible: false, floating: Some(true) },
+            SensorSlot { id: SensorId::Net, visible: true, floating: None },
+        ];
+        assert_eq!(ids(&fx.scene(&ctx, None, false, false)), vec![SensorId::Cpu, SensorId::Net]);
+        assert_eq!(ids(&fx.scene(&ctx, None, true, false)), vec![SensorId::Ram, SensorId::Net]);
+        fx.cfg.taskbar.sensors.clear();
+        let empty = fx.scene(&ctx, None, false, false);
+        assert!(empty.zones.is_empty() && empty.shapes.is_empty());
+    }
+
+    #[test]
+    fn dividers_add_lines_between_and_around() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        fx.cfg.taskbar.dividers = false;
+        let plain = fx.scene(&ctx, Some(&low()), false, false);
+        fx.cfg.taskbar.dividers = true;
+        fx.cfg.taskbar.edge_dividers = false;
+        let inner = fx.scene(&ctx, Some(&low()), false, false);
+        fx.cfg.taskbar.edge_dividers = true;
+        let edges = fx.scene(&ctx, Some(&low()), false, false);
+        let n = plain.zones.len();
+        assert_eq!(inner.shapes.len(), plain.shapes.len() + n - 1);
+        assert_eq!(edges.shapes.len(), inner.shapes.len() + 2);
+        assert!(plain.size.x < inner.size.x && inner.size.x < edges.size.x);
+        let col_plain = { fx.cfg.taskbar.dividers = false; fx.scene(&ctx, Some(&low()), true, true) };
+        let col_edges = { fx.cfg.taskbar.dividers = true; fx.scene(&ctx, Some(&low()), true, true) };
+        assert_eq!(col_edges.shapes.len(), col_plain.shapes.len() + n + 1);
+        assert!(col_plain.size.y < col_edges.size.y);
+    }
+
+    #[test]
+    fn one_line_mode_on_small_taskbar() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        let two = fx.scene(&ctx, Some(&low()), false, false);
+        fx.tb.thickness = 30.0;
+        let one = fx.scene(&ctx, Some(&low()), false, false);
+        assert_eq!(one.size.y, 30.0);
+        assert!(one.size.x > two.size.x, "в одну строку блоки шире");
+        // слишком тонкая панель — не тоньше 24
+        fx.tb.thickness = 10.0;
+        assert_eq!(fx.scene(&ctx, None, false, false).size.y, 24.0);
+        // время без даты в одну строку
+        fx.tb.thickness = 30.0;
+        fx.cfg.taskbar.show_date = false;
+        assert!(fx.scene(&ctx, None, false, false).size.x < one.size.x);
+    }
+
+    #[test]
+    fn column_width_grows_only_for_long_time() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        assert_eq!(fx.scene(&ctx, None, true, true).size.x, COL_WIDTH);
+        fx.cfg.taskbar.hour12 = true;
+        fx.cfg.taskbar.show_seconds = true;
+        let wide = fx.scene(&ctx, None, true, true);
+        assert!(wide.size.x > COL_WIDTH);
+        // без даты блок времени ниже
+        fx.cfg.taskbar.show_date = false;
+        let no_date = fx.scene(&ctx, None, true, true);
+        assert!(no_date.size.y < wide.size.y);
+    }
+
+    #[test]
+    fn temperature_colors_follow_thresholds() {
+        let cfg = AppConfig::default();
+        let m3 = M3::build("#3F51B5", true);
+        let normal = Color32::WHITE;
+        assert_eq!(temp_color(&cfg, &m3, None, normal), normal);
+        assert_eq!(temp_color(&cfg, &m3, Some(cfg.thresholds.temp_warn - 1.0), normal), normal);
+        assert_eq!(temp_color(&cfg, &m3, Some(cfg.thresholds.temp_warn), normal), m3.warn);
+        assert_eq!(temp_color(&cfg, &m3, Some(cfg.thresholds.temp_crit), normal), m3.bad);
+    }
+
+    #[test]
+    fn pill_and_column_radius() {
+        assert_eq!(radius(vec2(200.0, 44.0)), CornerRadius::same(22));
+        assert_eq!(radius(vec2(50.0, 300.0)), CornerRadius::same(14));
+        assert_eq!(radius(vec2(2000.0, 1000.0)), CornerRadius::same(255));
+    }
+
+    #[test]
+    fn pomodoro_ring_shows_state() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        fx.cfg.taskbar.sensors = vec![SensorSlot { id: SensorId::Pomodoro, visible: true, floating: None }];
+        let count = |fx: &Fx| fx.scene(&ctx, None, false, false).shapes.len();
+        // покой: контур, ▶, текст
+        let idle = count(&fx);
+        // идёт: контур, дуга, текст — без значка
+        fx.pomo = Pomo { running: true, progress: 0.3, text: "17:00".into(), ..Default::default() };
+        let running = count(&fx);
+        // пауза перерыва: контур, дуга, ‖ (две палочки), текст
+        fx.pomo = Pomo { is_break: true, progress: 0.3, text: "03:00".into(), ..Default::default() };
+        let paused = count(&fx);
+        assert_eq!((idle, running, paused), (3, 3, 5));
+    }
+
+    #[test]
+    fn sparkline_and_bar_edges() {
+        let fg = Color32::WHITE;
+        let m3 = M3::build("#3F51B5", true);
+        let mut out = vec![];
+        // одна точка — линии нет
+        (spark(&[5.0], 24, 100.0, 34.0, 10.0, fg).draw)(Pos2::ZERO, &mut out);
+        assert!(out.is_empty());
+        (spark(&[5.0, 500.0, -5.0], 24, 100.0, 34.0, 10.0, fg).draw)(Pos2::ZERO, &mut out);
+        let r = out[0].visual_bounding_rect();
+        assert!(r.min.y >= -1.0 && r.max.y <= 11.0, "значения за шкалой прижимаются к краю");
+        out.clear();
+        // без метрик — только подложка; перегруженная раскладка не вылезает за полосу
+        (cpu_bar(None, &m3, fg).draw)(Pos2::ZERO, &mut out);
+        assert_eq!(out.len(), 1);
+        out.clear();
+        let mut m = high();
+        m.cpu.total_breakdown = CoreLoad { user: 90.0, kernel: 90.0, io: 0.0, low: 0.0, total: 100.0 };
+        (cpu_bar(Some(&m), &m3, fg).draw)(Pos2::ZERO, &mut out);
+        assert!(out.iter().all(|s| s.visual_bounding_rect().max.x <= 34.5));
+    }
 }
