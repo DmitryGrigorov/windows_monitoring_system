@@ -345,8 +345,8 @@ WinAPI — через крейт `windows` 0.62 (как в версии на Tau
 - Встроенные окна-спутники стенд ставит в левый верхний угол — на капсулу; тесты `App` отодвигают их (`park`).
   Капсула принимает ввод только над своим слоем (`capsule_input(.., layer)`).
 - Покрытие без установки инструментов: `RUSTFLAGS=-C instrument-coverage`, отдельный `--target-dir`, затем
-  `llvm-profdata merge` и `llvm-cov report/show -sources src` из `rustup component llvm-tools`. 2026-12-03: 153 теста,
-  97 % строк. Поток `taskbar` тест запускает на скрытом окне-пустышке (`placement_thread_on_a_dummy_window`,
+  `llvm-profdata merge` и `llvm-cov report/show -sources src` из `rustup component llvm-tools`. 2026-12-03 (0.3.8): 155 тестов
+  (`live_github` — `#[ignore]`), 96,8 % строк. Поток `taskbar` тест запускает на скрытом окне-пустышке (`placement_thread_on_a_dummy_window`,
   останавливается `test_hooks::STOP`; пока ждёт — разбирает сообщения окна, иначе поток `taskbar` встанет на
   `SetWindowLongPtr`). Не покрыто нарочно: удержание фокуса панели (`set_foreground` забирает фокус у автора),
   размещение при видимой панели (у автора она автоскрывается), меню трея у капсулы (модальное), выход из трея
