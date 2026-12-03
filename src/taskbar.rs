@@ -515,11 +515,12 @@ fn taskbar_of(watch: Option<(isize, isize)>) -> isize {
 }
 
 /// `band` — HWND корневого окна eframe; `ctx` — чтобы перерисовать капсулу при смене состояния.
-pub fn spawn(band: isize, ctx: egui::Context) {
+/// Поток живёт, пока жив процесс; дескриптор нужен тесту, чтобы дождаться остановки (`test_hooks::STOP`).
+pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<()>> {
     if band == 0 {
-        return;
+        return None;
     }
-    std::thread::Builder::new()
+    let handle = std::thread::Builder::new()
         .name("taskbar".into())
         .spawn(move || {
             let band = HWND(band as *mut _);
@@ -746,6 +747,7 @@ pub fn spawn(band: isize, ctx: egui::Context) {
             }
         })
         .expect("spawn taskbar thread");
+    Some(handle)
 }
 
 #[cfg(test)]
@@ -840,7 +842,7 @@ mod tests {
         set_content_size(40.0, 48.0);
         test_hooks::STOP.store(false, std::sync::atomic::Ordering::Relaxed);
         let ctx = egui::Context::default();
-        spawn(win.raw(), ctx.clone());
+        let thread = spawn(win.raw(), ctx.clone()).expect("поток запущен");
         // окно-пустышка принадлежит этому потоку: пока ждём, разбираем его сообщения, как поток интерфейса
         let pump = crate::platform::os_tests::pump;
         pump(1600);
@@ -849,8 +851,16 @@ mod tests {
         pump(600);
         set_opts(Opts { enabled: false, position: "auto".into(), offset: 8.0 });
         pump(600);
+        // Ждём, пока поток действительно выйдет: STOP он проверяет раз в полный такт, а под нагрузкой
+        // ещё и ждёт окно-пустышку. Оставшийся поток писал бы в общее состояние настоящую панель автора
+        // (автоскрытие — «капсула скрыта»), и тесты `App` после этого закрывали карточки сами.
         test_hooks::STOP.store(true, std::sync::atomic::Ordering::Relaxed);
-        pump(500);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !thread.is_finished() && std::time::Instant::now() < until {
+            pump(20);
+        }
+        assert!(thread.is_finished(), "поток taskbar остановился");
+        thread.join().unwrap();
         assert!(st.found, "панель задач найдена");
         assert!(st.thickness > 20.0 && st.scale >= 1.0);
         drop(win);

@@ -288,21 +288,28 @@ pub fn fix_mouse_reenter(hwnd: isize) {
     }
 }
 
-/// HWND видимого окна нашего процесса с таким заголовком (0 — не найдено). Нужен для окон,
+/// HWND окна нашего процесса с таким заголовком (0 — не найдено). Нужен для окон,
 /// созданных egui как дополнительные viewport'ы: их дескриптор egui не отдаёт.
+/// Окна с тем же заголовком бывают и у других процессов (второй экземпляр `MHUD_INSTANCE=test`,
+/// `cargo run` рядом с установленной версией), поэтому перебираются все, а не только первое.
 pub fn find_own_window(title: &str) -> isize {
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowThreadProcessId};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
     let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut after: Option<windows::Win32::Foundation::HWND> = None;
     unsafe {
-        let Ok(h) = FindWindowW(windows::core::PCWSTR::null(), windows::core::PCWSTR(wide.as_ptr())) else { return 0 };
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == std::process::id() {
-            h.0 as isize
-        } else {
-            0
+        while let Ok(h) = FindWindowExW(None, after, windows::core::PCWSTR::null(), windows::core::PCWSTR(wide.as_ptr())) {
+            if h.0.is_null() {
+                break;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() {
+                return h.0 as isize;
+            }
+            after = Some(h);
         }
     }
+    0
 }
 
 /// Официальная страница загрузки LibreHardwareMonitor (бесплатная программа, MPL-2.0).

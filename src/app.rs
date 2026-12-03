@@ -733,6 +733,9 @@ impl App {
 
     /// MHUD_DEBUG_CARD=1 — печатать в stderr, почему открылась или закрылась карточка.
     fn card_log(&self, what: &str) {
+        // в тестах — всегда в память: падение теста карточки показывает, почему она открылась / закрылась
+        #[cfg(test)]
+        tests::CARD_TRACE.lock().unwrap_or_else(|e| e.into_inner()).push(what.to_string());
         if std::env::var_os("MHUD_DEBUG_CARD").is_some() {
             eprintln!("{:>8.3} card: {what}", self.started.elapsed().as_secs_f64());
         }
@@ -1464,6 +1467,14 @@ mod tests {
     use egui_kittest::kittest::Queryable;
     use egui_kittest::Harness;
 
+    /// Журнал карточки (`App::card_log`) текущего теста; очищается в `guard()`.
+    pub static CARD_TRACE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// Журнал карточки одной строкой — для сообщений проверок.
+    fn card_trace() -> String {
+        CARD_TRACE.lock().unwrap_or_else(|e| e.into_inner()).join(" → ")
+    }
+
     /// Капсула видна: панель задач внизу экрана 1920×1080, толщина 48.
     fn visible_taskbar() {
         test_hooks::set_state(taskbar::TaskbarState { found: true, visible: true, thickness: 48.0, ..Default::default() });
@@ -1544,6 +1555,7 @@ mod tests {
     fn guard() -> std::sync::MutexGuard<'static, ()> {
         let g = test_hooks::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         visible_taskbar();
+        CARD_TRACE.lock().unwrap_or_else(|e| e.into_inner()).clear();
         g
     }
 
@@ -1957,7 +1969,7 @@ mod tests {
         assert!(h.state().cfg.system.sensors_hint_shown);
         // карточка из капсулы в панели: окно найдено и отдано потоку taskbar
         { let p = zone(&h, SensorId::Cpu).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
-        assert_eq!(h.state().card.as_ref().map(|c| c.hwnd), Some(card_win.raw()));
+        assert_eq!(h.state().card.as_ref().map(|c| c.hwnd), Some(card_win.raw()), "карточка: {}", card_trace());
         assert_eq!(test_hooks::card(), card_win.raw());
         // топ процессов приходит — карточка ставит его в спокойный порядок, каждое пятое — заново
         for seq in 1..=6 {
@@ -1979,7 +1991,7 @@ mod tests {
             top.list = vec![crate::metrics::model::ProcessInfo { pid: 1, name: "a.exe".into(), cpu: 1.0, memory: 1 << 30 }];
         }
         h.run_ok();
-        assert_eq!(h.state().card.as_ref().map(|c| c.rows.len()), Some(1));
+        assert_eq!(h.state().card.as_ref().map(|c| c.rows.len()), Some(1), "карточка: {}", card_trace());
         // столбик у нижнего края экрана поднимается целиком на экран
         h.state_mut().cfg.floating.vertical = true;
         h.state_mut().cfg.floating.y = Some(900.0);
