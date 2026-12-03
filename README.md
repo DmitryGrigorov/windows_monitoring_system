@@ -1,5 +1,13 @@
 # Material HUD (native)
 
+[![Latest release](https://img.shields.io/github/v/release/DmitryGrigorov/windows_monitoring_system?label=release)](https://github.com/DmitryGrigorov/windows_monitoring_system/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/DmitryGrigorov/windows_monitoring_system/total)](https://github.com/DmitryGrigorov/windows_monitoring_system/releases)
+![Windows 10 / 11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?logo=windows&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-2021-DEA584?logo=rust&logoColor=white)
+![egui 0.37](https://img.shields.io/badge/egui-0.37-6E56CF)
+![Portable exe ~10 MB](https://img.shields.io/badge/portable%20exe-~10%20MB-2EA44F)
+[![Last commit](https://img.shields.io/github/last-commit/DmitryGrigorov/windows_monitoring_system/main)](https://github.com/DmitryGrigorov/windows_monitoring_system/commits/main)
+
 A **system monitor for Windows 10/11** that lives in the taskbar: live CPU, GPU, memory, disk, network
 and power in a small capsule, a card with two-minute graphs for every block and a full System Monitor
 with what Task Manager shows — per-core load, memory modules, every disk and network adapter, GPU
