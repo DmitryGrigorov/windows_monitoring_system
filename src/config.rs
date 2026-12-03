@@ -303,6 +303,8 @@ pub struct AppConfig {
     pub notifications: Notifications,
     /// Открытая вкладка планировщика: "calendar" | "pomodoro" | "zones".
     pub planner_tab: String,
+    /// Режим календаря планировщика: "year" | "month" | "week" (пусто — месяц).
+    pub planner_view: String,
 }
 
 impl AppConfig {

@@ -189,6 +189,26 @@ pub fn month_title(year: i32, month0: usize) -> String {
     format!("{} {year}", if is_en() { MON_LONG_EN[month0] } else { MON_NOM_RU[month0] })
 }
 
+/// «Декабрь» / «December».
+pub fn month_name(month0: usize) -> &'static str {
+    if is_en() {
+        MON_LONG_EN[month0]
+    } else {
+        MON_NOM_RU[month0]
+    }
+}
+
+const MON_SHORT_RU: [&str; 12] = ["Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"];
+
+/// Короткое название месяца для сетки выбора: «Янв» / «Jan».
+pub fn month_short(month0: usize) -> &'static str {
+    if is_en() {
+        MON_EN[month0]
+    } else {
+        MON_SHORT_RU[month0]
+    }
+}
+
 /// Короткие дни недели с понедельника.
 pub fn weekdays_short() -> [&'static str; 7] {
     if is_en() {

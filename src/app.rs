@@ -452,6 +452,11 @@ impl App {
         self.planner = p;
     }
 
+    #[cfg(test)]
+    pub fn planner_cal(&self) -> Option<&crate::calendar::Calendar> {
+        self.planner.cal()
+    }
+
     /// Открыть планировщик (на вкладке `tab`, если она задана) и вывести окно вперёд.
     pub fn open_planner(&mut self, tab: Option<&str>) {
         if let Some(tab) = tab {

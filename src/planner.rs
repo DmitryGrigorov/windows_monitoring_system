@@ -4,6 +4,7 @@
 //! Перенесено из версии на Tauri в урезанном виде: без подписок .ics, производственного
 //! календаря, разбора задач на естественном языке, фоновых звуков и своих профилей Pomodoro.
 use crate::app::App;
+use crate::calendar::{self, Calendar};
 use crate::config::ClockZone;
 use crate::fonts::ui_bold;
 use crate::format as fmt;
@@ -11,7 +12,7 @@ use crate::i18n::t;
 use crate::pomodoro::{self, Phase};
 use crate::theme::{alpha, M3};
 use crate::zones;
-use chrono::{Datelike, NaiveDate, Utc};
+use chrono::Utc;
 use egui::epaint::{PathShape, PathStroke};
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportBuilder, ViewportId};
 
@@ -25,11 +26,17 @@ pub fn viewport_id() -> ViewportId {
 /// Состояние окна, которое не хранится в конфиге.
 #[derive(Default)]
 pub struct PlannerUi {
-    /// Первый день показанного месяца и выбранный день; `None` — сегодня.
-    month: Option<NaiveDate>,
-    selected: Option<NaiveDate>,
+    /// Календарь (создаётся при первом показе: нужен сегодняшний день и режим из конфига).
+    cal: Option<Calendar>,
     new_task: String,
     zone_query: String,
+}
+
+#[cfg(test)]
+impl PlannerUi {
+    pub fn cal(&self) -> Option<&Calendar> {
+        self.cal.as_ref()
+    }
 }
 
 /// Команды Pomodoro из любого окна.
@@ -150,72 +157,18 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
 
 fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
     let today = chrono::Local::now().date_naive();
-    let selected = *st.selected.get_or_insert(today);
-    let month = *st.month.get_or_insert(today.with_day(1).unwrap_or(today));
+    let cal = st.cal.get_or_insert_with(|| Calendar::new(today, calendar::Mode::from_id(&app.cfg.planner_view)));
+    // в режиме «Год» карточка плавно расширяется на всё окно, задачи дня уходят
+    let full = ui.available_width();
+    let target = if cal.mode == calendar::Mode::Year { full } else { calendar::WIDTH };
+    let w = ui.ctx().animate_value_with_time(ui.scope_id().with("calendar-width"), target, calendar::ANIM);
     ui.horizontal_top(|ui| {
-        // месяц
-        ui.vertical(|ui| {
-            ui.set_width(7.0 * 46.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(fmt::month_title(month.year(), month.month0() as usize)).size(16.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let next = ui.button("›").on_hover_text(t("Следующий месяц"));
-                    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Следующий месяц")));
-                    if next.clicked() {
-                        st.month = month.checked_add_months(chrono::Months::new(1));
-                    }
-                    if ui.button(t("Сегодня")).clicked() {
-                        st.month = today.with_day(1);
-                        st.selected = Some(today);
-                    }
-                    let prev = ui.button("‹").on_hover_text(t("Предыдущий месяц"));
-                    prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Предыдущий месяц")));
-                    if prev.clicked() {
-                        st.month = month.checked_sub_months(chrono::Months::new(1));
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            let (cw, ch) = (46.0, 40.0);
-            let (head, _) = ui.allocate_exact_size(vec2(7.0 * cw, 22.0), Sense::hover());
-            for (i, wd) in fmt::weekdays_short().iter().enumerate() {
-                ui.painter().text(pos2(head.min.x + (i as f32 + 0.5) * cw, head.center().y), Align2::CENTER_CENTER, wd, FontId::proportional(12.0), m3.on_surface_variant);
-            }
-            let start = month - chrono::Days::new(month.weekday().num_days_from_monday() as u64);
-            let (grid, _) = ui.allocate_exact_size(vec2(7.0 * cw, 6.0 * ch), Sense::hover());
-            // всегда шесть недель: высота окна не зависит от месяца
-            for i in 0..42u64 {
-                let d = start + chrono::Days::new(i);
-                let cell = Rect::from_min_size(grid.min + vec2((i % 7) as f32 * cw, (i / 7) as f32 * ch), vec2(cw, ch));
-                let resp = ui.interact(cell, ui.scope_id().with(("day", i)), Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, d == selected, fmt::long_date(&d)));
-                let c = cell.center();
-                let p = ui.painter();
-                let color = if d == today {
-                    p.circle_filled(c, 15.0, m3.primary);
-                    m3.on_primary
-                } else if d.month() == month.month() {
-                    m3.on_surface
-                } else {
-                    alpha(m3.on_surface_variant, 0.5)
-                };
-                if d == selected && d != today {
-                    p.circle_stroke(c, 15.0, Stroke::new(1.5, m3.primary));
-                } else if resp.hovered() && d != today {
-                    p.circle_filled(c, 15.0, alpha(m3.on_surface, 0.08));
-                }
-                p.text(c, Align2::CENTER_CENTER, d.day(), FontId::proportional(13.0), color);
-                if app.tasks().has_open(d) {
-                    p.circle_filled(c + vec2(0.0, 13.0), 1.8, if d == today { m3.on_primary } else { m3.tertiary });
-                }
-                if resp.clicked() {
-                    st.selected = Some(d);
-                    if d.month() != month.month() {
-                        st.month = d.with_day(1);
-                    }
-                }
-            }
-        });
+        cal.ui(ui, m3, today, app.tasks(), w);
+        app.cfg.planner_view = cal.mode.id().into();
+        let selected = cal.selected;
+        if full - w < 260.0 {
+            return;
+        }
         ui.add_space(20.0);
         // задачи выбранного дня
         ui.vertical(|ui| {
@@ -413,7 +366,7 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Планировщик — Material HUD")).with_inner_size([780.0, 500.0]).with_min_inner_size([700.0, 460.0]);
+    let builder = ViewportBuilder::default().with_title(t("Планировщик — Material HUD")).with_inner_size([780.0, 560.0]).with_min_inner_size([700.0, 530.0]);
     let mut st = app.take_planner();
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -446,6 +399,7 @@ pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::{Datelike, NaiveDate};
     use crate::testkit::{self, click, has, has_text, harness};
     use egui::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -499,11 +453,11 @@ mod tests {
         click(&mut h, Role::Button, "Удалить");
         assert!(h.state().tasks().tasks.is_empty());
         // месяцы вперёд и назад, «Сегодня» возвращает
-        click(&mut h, Role::Button, "Следующий месяц");
+        click(&mut h, Role::Button, "Вперёд");
         let next = today.with_day(1).unwrap().checked_add_months(chrono::Months::new(1)).unwrap();
         assert!(has(&h, &fmt::month_title(next.year(), next.month0() as usize)));
-        click(&mut h, Role::Button, "Предыдущий месяц");
-        click(&mut h, Role::Button, "Предыдущий месяц");
+        click(&mut h, Role::Button, "Назад");
+        click(&mut h, Role::Button, "Назад");
         click(&mut h, Role::Button, "Сегодня");
         assert!(has(&h, &fmt::month_title(today.year(), today.month0() as usize)));
         // щелчок по дню соседнего месяца переключает месяц
@@ -517,6 +471,56 @@ mod tests {
             assert!(has(&h, &fmt::month_title(day.year(), day.month0() as usize)));
         }
         let _ = before;
+    }
+
+    fn cal(h: &egui_kittest::Harness<'_, App>) -> (calendar::Mode, NaiveDate, Option<calendar::Picker>) {
+        let c = h.state().planner_cal().expect("календарь создан");
+        (c.mode, c.shown(), c.picker)
+    }
+
+    #[test]
+    fn calendar_modes_and_pickers() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("calendar");
+        let today = chrono::Local::now().date_naive();
+        // режим «Год»: двенадцать месяцев, щелчок по месяцу — назад в «Месяц»
+        click(&mut h, Role::Button, "Год");
+        h.run();
+        assert_eq!(h.state().cfg.planner_view, "year");
+        for m0 in 0..12 {
+            assert!(has(&h, &fmt::month_title(today.year(), m0)), "нет месяца {m0}");
+        }
+        assert!(!has(&h, "Новая задача"), "в режиме «Год» задачи дня уходят");
+        click(&mut h, Role::Button, &fmt::month_title(today.year(), 2));
+        h.run();
+        let (mode, shown, _) = cal(&h);
+        assert_eq!((mode, shown.month(), shown.year()), (calendar::Mode::Month, 3, today.year()));
+        assert!(has(&h, "Новая задача"));
+        // пикер месяца
+        click(&mut h, Role::Button, &fmt::month_title(today.year(), 2));
+        assert_eq!(cal(&h).2, Some(calendar::Picker::Month));
+        click(&mut h, Role::Button, "Октябрь");
+        assert_eq!((cal(&h).1.month(), cal(&h).2), (10, None));
+        // пикер года: листание десятилетий, выбор года
+        click(&mut h, Role::Button, "Выбрать год");
+        assert_eq!(cal(&h).2, Some(calendar::Picker::Year));
+        click(&mut h, Role::Button, "Вперёд");
+        let y = today.year() - today.year().rem_euclid(10) + 13;
+        click(&mut h, Role::Button, &y.to_string());
+        assert_eq!((cal(&h).1.year(), cal(&h).1.month(), cal(&h).2), (y, 10, None));
+        // неделя: семь дней, стрелки листают по неделе; «Сегодня» возвращает
+        click(&mut h, Role::Button, "Неделя");
+        click(&mut h, Role::Button, "Сегодня");
+        let ws = calendar::week_start(today);
+        for i in 0..7 {
+            assert!(has(&h, &fmt::long_date(&(ws + chrono::Days::new(i)))));
+        }
+        click(&mut h, Role::Button, "Вперёд");
+        assert!(has(&h, &fmt::long_date(&(ws + chrono::Days::new(7)))));
+        let day = ws + chrono::Days::new(9);
+        click(&mut h, Role::Button, &fmt::long_date(&day));
+        assert_eq!(h.state().planner_cal().unwrap().selected, day);
+        assert_eq!(h.state().cfg.planner_view, "week");
     }
 
     #[test]
