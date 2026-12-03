@@ -883,7 +883,7 @@ mod tests {
             .with_max_steps(8)
             .allow_missing_glyphs()
             .with_context_setup(|ctx| ctx.set_fonts(crate::fonts::test_definitions()))
-            .build_ui_state(move |ui, (cal, store): &mut (Calendar, Store)| cal.ui(ui, &m3, today, store, WIDTH), (cal, store))
+            .build_ui_state(move |ui, (cal, store): &mut (Calendar, Store)| cal.ui(ui, &m3, today, store, WIDTH, HEIGHT), (cal, store))
     }
 
     #[test]
