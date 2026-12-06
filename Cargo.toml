@@ -1,6 +1,6 @@
 [package]
 name = "material-hud-native"
-version = "0.3.12"
+version = "0.3.13"
 edition = "2021"
 description = "Material You system monitor in the Windows taskbar (native Rust + egui)"
 build = "build.rs"

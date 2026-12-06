@@ -11,7 +11,7 @@ pub mod pdh;
 
 use model::*;
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+use sysinfo::{CpuRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
@@ -20,7 +20,8 @@ use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFOR
 
 pub struct Collector {
     sys: System,
-    nets: Networks,
+    /// Прошлые счётчики байтов сетевых карт по LUID — `net::counters`.
+    net_bytes: std::collections::HashMap<u64, (u64, u64)>,
     pdh: pdh::Pdh,
     gpu: gpu::GpuCollector,
     lhm: lhm::Lhm,
@@ -193,7 +194,7 @@ impl Collector {
             mem_level: ("normal", "normal", Instant::now()),
             core_names: Vec::new(),
             sys,
-            nets: Networks::new_with_refreshed_list().expect("networks"),
+            net_bytes: net::counters(),
             pdh,
             gpu,
             lhm: lhm::Lhm::new(),
@@ -316,15 +317,11 @@ impl Collector {
         };
         let dt = self.last_net.elapsed().as_secs_f64().max(0.001);
         self.last_net = Instant::now();
-        self.nets.refresh(true);
-        let (mut rx, mut tx) = (0u64, 0u64);
-        for (name, data) in self.nets.iter() {
-            if name.to_string_lossy().to_ascii_lowercase().contains("loopback") {
-                continue;
-            }
-            rx += data.received();
-            tx += data.transmitted();
-        }
+        // Сумма только по настоящим адаптерам: фильтры (Npcap, WFP, QoS) и виртуальные коммутаторы
+        // несут те же байты, и sysinfo, складывая их, показывал скорость вдвое больше настоящей.
+        let now_bytes = net::counters();
+        let (rx, tx) = net::delta(&self.net_bytes, &now_bytes);
+        self.net_bytes = now_bytes;
         let net = NetMetrics { rx_bps: rx as f64 / dt, tx_bps: tx as f64 / dt, adapters: self.adapters.collect() };
 
         // ---- Power

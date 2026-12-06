@@ -73,6 +73,45 @@ impl NetAdapters {
     }
 }
 
+/// Счётчики байтов (принято, отдано) интерфейсов, которые складываются в общую скорость сети, по LUID.
+///
+/// Только интерфейсы самих сетевых карт (флаг `HardwareInterface`, без `FilterInterface`): у каждой карты
+/// в таблице Windows ещё несколько интерфейсов-фильтров (Npcap, WFP, QoS, VirtualBox) с теми же байтами,
+/// а виртуальные коммутаторы Hyper-V / WSL и VPN повторяют трафик карты. Нет ни одной карты — все
+/// работающие интерфейсы, кроме фильтров, петли и туннелей.
+pub fn counters() -> HashMap<u64, (u64, u64)> {
+    let mut t: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    unsafe {
+        if GetIfTable2(&mut t).is_err() || t.is_null() {
+            return HashMap::new();
+        }
+        let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
+        let rows: Vec<(u64, bool, u64, u64)> = rows
+            .iter()
+            .filter(|r| {
+                let flags = r.InterfaceAndOperStatusFlags._bitfield;
+                flags & 0b10 == 0 && r.OperStatus == IfOperStatusUp && r.Type != IF_TYPE_LOOPBACK && r.Type != IF_TYPE_TUNNEL
+            })
+            .map(|r| (r.InterfaceLuid.Value, r.InterfaceAndOperStatusFlags._bitfield & 0b1 != 0, r.InOctets, r.OutOctets))
+            .collect();
+        FreeMibTable(t as _);
+        pick(&rows)
+    }
+}
+
+/// `(LUID, сетевая карта?, принято, отдано)` → только карты, а если карт нет — все.
+fn pick(rows: &[(u64, bool, u64, u64)]) -> HashMap<u64, (u64, u64)> {
+    let hw = rows.iter().any(|r| r.1);
+    rows.iter().filter(|r| r.1 || !hw).map(|r| (r.0, (r.2, r.3))).collect()
+}
+
+/// Сколько байтов принято и отдано между двумя снимками `counters`. Интерфейс, которого не было в
+/// прошлом снимке (подключился только что), в этот такт не считается — иначе весь его счётчик с
+/// момента включения выглядел бы как всплеск скорости.
+pub fn delta(before: &HashMap<u64, (u64, u64)>, now: &HashMap<u64, (u64, u64)>) -> (u64, u64) {
+    now.iter().filter_map(|(k, n)| before.get(k).map(|b| (n.0.saturating_sub(b.0), n.1.saturating_sub(b.1)))).fold((0, 0), |(a, b), (x, y)| (a + x, b + y))
+}
+
 /// Вымышленные имена, устройства и адреса вместо настоящих — для снимков в README (debug,
 /// `MHUD_DEMO_NET=1`); скорости остаются живыми.
 #[cfg(any(debug_assertions, test))]
@@ -236,6 +275,23 @@ fn wlan() -> HashMap<String, Option<(String, u32)>> {
 mod tests {
     use super::*;
 
+    /// Npcap, WFP и прочие фильтры повторяют байты карты; виртуальный коммутатор — тоже. Считается карта один раз.
+    #[test]
+    fn network_total_counts_each_byte_once() {
+        // (LUID, карта?, принято, отдано) — фильтры в таблицу `pick` не попадают вовсе (их отсекает флаг)
+        let rows = [(1, true, 1000, 100), (2, false, 900, 90), (3, true, 50, 5)];
+        let now = pick(&rows);
+        assert_eq!(now.len(), 2, "только карты");
+        let before: HashMap<u64, (u64, u64)> = [(1, (400, 40))].into();
+        // карта 3 появилась только сейчас — её счётчик не всплеск
+        assert_eq!(delta(&before, &now), (600, 60));
+        // карт нет (например, только VPN-адаптер) — считаются все
+        assert_eq!(pick(&[(7, false, 10, 1)]).len(), 1);
+        // счётчик сбросился — не отрицательная скорость
+        assert_eq!(delta(&[(1, (5000, 500))].into(), &now), (0, 0));
+        assert!(!counters().is_empty() || cfg!(not(windows)));
+    }
+
     #[test]
     fn demo_hides_real_names_and_addresses() {
         let real = NetAdapter { name: "Мой Wi-Fi".into(), ipv4: vec!["10.1.2.3".into()], ssid: Some("МояСеть".into()), rx_bps: 5.0, location_needed: true, ..Default::default() };
@@ -262,3 +318,4 @@ mod tests {
         assert_eq!(format!("{g:?}").to_ascii_lowercase(), "01234567-89ab-cdef-0123-456789abcdef");
     }
 }
+

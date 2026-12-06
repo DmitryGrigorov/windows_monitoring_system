@@ -185,13 +185,20 @@ cargo build --release                       # target\release\material-hud-native
   фокус прежнему окну при закрытии; `cursor_held` — курсор на капсуле, карточке или в полосе между ними.
   `attach` даёт окнам стили без активации и снимает системное меню.
 - `taskbar_layout.rs` — поток `taskbar-layout` (1,5 с): занятые участки панели задач Windows 11 через UI Automation;
-  `place()` выбирает свободный промежуток. Скопирован как есть, с юнит-тестами.
+  `place()` выбирает свободный промежуток. Скопирован как есть, с юнит-тестами. `widest()` — самый широкий
+  промежуток: поток `taskbar` кладёт его в `TaskbarState::room`, и `view::build` убирает блоки с конца ленты
+  (время остаётся), пока капсула не поместится, — иначе при многих значках по центру она ложилась на них
+  (найдено 2026-12-06 на 4K 250 %: свободно 416 точек, капсула 626). `cargo test live_gaps -- --ignored --nocapture`
+  — участки настоящей панели.
 - `metrics/` — сборщик, скопированный из версии на Tauri: `pdh.rs` (PDH), `gpu.rs` (NVML; DXGI + счётчики PDH для
   AMD / Intel), `lhm.rs` (LibreHardwareMonitor через WMI), `aida.rs` (shared memory `AIDA64_SensorValues`),
   `model.rs` (снимок `Metrics`, camelCase как в версии на Tauri). Не перенесён FPS (ETW / RTSS).
   Данные Диспетчера задач: `hw.rs` — характеристики процессора (`GetLogicalProcessorInformationEx`, `~MHz` в
   реестре), модули памяти (WMI `Win32_PhysicalMemory`), физические диски (`MSFT_PhysicalDisk`, буквы и подкачка),
   пулы и дескрипторы (`GetPerformanceInfo`); счётчики `PhysicalDisk(*)` — в `mod.rs` (статика дисков раз в 60 с);
+  **Общая скорость сети** — `net::counters` / `net::delta`: только интерфейсы сетевых карт (`HardwareInterface`,
+  без `FilterInterface`), приращение по LUID. sysinfo складывал и фильтры (Npcap, WFP, QoS) с теми же байтами —
+  скорость была вдвое больше (найдено 2026-12-06: `Ethernet` + `Ethernet-Npcap Packet Driver (NPCAP)-0000`).
   `net.rs` — адаптеры (`GetAdaptersAddresses` раз в 5 с, байты `GetIfEntry2` каждый такт, первыми — со шлюзом,
   виртуальные VMware / Hyper-V ниже; Wi-Fi — WLAN API, без доступа к местоположению — `location_needed`);
   в `gpu.rs` — движки по `GPU Engine(*)`, общая память, версия и дата драйвера из реестра класса видеоадаптеров.

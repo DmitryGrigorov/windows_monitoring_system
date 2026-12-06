@@ -456,6 +456,23 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
 }
 
 pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
+    // На панели задач капсула не шире свободного места (`TaskbarState::room`): много значков по
+    // центру — блоки убираются с конца ленты, время остаётся. Иначе капсула ложилась на значки.
+    let room = if i.floating { None } else { i.tb.room };
+    let mut skip: Vec<SensorId> = vec![];
+    loop {
+        let s = layout(ctx, i, &skip);
+        if room.is_none_or(|r| s.size.x <= r) {
+            return s;
+        }
+        match s.zones.iter().rev().map(|z| z.1).find(|id| *id != SensorId::Time) {
+            Some(id) if s.zones.len() > 1 => skip.push(id),
+            _ => return s,
+        }
+    }
+}
+
+fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
     let tb = &i.cfg.taskbar;
     let c = Ctx { egui: ctx, em: tb.font_size.clamp(9.0, 20.0), fg: taskbar_fg(i.tb.light) };
     let thickness = i.tb.thickness.max(24.0);
@@ -464,7 +481,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let ch = c.ch(c.em, 400);
 
     let mut cells: Vec<(SensorId, Cell)> = vec![];
-    for slot in tb.sensors.iter().filter(|s| s.shown(i.floating)) {
+    for slot in tb.sensors.iter().filter(|s| s.shown(i.floating) && !skip.contains(&s.id)) {
         let cell = match slot.id {
             SensorId::Time => Some(time_cell(&c, i, one_line)),
             SensorId::Pomodoro => Some(pomo_cell(&c, i)),
@@ -719,6 +736,27 @@ mod tests {
     }
 
     /// Главное правило капсулы: от показаний ничего не двигается.
+    /// Мало места между значками на панели задач: блоки уходят с конца ленты, время остаётся, и капсула
+    /// не шире свободного места. Плавающая капсула от места на панели не зависит.
+    #[test]
+    fn capsule_fits_the_free_taskbar_space() {
+        let metrics = crate::testkit::metrics;
+        let ctx = crate::fonts::test_context();
+        let mut fx = Fx::new();
+        let full = fx.scene(&ctx, Some(&metrics()), false, false);
+        fx.tb.room = Some(full.size.x * 0.6);
+        let narrow = fx.scene(&ctx, Some(&metrics()), false, false);
+        assert!(narrow.size.x <= full.size.x * 0.6, "{} > {}", narrow.size.x, full.size.x * 0.6);
+        assert!(narrow.zones.len() < full.zones.len() && narrow.zones.len() >= 1);
+        assert_eq!(narrow.zones.iter().map(|z| z.1).collect::<Vec<_>>(), full.zones.iter().take(narrow.zones.len()).map(|z| z.1).collect::<Vec<_>>(), "уходят блоки с конца");
+        let floating_full = { fx.tb.room = None; fx.scene(&ctx, Some(&metrics()), true, false).size.x };
+        fx.tb.room = Some(10.0);
+        assert_eq!(fx.scene(&ctx, Some(&metrics()), true, false).size.x, floating_full, "плавающей капсуле место на панели не важно");
+        // места нет совсем — остаётся одно время
+        let tiny = fx.scene(&ctx, Some(&metrics()), false, false);
+        assert_eq!(tiny.zones.len(), 1);
+    }
+
     #[test]
     fn nothing_jumps_in_a_row() {
         for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {

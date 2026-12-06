@@ -115,14 +115,8 @@ pub fn spawn() {
         .expect("spawn taskbar-layout thread");
 }
 
-/// Pick the band's start (physical px along the axis) in a free span of `[lo, hi)`.
-/// `prefer_left`: the first gap from the start that fits (centered taskbar: left of Start,
-/// right of Widgets); otherwise the last gap before the tray, aligned to its end (left-aligned
-/// taskbar). `None` — no gap fits (the caller keeps its old placement).
-pub fn place(l: &Layout, lo: i32, hi: i32, len: i32, margin: i32, prefer_left: bool) -> Option<i32> {
-    if !l.ok {
-        return None;
-    }
+/// Free spans of `[lo, hi)` between the busy ones.
+fn gaps(l: &Layout, lo: i32, hi: i32) -> Vec<(i32, i32)> {
     let mut gaps: Vec<(i32, i32)> = Vec::new();
     let mut cur = lo;
     for &(a, b) in &l.busy {
@@ -134,6 +128,26 @@ pub fn place(l: &Layout, lo: i32, hi: i32, len: i32, margin: i32, prefer_left: b
     if cur < hi {
         gaps.push((cur, hi));
     }
+    gaps
+}
+
+/// Ширина самого широкого свободного участка (физические пиксели); `None` — раскладка неизвестна.
+pub fn widest(l: &Layout, lo: i32, hi: i32) -> Option<i32> {
+    if !l.ok {
+        return None;
+    }
+    gaps(l, lo, hi).iter().map(|g| g.1 - g.0).max().or(Some(0))
+}
+
+/// Pick the band's start (physical px along the axis) in a free span of `[lo, hi)`.
+/// `prefer_left`: the first gap from the start that fits (centered taskbar: left of Start,
+/// right of Widgets); otherwise the last gap before the tray, aligned to its end (left-aligned
+/// taskbar). `None` — no gap fits (the caller keeps its old placement).
+pub fn place(l: &Layout, lo: i32, hi: i32, len: i32, margin: i32, prefer_left: bool) -> Option<i32> {
+    if !l.ok {
+        return None;
+    }
+    let gaps = gaps(l, lo, hi);
     let fits = |g: &&(i32, i32)| g.1 - g.0 >= len + 2 * margin;
     if prefer_left {
         // The first gap that fits. If it is the one that ends at the tray, Start and the apps run from
@@ -208,5 +222,25 @@ mod tests {
         let l = layout(&[(0, 1900), (2124, 2560)]);
         assert_eq!(place(&l, 0, 2560, 557, 8, false), None);
         assert_eq!(place(&Layout::default(), 0, 2560, 557, 8, true), None);
+    }
+}
+
+#[cfg(test)]
+mod live {
+    /// Вручную: свободные участки настоящей панели задач этой машины (только чтение UI Automation).
+    #[test]
+    #[ignore]
+    fn live_gaps() {
+        use super::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.unwrap();
+        let l = scan(&uia).unwrap();
+        let tb = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.unwrap();
+        let mut r = RECT::default();
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(tb, &mut r) }.unwrap();
+        println!("taskbar {:?}..{:?} busy {:?} start {:?} tray {:?}", r.left, r.right, l.busy, l.start, l.tray);
+        println!("gaps {:?} widest {:?}", gaps(&l, r.left, r.right), widest(&l, r.left, r.right));
     }
 }

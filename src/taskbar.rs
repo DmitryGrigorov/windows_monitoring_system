@@ -67,11 +67,14 @@ pub struct TaskbarState {
     pub held: bool,
     /// Идёт полноэкранное приложение или презентация (плавающая капсула тогда тоже прячется).
     pub fullscreen: bool,
+    /// Самый широкий свободный участок панели задач (в точках, за вычетом отступов): шире капсула
+    /// не бывает — иначе она легла бы на значки. `None` — раскладка панели неизвестна.
+    pub room: Option<f32>,
 }
 
 impl Default for TaskbarState {
     fn default() -> Self {
-        Self { found: false, edge: Edge::Bottom, scale: 1.0, thickness: 48.0, light: false, accent: None, centered: true, visible: false, held: false, fullscreen: false }
+        Self { found: false, edge: Edge::Bottom, scale: 1.0, thickness: 48.0, light: false, accent: None, centered: true, visible: false, held: false, fullscreen: false, room: None }
     }
 }
 
@@ -690,6 +693,9 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                         // Настоящее свободное место из UI Automation: никогда поверх «Пуска», поиска,
                         // представления задач, виджетов, кнопок приложений и трея.
                         let x = taskbar_layout::place(&lay, r.left, r.right, w, off, left).unwrap_or(fallback);
+                        // Сколько места свободно: не помещается — капсула убирает блоки с конца
+                        // (`view::build`), а не ложится на значки приложений.
+                        st.room = (horizontal && lay.ok).then(|| taskbar_layout::widest(&lay, r.left, r.right)).flatten().map(|g| ((g - 2 * off) as f32 / scale).max(0.0));
                         let rect = RECT { left: x, top: r.top, right: x + w, bottom: r.bottom };
                         with(|s| {
                             s.work = mi.rcWork;

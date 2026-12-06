@@ -374,6 +374,7 @@ pub fn cursor_pos() -> egui::Pos2 {
 }
 
 /// Рабочие области всех мониторов (без панели задач) в физических пикселях: `[left, top, right, bottom]`.
+#[cfg_attr(test, allow(dead_code))]
 pub fn work_areas() -> Vec<[i32; 4]> {
     use windows::Win32::Foundation::{LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
@@ -395,6 +396,7 @@ pub fn work_areas() -> Vec<[i32; 4]> {
 
 /// Рабочая область главного монитора (без панели задач) в точках egui — по масштабу этого монитора.
 /// Для начального размера окон: на 4K с масштабом 300 % это всего 1280 × 672.
+#[cfg_attr(test, allow(dead_code))]
 pub fn primary_work_area() -> Option<egui::Rect> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
