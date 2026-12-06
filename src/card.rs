@@ -956,6 +956,24 @@ mod tests {
         }
     }
 
+    /// 4K с масштабом 300 %: над панелью задач 672 точки, ширина экрана 1280. Карточка с самыми длинными
+    /// списками (пять поясов, задачи, все движки видеокарты) помещается целиком, на настоящих шрифтах Windows.
+    #[test]
+    fn every_card_fits_a_4k_screen_at_300_percent() {
+        let ctx = crate::fonts::windows_context();
+        for lang in ["ru", "en"] {
+            let _l = crate::i18n::lock_lang(lang);
+            let mut fx = Fx::new();
+            fx.others = (0..5).map(|i| (format!("Город {i}"), "12:00".into(), "+3 ч".into(), "Завтра".into())).collect();
+            fx.agenda = (0..12).map(|i| ("09:00".into(), format!("Задача номер {i} с длинным названием"))).collect();
+            let m = metrics(50.0);
+            for kind in ALL {
+                let s = fx.scene(&ctx, kind, Some(&m));
+                assert!(s.size.y <= 672.0 - 8.0 && s.size.x <= 1280.0, "{lang} {kind:?}: карточка {:?} не помещается на 1280 × 672", s.size);
+            }
+        }
+    }
+
     /// Высота карточки не зависит от показаний и длины списков — окно не «прыгает».
     #[test]
     fn card_height_is_stable() {

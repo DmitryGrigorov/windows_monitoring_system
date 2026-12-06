@@ -16,7 +16,7 @@ use crate::procs::{self, By, Row};
 use crate::theme::{alpha, M3};
 use egui::epaint::{Mesh, PathShape, PathStroke};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportBuilder, ViewportId};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportId};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -1383,7 +1383,7 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Системный монитор — Windows Monitoring System")).with_inner_size([1280.0, 800.0]).with_min_inner_size([860.0, 520.0]);
+    let builder = crate::app::fitted_window(t("Системный монитор — Windows Monitoring System"), vec2(1280.0, 800.0), vec2(860.0, 520.0));
     let mut st = app.take_monitor();
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {

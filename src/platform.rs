@@ -373,6 +373,46 @@ pub fn cursor_pos() -> egui::Pos2 {
     egui::pos2(p.x as f32, p.y as f32)
 }
 
+/// Рабочие области всех мониторов (без панели задач) в физических пикселях: `[left, top, right, bottom]`.
+pub fn work_areas() -> Vec<[i32; 4]> {
+    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    unsafe extern "system" fn each(mon: HMONITOR, _dc: HDC, _r: *mut RECT, data: LPARAM) -> windows::core::BOOL {
+        let out = unsafe { &mut *(data.0 as *mut Vec<[i32; 4]>) };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if unsafe { GetMonitorInfoW(mon, &mut info) }.as_bool() {
+            let w = info.rcWork;
+            out.push([w.left, w.top, w.right, w.bottom]);
+        }
+        true.into()
+    }
+    let mut out: Vec<[i32; 4]> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut out as *mut _ as isize));
+    }
+    out
+}
+
+/// Рабочая область главного монитора (без панели задач) в точках egui — по масштабу этого монитора.
+/// Для начального размера окон: на 4K с масштабом 300 % это всего 1280 × 672.
+pub fn primary_work_area() -> Option<egui::Rect> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe {
+        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut info).as_bool() {
+            return None;
+        }
+        let (mut dx, mut dy) = (96u32, 96u32);
+        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
+        let s = dx.max(96) as f32 / 96.0;
+        let r = info.rcWork;
+        (r.right > r.left && r.bottom > r.top).then(|| egui::Rect::from_min_max(egui::pos2(r.left as f32 / s, r.top as f32 / s), egui::pos2(r.right as f32 / s, r.bottom as f32 / s)))
+    }
+}
+
 /// Дождаться завершения процесса (не дольше `ms`). Процесса уже нет — сразу.
 pub fn wait_for_exit(pid: u32, ms: u32) {
     use windows::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};

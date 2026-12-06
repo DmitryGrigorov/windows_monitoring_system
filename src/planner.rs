@@ -14,7 +14,7 @@ use crate::theme::{alpha, M3};
 use crate::zones;
 use chrono::Utc;
 use egui::epaint::{PathShape, PathStroke};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportBuilder, ViewportId};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportId};
 
 pub const TABS: [&str; 3] = ["calendar", "pomodoro", "zones"];
 pub const NOTIFY_TITLE: &str = "Material HUD notify";
@@ -368,7 +368,7 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Планировщик — Windows Monitoring System")).with_inner_size([920.0, 660.0]).with_min_inner_size([700.0, 530.0]);
+    let builder = crate::app::fitted_window(t("Планировщик — Windows Monitoring System"), egui::vec2(920.0, 660.0), egui::vec2(700.0, 530.0));
     let mut st = app.take_planner();
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {

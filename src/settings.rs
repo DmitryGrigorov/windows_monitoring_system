@@ -12,7 +12,7 @@ use crate::fonts;
 use crate::i18n::t;
 use crate::theme::{self, alpha, M3};
 use crate::update;
-use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui, ViewportBuilder, ViewportId};
+use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui, ViewportId};
 
 /// Разделы: id (он же аргумент `--settings`), значок, название в меню, заголовок страницы.
 const PAGES: [(&str, char, &str, &str); 9] = [
@@ -232,16 +232,22 @@ fn preview(ui: &mut Ui, app: &App) {
     let tb = crate::taskbar::state();
     let scene = app.capsule_scene(ui.ctx(), &tb, false);
     let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, scene.size.y + 20.0), Sense::hover());
+    // капсула шире окна (узкое окно на 4K с масштабом 300 %) — уменьшена целиком, а не обрезана
+    let k = fit_scale(w - 16.0, scene.size.x);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, scene.size.y * k + 20.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
     p.rect_filled(rect, CornerRadius::same(10), theme::taskbar_backdrop(tb.light, tb.accent));
-    // капсула по центру; если она шире окна — прижата к левому краю, чтобы начало было видно
-    let x = rect.min.x + ((w - scene.size.x) / 2.0).max(8.0);
-    let offset = vec2(x, rect.min.y + 10.0);
+    let x = rect.min.x + ((w - scene.size.x * k) / 2.0).max(8.0);
+    let at = egui::emath::TSTransform::new(vec2(x, rect.min.y + 10.0), k);
     p.extend(scene.shapes.into_iter().map(|mut s| {
-        s.translate(offset);
+        s.transform(at);
         s
     }));
+}
+
+/// Во сколько раз уменьшить образец шириной `need`, чтобы он поместился в `room` (не больше 1).
+fn fit_scale(room: f32, need: f32) -> f32 {
+    if need > room && need > 0.0 { (room / need).max(0.3) } else { 1.0 }
 }
 
 /// Плавающая капсула: таблетка на своей подложке, как на экране, — и рядом она же в тусклом состоянии.
@@ -258,7 +264,10 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
         (true, false) => (2.0, 1.0),
         (true, true) => (1.0, 2.0),
     };
-    let (pill, badge_off) = crate::app::floating_pill(scene.size, f.vertical);
+    let (pill_full, badge_off) = crate::app::floating_pill(scene.size, f.vertical);
+    // таблетка шире окна (узкое окно на 4K с масштабом 300 %) — уменьшена целиком, а не обрезана
+    let k = fit_scale(w - 16.0 - 32.0 * (cols - 1.0), pill_full.x * cols);
+    let pill = pill_full * k;
     let (rect, _) = ui.allocate_exact_size(vec2(w, (pill.y + 16.0) * rows + 16.0), Sense::hover());
     let p = ui.painter().with_clip_rect(rect);
     // нейтральный «рабочий стол» под капсулой — видно и подложку, и прозрачность призрака
@@ -273,12 +282,13 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
         let rect = egui::Rect::from_min_size(pos2(left, top), pill);
         p.rect_filled(rect, r, alpha(m.surface_container_high, f.opacity / 100.0));
         p.rect_stroke(rect, r, Stroke::new(1.0, alpha(m.outline_variant, 0.6 * f.opacity / 100.0)), egui::StrokeKind::Inside);
+        let at = egui::emath::TSTransform::new(vec2(left, top), k);
         p.extend(scene.shapes.iter().cloned().map(|mut s| {
-            s.translate(vec2(left, top));
+            s.transform(at);
             s
         }));
         // призрак — у капсулы, значок остаётся непрозрачным
-        crate::app::touch_badge(&base, rect.max - badge_off, f.click_through, m, fg, false);
+        crate::app::touch_badge(&base, rect.max - badge_off * k, f.click_through, m, fg, false);
     };
     draw(x, rect.min.y + 16.0, 1.0);
     if ghost {
@@ -425,7 +435,12 @@ fn blocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
                     swap = Some((i, i + 1));
                 }
                 ui.add_space(4.0);
-                ui.label(RichText::new(sensor_label(tb.sensors[i].id)).size(14.0));
+                // название не заходит под столбцы переключателей: в узком окне (4K, 300 %) — в две строки
+                let lw = (ui.available_width() - COL * 2.0 - 8.0).max(60.0);
+                ui.allocate_ui_with_layout(vec2(lw, 28.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_max_width(lw);
+                    ui.add(egui::Label::new(RichText::new(sensor_label(tb.sensors[i].id)).size(14.0)).wrap());
+                });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     let slot = &mut tb.sensors[i];
@@ -684,7 +699,7 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
 /* ───────────────────────────── окно ───────────────────────────── */
 
 pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = ViewportBuilder::default().with_title(t("Настройки Windows Monitoring System")).with_inner_size([960.0, 700.0]).with_min_inner_size([760.0, 480.0]);
+    let builder = crate::app::fitted_window(t("Настройки Windows Monitoring System"), vec2(960.0, 700.0), vec2(760.0, 480.0));
     crate::app::show_child(ctx, ViewportId::from_hash_of("settings"), builder, |ui, _class| {
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             *open = false;
@@ -742,6 +757,19 @@ pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
 /// Меню разделов по группам; внизу — язык интерфейса и версия.
 fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
     ui.spacing_mut().item_spacing.y = 4.0;
+    // Внизу — язык и версия на своём постоянном месте; разделы над ними прокручиваются, если окно низкое
+    // (4K с масштабом 300 %: окно настроек всего 632 точки, а сжатое — 480).
+    const FOOTER: f32 = 70.0;
+    let list_h = (ui.available_height() - FOOTER).max(60.0);
+    // строки разделов становятся ниже (до 34), прежде чем список начнёт прокручиваться
+    let groups = GROUPS.len() as f32;
+    let fixed = groups * 20.0 + (groups - 1.0) * 10.0 + 8.0;
+    let item = ((list_h - fixed) / TABS.len() as f32 - 4.0).floor().clamp(34.0, 42.0);
+    ScrollArea::vertical().id_salt("settings-rail").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| rail_items(ui, tab, m, item));
+    rail_footer(ui, app, m);
+}
+
+fn rail_items(ui: &mut Ui, tab: &mut String, m: &M3, item: f32) {
     for (gi, (group, ids)) in GROUPS.iter().enumerate() {
         if gi > 0 {
             ui.add_space(10.0);
@@ -753,13 +781,13 @@ fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
         for id in ids.iter() {
             let Some(&(_, glyph, label, _)) = PAGES.iter().find(|p| p.0 == *id) else { continue };
             let sel = tab == id;
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), item), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, sel, t(label)));
             let col = if sel { m.on_secondary_container } else { m.on_surface_variant };
             if sel {
-                ui.painter().rect_filled(r, CornerRadius::same(21), m.secondary_container);
+                ui.painter().rect_filled(r, CornerRadius::same((item / 2.0) as u8), m.secondary_container);
             } else if resp.hovered() {
-                ui.painter().rect_filled(r, CornerRadius::same(21), m.surface_container_high);
+                ui.painter().rect_filled(r, CornerRadius::same((item / 2.0) as u8), m.surface_container_high);
             }
             ui.painter().text(pos2(r.left() + 26.0, r.center().y), Align2::CENTER_CENTER, glyph, FontId::new(17.0, fonts::icons()), col);
             let font = if sel { FontId::new(14.0, fonts::ui_bold()) } else { FontId::proportional(14.0) };
@@ -769,13 +797,19 @@ fn rail(ui: &mut Ui, app: &mut App, tab: &mut String, m: &M3) {
             }
         }
     }
+}
+
+/// Язык интерфейса (на виду в любом разделе) и версия — прижаты к низу меню, сверху вниз без наложений.
+fn rail_footer(ui: &mut Ui, app: &mut App, m: &M3) {
     ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
         ui.add_space(6.0);
-        ui.label(RichText::new(format!("Windows Monitoring System {}", update::current())).size(12.0).color(m.on_surface_variant));
-        ui.add_space(4.0);
-        // язык интерфейса — здесь, на виду в любом разделе
-        ui.horizontal(|ui| {
-            ui.add_space((ui.available_width() - 96.0).max(0.0) / 2.0);
+        ui.add(egui::Label::new(RichText::new(format!("Windows Monitoring System {}", update::current())).size(12.0).color(m.on_surface_variant)).truncate());
+        ui.add_space(6.0);
+        // строка постоянной высоты: в раскладке снизу вверх `horizontal` с кнопками выше строки наезжал на версию
+        let w = ui.available_width();
+        ui.allocate_ui_with_layout(vec2(w, 34.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_height(34.0);
+            ui.add_space((w - 96.0).max(0.0) / 2.0);
             icon(ui, ic::GLOBE, 16.0, m.on_surface_variant);
             seg(ui, m, &mut app.cfg.system.language, &[("ru".into(), "RU".into()), ("en".into(), "EN".into())]);
         });

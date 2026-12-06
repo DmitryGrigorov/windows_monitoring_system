@@ -1183,16 +1183,18 @@ impl App {
             (Some(x), Some(y)) => egui::pos2(x, y),
             _ => egui::pos2(monitor.x - size.x - 16.0, 16.0),
         };
-        // окно не должно потеряться за краем после смены мониторов или разрешения
-        if pos.x > monitor.x * 3.0 || pos.y > monitor.y * 3.0 || pos.x < -monitor.x || pos.y < -size.y {
-            pos = egui::pos2(monitor.x - size.x - 16.0, 16.0);
-        }
-        // столбик выше строки: после смены раскладки капсула не должна уйти за нижний край
-        if self.float_drag.is_none() && pos.y + size.y > monitor.y && monitor.y > size.y {
-            pos.y = monitor.y - size.y;
+        let scale = ctx.pixels_per_point();
+        // Окно не должно потеряться за краем после смены мониторов, разрешения или масштаба: место хранится
+        // в точках, и на 4K с масштабом 250–300 % сохранённое при 100 % (x = 2300) оказывалось далеко
+        // за правым краем экрана шириной 1536 / 1280 точек — капсула «пропадала».
+        #[cfg(not(test))]
+        let areas: Vec<egui::Rect> = platform::work_areas().iter().map(|r| egui::Rect::from_min_max(egui::pos2(r[0] as f32, r[1] as f32) / scale, egui::pos2(r[2] as f32, r[3] as f32) / scale)).collect();
+        #[cfg(test)]
+        let areas: Vec<egui::Rect> = vec![egui::Rect::from_min_size(egui::Pos2::ZERO, monitor)];
+        if self.float_drag.is_none() {
+            pos = keep_on_screen(pos, size, M, &areas);
         }
         // перетаскивание: окно следует за курсором (координаты экрана из WinAPI — окно едет под курсором)
-        let scale = ctx.pixels_per_point();
         if let Some((cursor0, win0, moved)) = self.float_drag {
             let now = platform::cursor_pos();
             let d = (now - cursor0) / scale;
@@ -1383,6 +1385,40 @@ impl App {
         s.metrics = m;
         s.hist = hist;
     }
+}
+
+/// Место окна плавающей капсулы (`pos`, `size` — с полями `margin` под тень), при котором сама таблетка целиком
+/// на рабочей области монитора: того, где её середина, иначе ближайшего. Мониторов не знаем — место как есть.
+pub fn keep_on_screen(pos: egui::Pos2, size: egui::Vec2, margin: f32, areas: &[egui::Rect]) -> egui::Pos2 {
+    let pill = egui::Rect::from_min_size(pos + egui::vec2(margin, margin), size - egui::vec2(margin, margin) * 2.0);
+    let Some(area) = areas.iter().filter(|a| a.is_positive()).min_by(|a, b| a.distance_sq_to_pos(pill.center()).total_cmp(&b.distance_sq_to_pos(pill.center()))) else { return pos };
+    let x = pill.min.x.clamp(area.min.x, (area.max.x - pill.width()).max(area.min.x));
+    let y = pill.min.y.clamp(area.min.y, (area.max.y - pill.height()).max(area.min.y));
+    egui::pos2(x - margin, y - margin)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Рабочая область экрана для `fitted_window` в тестах (по умолчанию неизвестна — размер как задан).
+    pub static TEST_WORK_AREA: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// Обычное окно (настройки, монитор, планировщик) с размером не больше экрана: на 4K с масштабом
+/// 250–300 % рабочая область — всего 1536 × 816 / 1280 × 672 точек, а желаемый размер окна — до 1280 × 800.
+/// Окно встаёт по центру рабочей области главного монитора; рамка и заголовок Windows — ещё ~40 точек.
+/// Значения постоянны от кадра к кадру — egui шлёт окну команды только при изменении.
+pub fn fitted_window(title: impl Into<String>, want: egui::Vec2, min: egui::Vec2) -> ViewportBuilder {
+    let builder = ViewportBuilder::default().with_title(title);
+    #[cfg(test)]
+    let area: Option<egui::Rect> = TEST_WORK_AREA.with(|a| a.get());
+    #[cfg(not(test))]
+    let area = platform::primary_work_area();
+    let Some(area) = area else { return builder.with_inner_size(want).with_min_inner_size(min) };
+    let room = (area.size() - egui::vec2(16.0, 40.0)).max(egui::vec2(320.0, 240.0));
+    let size = want.min(room).round();
+    let min = min.min(size);
+    let pos = area.min + ((area.size() - size - egui::vec2(0.0, 32.0)) / 2.0).max(egui::Vec2::ZERO);
+    builder.with_inner_size(size).with_min_inner_size(min).with_position(pos.round())
 }
 
 /// Окно-спутник (immediate viewport). Если Windows не дала создать окно или его OpenGL-контекст (во
