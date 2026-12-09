@@ -377,7 +377,6 @@ const EN: &[(&str, &str)] = &[
     ("Непрозрачность", "Opacity"),
     ("Длина", "Length"),
     ("Доля высоты капсулы", "Share of the capsule's height"),
-    ("Отдельная капсула с теми же блоками поверх всех окон, кроме полноэкранных игр", "A separate capsule with the same blocks on top of all windows, except full-screen games"),
     ("То же — в меню значка в трее", "Also in the tray icon menu"),
     ("Перетащите её мышью куда удобно; щелчок по блоку — карточка, двойной щелчок — Системный монитор, правый щелчок — меню.", "Drag it anywhere with the mouse; click a block for its card, double-click for the System monitor, right-click for the menu."),
     ("По умолчанию — правый верхний угол основного монитора", "By default, the top-right corner of the main monitor"),
@@ -507,6 +506,10 @@ const EN: &[(&str, &str)] = &[
     ("Системный диск", "System disk"),
     ("Гбит/с", "Gbps"),
     ("Мбит/с", "Mbps"),
+    ("Отдельная капсула с теми же блоками поверх всех окон", "A separate capsule with the same blocks on top of all windows"),
+    ("Поверх игр", "Over games"),
+    ("Не прятать капсулу, пока открыта полноэкранная игра или приложение", "Keep the capsule visible while a full-screen game or app is open"),
+    ("В игре выберите режим «Без рамки» или «Оконный полноэкранный»: в эксклюзивном полноэкранном режиме Windows не показывает поверх игры другие окна. Чтобы капсула не перехватывала мышь, включите ниже «Щелчки сквозь капсулу».", "In the game, choose Borderless or Windowed fullscreen: in exclusive fullscreen Windows shows no other windows over the game. To keep the capsule from catching the mouse, turn on Click through the capsule below."),
 ];
 
 #[cfg(test)]

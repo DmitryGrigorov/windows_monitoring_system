@@ -175,11 +175,13 @@ pub struct Floating {
     /// Щелчки сквозь капсулу (значок в её правом нижнем углу): мышь уходит в окно под ней, Ctrl возвращает.
     /// Капсула при этом тусклая всегда, кроме зажатого Ctrl.
     pub click_through: bool,
+    /// Оставаться поверх полноэкранных игр и приложений (иначе капсула на это время прячется).
+    pub over_games: bool,
 }
 
 impl Default for Floating {
     fn default() -> Self {
-        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0, vertical: false, card_side: "auto".into(), click_through: false }
+        Self { enabled: false, x: None, y: None, opacity: 92.0, ghost: "off".into(), ghost_opacity: 20.0, vertical: false, card_side: "auto".into(), click_through: false, over_games: false }
     }
 }
 

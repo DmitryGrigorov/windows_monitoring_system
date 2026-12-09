@@ -1157,10 +1157,11 @@ impl App {
 
     /// Плавающая капсула поверх всех окон: те же блоки, что в панели задач, на своей подложке.
     /// Перетаскивается мышью (порог 4 px, иначе это щелчок по блоку), место запоминается.
-    /// Прячется при полноэкранном приложении.
+    /// Прячется при полноэкранном приложении, если не включено «Поверх игр» (`floating.overGames`).
     fn floating_ui(&mut self, ctx: &egui::Context, tb: &taskbar::TaskbarState) {
         taskbar::set_ghost_watch(self.cfg.floating.enabled && self.cfg.floating.ghost_on());
-        if !self.cfg.floating.enabled || self.fullscreen(tb) {
+        taskbar::set_over_games(self.cfg.floating.enabled && self.cfg.floating.over_games);
+        if !self.cfg.floating.enabled || (self.fullscreen(tb) && !self.cfg.floating.over_games) {
             if self.float_hwnd != 0 {
                 if matches!(self.card.as_ref().map(|c| c.origin), Some(Origin::Floating(_))) {
                     self.close_card("floating capsule hidden");
@@ -1836,11 +1837,16 @@ mod tests {
             h.state_mut().toggle_card(SensorId::Cpu, egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(60.0, 40.0)), Origin::Floating(egui::Rect::from_min_size(egui::pos2(500.0, 5.0), egui::vec2(80.0, 300.0))));
             h.run_ok();
         }
-        // полноэкранное приложение прячет капсулу и её карточку
+        // «Поверх игр»: полноэкранное приложение капсулу не прячет
         h.state_mut().float_hwnd = 1;
+        h.state_mut().cfg.floating.over_games = true;
         test_hooks::set_state(taskbar::TaskbarState { fullscreen: true, ..taskbar::state() });
         h.run_ok();
-        assert!(h.state().card.is_none() && h.state().float_hwnd == 0);
+        assert!(h.state().float_hwnd != 0 && taskbar::over_games());
+        // без него полноэкранное приложение прячет капсулу и её карточку
+        h.state_mut().cfg.floating.over_games = false;
+        h.run_ok();
+        assert!(h.state().card.is_none() && h.state().float_hwnd == 0 && !taskbar::over_games());
     }
 
     #[test]

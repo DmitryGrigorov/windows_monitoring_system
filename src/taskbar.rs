@@ -215,6 +215,18 @@ pub fn set_floating(hwnd: isize) {
 
 static FLOATING: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+/// Плавающая капсула остаётся поверх полноэкранных игр: пока такое приложение на экране, поток `taskbar`
+/// каждый полный такт (250 мс) снова поднимает её наверх — игры сами встают в topmost-слой поверх неё.
+pub fn set_over_games(on: bool) {
+    OVER_GAMES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn over_games() -> bool {
+    OVER_GAMES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static OVER_GAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Режим призрака плавающей капсулы включён: поток `taskbar` каждые 50 мс смотрит, над ней ли курсор и
 /// зажат ли Ctrl, и будит кадр только при изменении. Своё окно этого не знает: в режиме `fade` оно
 /// пропускает мышь насквозь, а клавиатурный фокус у него не бывает.
@@ -322,7 +334,8 @@ fn fullscreen_app() -> bool {
     let on = code == QUNS_BUSY.0 || code == QUNS_RUNNING_D3D_FULL_SCREEN.0 || code == QUNS_PRESENTATION_MODE.0;
     static LAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if LAST.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
-        crate::journal::write(&if on { format!("full-screen app: capsules hidden (state {code}, foreground {})", foreground_exe()) } else { "full-screen app gone: capsules shown".to_string() });
+        let floating = if over_games() { "floating capsule stays on top" } else { "capsules hidden" };
+        crate::journal::write(&if on { format!("full-screen app: {floating} (state {code}, foreground {})", foreground_exe()) } else { "full-screen app gone: capsules shown".to_string() });
     }
     on
 }
@@ -629,6 +642,10 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                 let taskbar = unsafe { FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()) }.ok().filter(|h| !h.0.is_null());
 
                 let mut st = TaskbarState { found: taskbar.is_some(), light: theme.light, accent: theme.accent, centered: theme.centered, fullscreen: fullscreen_app(), ..Default::default() };
+                let floating = FLOATING.load(std::sync::atomic::Ordering::Relaxed);
+                if st.fullscreen && floating != 0 && over_games() {
+                    raise(HWND(floating as *mut _));
+                }
                 let mut target: Option<RECT> = None;
                 let mut held = false;
                 slide_watch = None;
