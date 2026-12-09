@@ -501,7 +501,7 @@ fn sensors_guide(ui: &mut Ui, m: &M3, pawnio: &str) {
         let pawnio_hint = if pawnio == "admin" {
             "Драйвер уже установлен — осталось запустить Windows Monitoring System от имени администратора"
         } else {
-            "Проще всего: один небольшой драйвер с открытым кодом, подписанный Microsoft, без лишних программ. Установите его кнопкой или командой в терминале winget install namazso.PawnIO, затем запускайте приложение от имени администратора. Сейчас — для процессоров AMD Ryzen"
+            "Проще всего: один небольшой драйвер с открытым кодом, подписанный Microsoft, без лишних программ. Установите его кнопкой или командой в терминале winget install namazso.PawnIO, затем запускайте приложение от имени администратора. Для процессоров AMD Ryzen и Intel"
         };
         row(ui, m, "1. Встроенный источник (PawnIO)", Some(pawnio_hint), |ui| {
             if pawnio != "admin" {
@@ -551,7 +551,7 @@ fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
             "lhm" => "LibreHardwareMonitor не отвечает: запустите его от имени администратора.",
             "aida" => "AIDA64 не отвечает: запустите её и включите Shared Memory (Preferences → External Applications).",
             "builtin" if s.is_some_and(|s| s.pawnio == "admin") => "Драйвер PawnIO установлен, но открыть его Windows разрешает только программам, запущенным от имени администратора. Запустите Windows Monitoring System от имени администратора.",
-            "builtin" if s.is_some_and(|s| s.pawnio == "cpu") => "Драйвер PawnIO установлен, но этот процессор встроенный источник пока не поддерживает (только AMD Ryzen). Выберите другой источник.",
+            "builtin" if s.is_some_and(|s| s.pawnio == "cpu") => "Драйвер PawnIO установлен, но этот процессор встроенный источник пока не поддерживает (поддерживаются AMD Ryzen и Intel). Выберите другой источник.",
             "builtin" => "Нужен драйвер PawnIO: установите его кнопкой ниже.",
             _ => "Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor — или встроенный источник с драйвером PawnIO.",
         };
@@ -576,7 +576,7 @@ fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
                     ui.ctx().copy_text(crate::platform::PAWNIO_WINGET.to_string());
                 }
             });
-            caption(ui, m, "Как подключить: установите PawnIO — установщиком с официального сайта или командой winget в терминале (Windows попросит права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.");
+            caption(ui, m, "Как подключить: установите PawnIO — установщиком с официального сайта или командой winget в терминале (Windows попросит права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Поддерживаются процессоры AMD Ryzen и Intel.");
         }
         let gpu = mt.as_ref().and_then(|m| m.gpu.as_ref());
         match gpu {
@@ -1065,7 +1065,7 @@ mod tests {
         assert!(has_text(&h, crate::platform::PAWNIO_WINGET));
         assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains(crate::platform::PAWNIO_URL)));
         // драйвер есть, но нет прав / процессор не тот / работает
-        for (state, text) in [("admin", "от имени администратора"), ("cpu", "только AMD Ryzen")] {
+        for (state, text) in [("admin", "от имени администратора"), ("cpu", "AMD Ryzen и Intel")] {
             m.sensors.pawnio = state.into();
             h.state().set_metrics(Some(m.clone()), Default::default());
             h.run();

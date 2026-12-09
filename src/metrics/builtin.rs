@@ -2,8 +2,8 @@
 //!
 //! Регистры процессора читает драйвер PawnIO (открытый код, подписан Microsoft; ставит пользователь с
 //! pawnio.eu). Приложение говорит с ним напрямую через `DeviceIoControl`, как LibreHardwareMonitor, и
-//! загружает в него подписанный модуль `AMDFamily17.bin` из официального выпуска PawnIO.Modules
-//! (`resources/pawnio`, LGPL-2.1). Модуль работает с AMD Family 17h–1Ah (Ryzen Zen 1–5).
+//! загружает в него подписанный модуль из официального выпуска PawnIO.Modules (`resources/pawnio`, LGPL-2.1):
+//! `AMDFamily17.bin` — AMD Family 17h–1Ah (Ryzen Zen 1–5), `IntelMSR.bin` — процессоры Intel.
 //!
 //! Устройство драйвера открыто только администраторам и SYSTEM, поэтому источник работает, только когда
 //! приложение запущено от имени администратора.
@@ -18,8 +18,9 @@ use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingl
 
 use super::lhm::LhmReadings;
 
-/// Подписанный модуль PawnIO для AMD Family 17h–1Ah (из выпуска PawnIO.Modules 0.2.12, без изменений).
+/// Подписанные модули PawnIO (из выпуска PawnIO.Modules 0.2.12, без изменений).
 const MODULE_AMD17: &[u8] = include_bytes!("../../resources/pawnio/AMDFamily17.bin");
+const MODULE_INTEL: &[u8] = include_bytes!("../../resources/pawnio/IntelMSR.bin");
 
 /// Коды IOCTL драйвера (`pawnio_um.h`): тип устройства 41394, METHOD_BUFFERED, FILE_ANY_ACCESS.
 const fn ctl_code(function: u32) -> u32 {
@@ -30,9 +31,25 @@ const IOCTL_EXECUTE_FN: u32 = ctl_code(0x841);
 
 /// Регистр температуры Tctl в пространстве SMN (`THM_TCON_CUR_TMP`).
 const SMN_TCTL: u64 = 0x0005_9800;
-/// Единицы энергии RAPL и счётчик энергии всего процессора.
+/// AMD: единицы энергии RAPL и счётчик энергии всего процессора.
 const MSR_PWR_UNIT: u64 = 0xC001_0299;
 const MSR_PKG_ENERGY: u64 = 0xC001_029B;
+/// Intel: TjMax, термодатчик пакета и ядра (расстояние до TjMax), единицы RAPL и энергия пакета.
+const MSR_TEMPERATURE_TARGET: u64 = 0x1A2;
+const MSR_PACKAGE_THERM_STATUS: u64 = 0x1B1;
+const MSR_THERM_STATUS: u64 = 0x19C;
+const MSR_RAPL_POWER_UNIT: u64 = 0x606;
+const MSR_PKG_ENERGY_STATUS: u64 = 0x611;
+
+/// Чей процессор и как читать его датчики.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cpu {
+    /// AMD Family 17h–1Ah: Tctl по SMN.
+    Amd,
+    /// Intel: `package` — есть термодатчик пакета (CPUID 6, EAX бит 6), `silvermont` — у Atom Silvermont /
+    /// Airmont другие единицы энергии (как в LibreHardwareMonitor).
+    Intel { package: bool, silvermont: bool },
+}
 
 /// Состояние встроенного источника для настроек.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +58,7 @@ pub enum State {
     Missing,
     /// Драйвер есть, но открыть его может только администратор.
     NeedsAdmin,
-    /// Процессор не поддерживается модулем (не AMD Ryzen).
+    /// Процессор не поддерживается модулями (не AMD Ryzen и не Intel).
     Unsupported,
     Ok,
 }
@@ -59,6 +76,9 @@ impl State {
 
 pub struct Builtin {
     dev: Option<HANDLE>,
+    cpu: Option<Cpu>,
+    /// Intel: TjMax, от которого считается температура.
+    tj_max: f32,
     state: State,
     retry_at: Instant,
     /// Поправка Tctl → Tdie у ранних Ryzen (как в Linux k10temp).
@@ -74,7 +94,7 @@ unsafe impl Send for Builtin {}
 
 impl Builtin {
     pub fn new(cpu_name: &str) -> Self {
-        Self { dev: None, state: State::Missing, retry_at: Instant::now(), tdie_offset: tdie_offset(cpu_name), energy_unit: 0.0, last_energy: None }
+        Self { dev: None, cpu: cpu_kind(), tj_max: 100.0, state: State::Missing, retry_at: Instant::now(), tdie_offset: tdie_offset(cpu_name), energy_unit: 0.0, last_energy: None }
     }
 
     pub fn state(&self) -> State {
@@ -92,8 +112,15 @@ impl Builtin {
             self.open();
         }
         let dev = self.dev?;
-        let temp = read_smn(dev, SMN_TCTL).map(|raw| tctl_celsius(raw) + self.tdie_offset);
-        let power = execute(dev, "ioctl_read_msr", &[MSR_PKG_ENERGY]).and_then(|v| v.first().copied()).and_then(|e| {
+        let (temp, energy_msr) = match self.cpu? {
+            Cpu::Amd => (read_smn(dev, SMN_TCTL).map(|raw| tctl_celsius(raw) + self.tdie_offset), MSR_PKG_ENERGY),
+            Cpu::Intel { package, .. } => {
+                // без датчика пакета (до Sandy Bridge) — датчик ядра, на котором сейчас идёт поток
+                let msr = if package { MSR_PACKAGE_THERM_STATUS } else { MSR_THERM_STATUS };
+                (read_msr(dev, msr).and_then(|v| intel_celsius(v, self.tj_max)), MSR_PKG_ENERGY_STATUS)
+            }
+        };
+        let power = read_msr(dev, energy_msr).and_then(|e| {
             let now = Instant::now();
             let e = e as u32;
             let w = self.last_energy.map(|(prev, t)| package_watts(prev, e, self.energy_unit, now.duration_since(t).as_secs_f64()));
@@ -118,20 +145,32 @@ impl Builtin {
                 return;
             }
         };
-        if !is_amd_zen() || unsafe { DeviceIoControl(dev, IOCTL_LOAD_BINARY, Some(MODULE_AMD17.as_ptr() as _), MODULE_AMD17.len() as u32, None, 0, None, None) }.is_err() {
+        let module = match self.cpu {
+            Some(Cpu::Amd) => MODULE_AMD17,
+            Some(Cpu::Intel { .. }) => MODULE_INTEL,
+            None => &[][..],
+        };
+        if module.is_empty() || unsafe { DeviceIoControl(dev, IOCTL_LOAD_BINARY, Some(module.as_ptr() as _), module.len() as u32, None, 0, None, None) }.is_err() {
             self.state = State::Unsupported;
             unsafe { let _ = CloseHandle(dev); }
             return;
         }
-        let Some(unit) = execute(dev, "ioctl_read_msr", &[MSR_PWR_UNIT]).and_then(|v| v.first().copied()) else {
+        let unit = match self.cpu {
+            Some(Cpu::Intel { silvermont, .. }) => {
+                self.tj_max = read_msr(dev, MSR_TEMPERATURE_TARGET).map(tj_max).unwrap_or(100.0);
+                read_msr(dev, MSR_RAPL_POWER_UNIT).map(|u| if silvermont { silvermont_energy_unit(u) } else { energy_unit(u) })
+            }
+            _ => read_msr(dev, MSR_PWR_UNIT).map(energy_unit),
+        };
+        let Some(unit) = unit else {
             self.state = State::Unsupported;
             unsafe { let _ = CloseHandle(dev); }
             return;
         };
-        self.energy_unit = energy_unit(unit);
+        self.energy_unit = unit;
         self.dev = Some(dev);
         self.state = State::Ok;
-        crate::journal::write("sensors: built-in source (PawnIO) is ready");
+        crate::journal::write(&format!("sensors: built-in source (PawnIO) is ready, {:?}", self.cpu));
     }
 
     fn close(&mut self) {
@@ -156,6 +195,10 @@ fn execute(dev: HANDLE, name: &str, args: &[u64]) -> Option<Vec<u64>> {
     let mut got = 0u32;
     unsafe { DeviceIoControl(dev, IOCTL_EXECUTE_FN, Some(input.as_ptr() as _), input.len() as u32, Some(out.as_mut_ptr() as _), std::mem::size_of_val(&out) as u32, Some(&mut got), None) }.ok()?;
     Some(out[..(got as usize / 8).min(out.len())].to_vec())
+}
+
+fn read_msr(dev: HANDLE, msr: u64) -> Option<u64> {
+    execute(dev, "ioctl_read_msr", &[msr]).and_then(|v| v.first().copied())
 }
 
 fn pack_call(name: &str, args: &[u64]) -> Vec<u8> {
@@ -188,17 +231,39 @@ fn read_smn(dev: HANDLE, addr: u64) -> Option<u32> {
     v.map(|v| v as u32)
 }
 
-/// Процессор AMD семейства 17h–1Ah (то, что принимает модуль `AMDFamily17`).
-fn is_amd_zen() -> bool {
+/// Какой модуль подходит процессору: AMD семейства 17h–1Ah (`AMDFamily17`) или любой Intel (`IntelMSR`).
+fn cpu_kind() -> Option<Cpu> {
     use std::arch::x86_64::__cpuid;
     let v = __cpuid(0);
     let vendor: Vec<u8> = [v.ebx, v.edx, v.ecx].iter().flat_map(|r| r.to_le_bytes()).collect();
-    if vendor != b"AuthenticAMD" {
-        return false;
-    }
     let eax = __cpuid(1).eax;
-    let family = ((eax >> 8) & 0xF) + ((eax >> 20) & 0xFF);
-    (0x17..=0x1A).contains(&family)
+    let thermal = if v.eax >= 6 { __cpuid(6).eax } else { 0 };
+    classify(&vendor, eax, thermal)
+}
+
+/// Разбор CPUID: производитель, сигнатура (лист 1, EAX) и возможности термоконтроля (лист 6, EAX).
+fn classify(vendor: &[u8], signature: u32, thermal: u32) -> Option<Cpu> {
+    let base = (signature >> 8) & 0xF;
+    let family = if base == 0xF { base + ((signature >> 20) & 0xFF) } else { base };
+    let model = ((signature >> 4) & 0xF) | if base == 0x6 || base == 0xF { ((signature >> 16) & 0xF) << 4 } else { 0 };
+    match vendor {
+        b"AuthenticAMD" if (0x17..=0x1A).contains(&family) => Some(Cpu::Amd),
+        b"GenuineIntel" => Some(Cpu::Intel { package: thermal & 0x40 != 0, silvermont: family == 6 && matches!(model, 0x37 | 0x4A | 0x4D | 0x5A | 0x5D | 0x4C) }),
+        _ => None,
+    }
+}
+
+/// Intel: TjMax — биты 23:16 MSR_TEMPERATURE_TARGET (0 — не заполнено, берём 100 °C).
+fn tj_max(target: u64) -> f32 {
+    match (target >> 16) & 0xFF {
+        0 => 100.0,
+        t => t as f32,
+    }
+}
+
+/// Intel: температура = TjMax − расстояние до него (биты 22:16), если показание действительно (бит 31).
+fn intel_celsius(status: u64, tj_max: f32) -> Option<f32> {
+    (status & 0x8000_0000 != 0).then(|| tj_max - ((status >> 16) & 0x7F) as f32)
 }
 
 /// Tctl в градусах: биты 31:21 — по 0,125 °C; при RANGE_SEL или TJ_SEL шкала сдвинута на 49 °C.
@@ -229,6 +294,11 @@ fn energy_unit(pwr_unit: u64) -> f64 {
     0.5f64.powi(((pwr_unit >> 8) & 0x1F) as i32)
 }
 
+/// Atom Silvermont / Airmont: единица энергии — 2^ESU мкДж.
+fn silvermont_energy_unit(pwr_unit: u64) -> f64 {
+    1e-6 * (1u64 << ((pwr_unit >> 8) & 0x1F)) as f64
+}
+
 /// Мощность по двум замерам 32-битного счётчика энергии (с переполнением).
 fn package_watts(prev: u32, now: u32, unit: f64, secs: f64) -> Option<f32> {
     if secs < 0.2 || unit <= 0.0 {
@@ -257,6 +327,28 @@ mod tests {
         assert_eq!(u64::from_le_bytes(b[32..].try_into().unwrap()), 0xC001_0299);
         // длинное имя обрезается, последний байт имени — всегда ноль
         assert_eq!(pack_call(&"x".repeat(40), &[])[31], 0);
+    }
+
+    #[test]
+    fn intel_sensors_math() {
+        // Core i7-12700K: family 6, model 0x97; есть термодатчик пакета
+        assert_eq!(classify(b"GenuineIntel", 0x0009_0672, 0x40), Some(Cpu::Intel { package: true, silvermont: false }));
+        // Core 2 без датчика пакета; Atom Silvermont (model 0x37)
+        assert_eq!(classify(b"GenuineIntel", 0x0001_067A, 0), Some(Cpu::Intel { package: false, silvermont: false }));
+        assert_eq!(classify(b"GenuineIntel", 0x0003_0673, 0), Some(Cpu::Intel { package: false, silvermont: true }));
+        // Ryzen 9 5950X (19h), старый AMD (10h) и чужой производитель
+        assert_eq!(classify(b"AuthenticAMD", 0x00A2_0F10, 0), Some(Cpu::Amd));
+        assert_eq!(classify(b"AuthenticAMD", 0x0010_0F42, 0), None);
+        assert_eq!(classify(b"CentaurHauls", 0x0000_06F2, 0), None);
+        // TjMax 100 °C, расстояние 38 °C → 62 °C; без бита «действительно» — ничего
+        assert_eq!(tj_max(0x0064_0000), 100.0);
+        assert_eq!(tj_max(0), 100.0);
+        assert_eq!(tj_max(0x005F_0000), 95.0);
+        assert_eq!(intel_celsius(0x8826_0000, 100.0), Some(62.0));
+        assert_eq!(intel_celsius(0x0826_0000, 100.0), None);
+        // единицы энергии: обычно 1/2^14 Дж, у Silvermont 2^5 мкДж
+        assert_eq!(energy_unit(0x000A_0E03), 0.5f64.powi(14));
+        assert_eq!(silvermont_energy_unit(0x0000_0505), 32e-6);
     }
 
     #[test]
@@ -298,6 +390,7 @@ mod tests {
     fn without_driver_nothing_is_read() {
         let mut b = Builtin::new("AMD Ryzen 9 5950X");
         // на машинах без драйвера (и без прав) показаний нет, состояние понятное
+        assert!(b.cpu.is_some(), "этот тест рассчитан на AMD Ryzen или Intel");
         if b.read().is_none() {
             assert_ne!(b.state(), State::Ok);
             assert!(!b.state().id().is_empty());
