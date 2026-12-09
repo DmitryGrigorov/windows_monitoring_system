@@ -527,6 +527,21 @@ const EN: &[(&str, &str)] = &[
     ("Или командой в терминале", "Or with a terminal command"),
     ("Копировать команду", "Copy command"),
     ("Драйвер PawnIO установлен, но открыть его Windows разрешает только программам, запущенным от имени администратора. Запустите Windows Monitoring System от имени администратора.", "The PawnIO driver is installed, but Windows lets only programs running as administrator open it. Run Windows Monitoring System as administrator."),
+    ("Подключим датчики процессора?", "Turn on processor sensors?"),
+    ("Покажем, как их включить, — по желанию", "We can show how — only if you like"),
+    ("Как подключить", "How to connect"),
+    ("Не сейчас", "Not now"),
+    ("Как включить датчики процессора", "How to turn on processor sensors"),
+    ("Загрузка процессора, память, диск, сеть и видеокарта уже работают. Температуру и мощность процессора Windows отдаёт только через драйвер датчиков", "Processor load, memory, disk, network and graphics already work. Windows gives processor temperature and power only through a sensor driver"),
+    ("Мы ничего не устанавливаем и не скачиваем сами, не запускаем сторонние программы без вашего ведома и никуда не отправляем показания — они остаются на этом компьютере. Подключать датчики не обязательно: без них приложение работает, просто не показывает температуру и мощность процессора. Если захотите — выберите любой удобный способ:", "We install and download nothing ourselves, never start other programs without your knowledge and send your readings nowhere — they stay on this computer. Sensors are optional: the app works without them, it just does not show processor temperature and power. If you like, pick any convenient way:"),
+    ("Драйвер уже установлен — осталось запустить Windows Monitoring System от имени администратора", "The driver is already installed — just run Windows Monitoring System as administrator"),
+    ("Проще всего: один небольшой драйвер с открытым кодом, подписанный Microsoft, без лишних программ. Установите его кнопкой или командой в терминале winget install namazso.PawnIO, затем запускайте приложение от имени администратора. Сейчас — для процессоров AMD Ryzen", "The simplest: one small open-source driver signed by Microsoft, no extra programs. Install it with the button or the terminal command winget install namazso.PawnIO, then run the app as administrator. AMD Ryzen processors for now"),
+    ("1. Встроенный источник (PawnIO)", "1. Built-in source (PawnIO)"),
+    ("2. LibreHardwareMonitor", "2. LibreHardwareMonitor"),
+    ("Бесплатная программа с открытым кодом для любых процессоров. Распакуйте архив, запустите LibreHardwareMonitor.exe от имени администратора и оставьте работать в трее (Options → Run On Windows Startup, Start Minimized)", "A free open-source program for any processor. Unpack the archive, run LibreHardwareMonitor.exe as administrator and leave it in the tray (Options → Run On Windows Startup, Start Minimized)"),
+    ("3. AIDA64", "3. AIDA64"),
+    ("Если она у вас уже есть: Preferences → External Applications → включите Shared Memory", "If you already have it: Preferences → External Applications → turn on Shared Memory"),
+    ("Как только источник заработает, датчики появятся в капсуле сами, а эта подсказка исчезнет. Ссылки ведут на официальные страницы авторов.", "As soon as a source works, the sensors appear in the capsule by themselves and this guide disappears. Links lead to the authors' official pages."),
 ];
 
 #[cfg(test)]

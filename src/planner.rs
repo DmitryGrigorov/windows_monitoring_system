@@ -125,7 +125,7 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
         let buttons = match n.kind {
             NoticeKind::Task(_) => vec![(t("Готово"), 0), (t("Отложить на 10 минут"), 1)],
             NoticeKind::Update(_) => vec![(t("Что нового"), 2), (t("Пропустить версию"), 3)],
-            NoticeKind::Sensors => vec![(t("Скачать LibreHardwareMonitor"), 4)],
+            NoticeKind::Sensors => vec![(t("Как подключить"), 4), (t("Не сейчас"), 5)],
             NoticeKind::Pomo => vec![],
         };
         {
@@ -143,6 +143,7 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
                         1 => NoticeAction::Snooze(i),
                         2 => NoticeAction::OpenUpdate(i),
                         4 => NoticeAction::GetSensors(i),
+                        5 => NoticeAction::Dismiss(i),
                         _ => NoticeAction::SkipUpdate(i),
                     });
                 }
@@ -615,7 +616,7 @@ mod tests {
         let size = notify_size(notices.len());
         assert_eq!(size.x, CARD_W + PAD * 2.0);
         let mut got: Vec<String> = vec![];
-        for (label, n) in [("Готово", 0), ("Отложить на 10 минут", 0), ("Что нового", 0), ("Пропустить версию", 0), ("Скачать LibreHardwareMonitor", 0), ("Закрыть", 3)] {
+        for (label, n) in [("Готово", 0), ("Отложить на 10 минут", 0), ("Что нового", 0), ("Пропустить версию", 0), ("Как подключить", 0), ("Не сейчас", 0), ("Закрыть", 3)] {
             let action = std::cell::Cell::new(None);
             let mut h = egui_kittest::Harness::builder().with_size(size).allow_missing_glyphs().build_ui(|ui| {
                 if let Some(a) = notify_ui(ui, &m3, &notices) {
@@ -634,6 +635,6 @@ mod tests {
             h.run();
             got.push(action.take().unwrap_or_default());
         }
-        assert_eq!(got, ["done 0", "snooze 0", "open 1", "skip 1", "sensors 2", "dismiss 3"]);
+        assert_eq!(got, ["done 0", "snooze 0", "open 1", "skip 1", "sensors 2", "dismiss 2", "dismiss 3"]);
     }
 }

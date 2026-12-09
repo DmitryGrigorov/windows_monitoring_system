@@ -492,10 +492,46 @@ fn source_row(ui: &mut Ui, m: &M3, title: &str, ok: Option<bool>, works: &str, m
     });
 }
 
+/// Инструкция для тех, у кого нет ни одного источника датчиков процессора: три способа на выбор.
+/// Тон — вежливый: приложение ничего не ставит само и ничего не требует.
+fn sensors_guide(ui: &mut Ui, m: &M3, pawnio: &str) {
+    section(ui, m, ic::SENSORS, "Как включить датчики процессора", Some("Загрузка процессора, память, диск, сеть и видеокарта уже работают. Температуру и мощность процессора Windows отдаёт только через драйвер датчиков"), |ui| {
+        caption(ui, m, "Мы ничего не устанавливаем и не скачиваем сами, не запускаем сторонние программы без вашего ведома и никуда не отправляем показания — они остаются на этом компьютере. Подключать датчики не обязательно: без них приложение работает, просто не показывает температуру и мощность процессора. Если захотите — выберите любой удобный способ:");
+        ui.add_space(4.0);
+        let pawnio_hint = if pawnio == "admin" {
+            "Драйвер уже установлен — осталось запустить Windows Monitoring System от имени администратора"
+        } else {
+            "Проще всего: один небольшой драйвер с открытым кодом, подписанный Microsoft, без лишних программ. Установите его кнопкой или командой в терминале winget install namazso.PawnIO, затем запускайте приложение от имени администратора. Сейчас — для процессоров AMD Ryzen"
+        };
+        row(ui, m, "1. Встроенный источник (PawnIO)", Some(pawnio_hint), |ui| {
+            if pawnio != "admin" {
+                if ui.button(t("Скачать PawnIO")).on_hover_text(crate::platform::PAWNIO_URL).clicked() {
+                    crate::platform::open_url(crate::platform::PAWNIO_URL);
+                }
+                if ui.button(t("Копировать команду")).on_hover_text(crate::platform::PAWNIO_WINGET).clicked() {
+                    ui.ctx().copy_text(crate::platform::PAWNIO_WINGET.to_string());
+                }
+            }
+        });
+        row(ui, m, "2. LibreHardwareMonitor", Some("Бесплатная программа с открытым кодом для любых процессоров. Распакуйте архив, запустите LibreHardwareMonitor.exe от имени администратора и оставьте работать в трее (Options → Run On Windows Startup, Start Minimized)"), |ui| {
+            if ui.button(t("Скачать LibreHardwareMonitor")).on_hover_text(crate::platform::LHM_URL).clicked() {
+                crate::platform::open_url(crate::platform::LHM_URL);
+            }
+        });
+        row(ui, m, "3. AIDA64", Some("Если она у вас уже есть: Preferences → External Applications → включите Shared Memory"), |_| {});
+        caption(ui, m, "Как только источник заработает, датчики появятся в капсуле сами, а эта подсказка исчезнет. Ссылки ведут на официальные страницы авторов.");
+    });
+}
+
 fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
     let (mt, _) = app.snapshot();
     let s = mt.as_ref().map(|m| &m.sensors);
     let src = &mut app.cfg.system.sensor_source;
+    // Ни один источник не отвечает — знакомство: что это, зачем и как подключить, без давления.
+    if src == "auto" && s.is_some_and(|s| !s.lhm) {
+        sensors_guide(ui, m, s.map(|s| s.pawnio.as_str()).unwrap_or("missing"));
+        ui.add_space(12.0);
+    }
     section(ui, m, ic::SENSORS, "Датчики", Some("Загрузка процессора и видеокарты, память, диск и сеть читаются из самой Windows и работают всегда. Ниже — источники, от которых зависят остальные показания"), |ui| {
         row(ui, m, "Датчики процессора", Some("Откуда брать температуру и мощность процессора"), |ui| {
             seg(ui, m, src, &str_items(&[("auto", "Авто"), ("lhm", "LHM"), ("aida", "AIDA64"), ("builtin", "Встроенный")]));
@@ -519,7 +555,8 @@ fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
             _ => "Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor — или встроенный источник с драйвером PawnIO.",
         };
         source_row(ui, m, "Состояние", s.map(|s| s.lhm), works, missing);
-        if matches!(src.as_str(), "auto" | "lhm") && s.is_some_and(|s| !s.lhm_wmi) {
+        // в «Авто» без единого источника всё это уже есть в инструкции выше
+        if (src == "lhm" || (src == "auto" && s.is_some_and(|s| s.lhm))) && s.is_some_and(|s| !s.lhm_wmi) {
             row(ui, m, "LibreHardwareMonitor", Some("Бесплатная программа с открытым кодом"), |ui| {
                 if ui.button(t("Скачать LibreHardwareMonitor")).on_hover_text(crate::platform::LHM_URL).clicked() {
                     crate::platform::open_url(crate::platform::LHM_URL);
@@ -995,6 +1032,15 @@ mod tests {
         h.state().set_metrics(Some(m), Default::default());
         h.run();
         assert!(has_text(&h, "Видеокарта не найдена") && has(&h, "нужно действие"));
+        // ни одного источника: вежливая инструкция с тремя способами
+        assert!(has(&h, "Как включить датчики процессора") && has_text(&h, "никуда не отправляем показания"));
+        assert!(has(&h, "Скачать PawnIO") && has(&h, "Копировать команду") && has(&h, "Скачать LibreHardwareMonitor"));
+        let mut m = testkit::metrics();
+        m.sensors = Default::default();
+        m.sensors.pawnio = "admin".into();
+        h.state().set_metrics(Some(m), Default::default());
+        h.run();
+        assert!(has_text(&h, "осталось запустить") && !has(&h, "Скачать PawnIO"));
         h.state().set_metrics(None, Default::default());
         h.run();
         assert!(has(&h, "…"));

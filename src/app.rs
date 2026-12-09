@@ -185,6 +185,12 @@ fn spawn_worker(ctx: egui::Context, shared: Arc<Mutex<Shared>>, mut interval_ms:
                 if std::env::var_os("MHUD_DEMO_NET").is_some() {
                     crate::metrics::net::demo(&mut m.net.adapters);
                 }
+                // Debug: MHUD_TEST_NO_SENSORS=1 — как на ПК без единого источника датчиков (инструкция, карточка)
+                #[cfg(debug_assertions)]
+                if std::env::var_os("MHUD_TEST_NO_SENSORS").is_some() {
+                    m.sensors = crate::metrics::model::SensorStatus { nvml: m.sensors.nvml, elevated: m.sensors.elevated, pawnio: "missing".into(), ..Default::default() };
+                    (m.cpu.temp_c, m.cpu.power_w) = (None, None);
+                }
                 {
                     let mut s = shared.lock().unwrap();
                     s.hist.add(&m);
@@ -457,8 +463,9 @@ impl App {
         }
     }
 
-    /// Нет ни LibreHardwareMonitor, ни AIDA64: один раз за всё время предлагаем скачать
-    /// LibreHardwareMonitor. Не раньше чем через 20 с после старта — источник мог ещё не запуститься.
+    /// Нет ни одного источника датчиков процессора (LibreHardwareMonitor, AIDA64, PawnIO): один раз за всё время
+    /// мягко предлагаем инструкцию — раздел «Источники данных». Не раньше чем через 20 с после старта — источник
+    /// мог ещё не запуститься.
     fn sync_sensors_hint(&mut self) {
         if self.cfg.system.sensors_hint_shown || self.started.elapsed() < Duration::from_secs(20) {
             return;
@@ -467,7 +474,7 @@ impl App {
         match missing {
             Some(true) => {
                 self.cfg.system.sensors_hint_shown = true;
-                self.notices.push(Notice { kind: NoticeKind::Sensors, title: i18n::t("Нет датчиков процессора"), text: i18n::t("Температуру и мощность даёт бесплатный LibreHardwareMonitor"), at: Instant::now() });
+                self.notices.push(Notice { kind: NoticeKind::Sensors, title: i18n::t("Подключим датчики процессора?"), text: i18n::t("Покажем, как их включить, — по желанию"), at: Instant::now() });
             }
             // источник есть — подсказка не нужна и в будущем: пользователь уже знает, откуда данные
             Some(false) => self.cfg.system.sensors_hint_shown = true,
@@ -656,7 +663,7 @@ impl App {
                 self.notices.remove(i);
             }
             Some(NoticeAction::GetSensors(i)) if i < self.notices.len() => {
-                platform::open_url(platform::LHM_URL);
+                // ничего не скачиваем: только открываем инструкцию
                 self.settings_tab = "sources".into();
                 self.settings_open = true;
                 self.notices.remove(i);
@@ -1888,7 +1895,7 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "Отложить на 10 минут").click();
         h.run_ok();
         assert!(h.state().tasks.tasks.iter().any(|t| t.snooze_until.is_some()));
-        h.get_by_role_and_label(Role::Button, "Скачать LibreHardwareMonitor").click();
+        h.get_by_role_and_label(Role::Button, "Как подключить").click();
         h.run_ok();
         assert!(h.state().settings_open && h.state().settings_tab == "sources");
         // новая версия: карточка один раз
