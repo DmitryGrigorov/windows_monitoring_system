@@ -149,6 +149,10 @@ pub struct SensorStatus {
     pub lhm_wmi: bool,
     /// AIDA64 shared memory is published (fills the gaps left by LibreHardwareMonitor).
     pub aida: bool,
+    /// The built-in source (PawnIO driver) gives processor readings.
+    pub builtin: bool,
+    /// Built-in source state: `missing` (no PawnIO driver), `admin` (needs elevation), `cpu` (unsupported), `ok`.
+    pub pawnio: String,
     pub nvml: bool,
     pub elevated: bool,
 }

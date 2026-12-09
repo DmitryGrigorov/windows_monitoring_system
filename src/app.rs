@@ -149,6 +149,8 @@ pub struct Shared {
 
 pub enum Cmd {
     Interval(u64),
+    /// Источник датчиков процессора (`system.sensorSource`).
+    Source(String),
 }
 
 /// Фоновый поток метрик: опрос по таймеру, после каждого опроса — перерисовка.
@@ -165,6 +167,12 @@ fn spawn_worker(ctx: egui::Context, shared: Arc<Mutex<Shared>>, mut interval_ms:
                     Ok(Cmd::Interval(ms)) => {
                         interval_ms = ms;
                         next = next.min(Instant::now() + Duration::from_millis(ms));
+                        continue;
+                    }
+                    Ok(Cmd::Source(s)) => {
+                        collector.source = s;
+                        // показания нового источника — со следующего замера, без ожидания секунды
+                        collector.resample_sensors();
                         continue;
                     }
                     Err(RecvTimeoutError::Timeout) => {}
@@ -308,6 +316,7 @@ impl App {
         cc.egui_ctx.set_fonts(fonts::build(&cfg.taskbar.font));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let tx = spawn_worker(cc.egui_ctx.clone(), shared.clone(), cfg.system.interval_ms);
+        let _ = tx.send(Cmd::Source(cfg.system.sensor_source.clone()));
         let top = Arc::new(Mutex::new(Top::default()));
         let procs_tx = procs::spawn(cc.egui_ctx.clone(), top.clone());
         let pm = Arc::new(Mutex::new(procman::Shared::default()));
@@ -703,6 +712,9 @@ impl App {
             i18n::set_lang(&self.cfg.system.language);
             if self.cfg.system.interval_ms != self.saved.system.interval_ms {
                 let _ = self.tx.send(Cmd::Interval(self.cfg.system.interval_ms));
+            }
+            if self.cfg.system.sensor_source != self.saved.system.sensor_source {
+                let _ = self.tx.send(Cmd::Source(self.cfg.system.sensor_source.clone()));
             }
             taskbar::set_opts(taskbar_opts(&self.cfg));
             self.update_enabled.store(self.cfg.system.updates.check, Ordering::Relaxed);

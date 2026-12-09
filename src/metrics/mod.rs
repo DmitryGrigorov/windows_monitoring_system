@@ -5,6 +5,7 @@ pub mod gpu;
 pub mod hw;
 pub mod net;
 pub mod aida;
+pub mod builtin;
 pub mod lhm;
 pub mod model;
 pub mod pdh;
@@ -28,6 +29,10 @@ pub struct Collector {
     lhm_cache: lhm::LhmReadings,
     lhm_at: Instant,
     aida_ok: bool,
+    builtin: builtin::Builtin,
+    builtin_ok: bool,
+    /// Источник датчиков процессора: `auto`, `lhm`, `aida`, `builtin` (`system.sensorSource`).
+    pub source: String,
     mem_compression_pid: Option<u32>,
     last_net: Instant,
     cpu_name: String,
@@ -201,6 +206,9 @@ impl Collector {
             lhm_cache: Default::default(),
             lhm_at: Instant::now() - Duration::from_secs(10),
             aida_ok: false,
+            builtin: builtin::Builtin::new(&cpu_name),
+            builtin_ok: false,
+            source: "auto".into(),
             mem_compression_pid,
             last_net: Instant::now(),
             cpu_name,
@@ -256,14 +264,24 @@ impl Collector {
         out
     }
 
+    /// Перечитать датчики на ближайшем замере (сменился источник).
+    pub fn resample_sensors(&mut self) {
+        self.lhm_at = Instant::now() - Duration::from_secs(10);
+    }
+
     pub fn collect(&mut self, interval_ms: u64) -> Metrics {
         self.sys.refresh_cpu_usage();
         self.pdh.collect();
         // WMI is the slowest source (~2–5 ms); sample it at most once per second.
         if self.lhm_at.elapsed() >= Duration::from_millis(1000) {
+            // все источники опрашиваются (настройки показывают, кто отвечает), в показания идёт выбранный
+            let lhm = self.lhm.read();
             let aida = aida::read();
+            // драйвер PawnIO открываем, только когда встроенный источник может понадобиться
+            let own = if matches!(self.source.as_str(), "auto" | "builtin") { self.builtin.read() } else { None };
             self.aida_ok = aida.is_some();
-            self.lhm_cache = aida::merge(self.lhm.read(), aida);
+            self.builtin_ok = own.as_ref().is_some_and(|r| r.cpu_temp.is_some() || r.cpu_power.is_some());
+            self.lhm_cache = pick_source(&self.source, lhm, aida, own);
             self.lhm_at = Instant::now();
         }
         let lhm = self.lhm_cache.clone();
@@ -354,9 +372,16 @@ impl Collector {
             net,
             power,
             sensors: SensorStatus {
-                lhm: self.lhm.available() || self.aida_ok,
+                lhm: match self.source.as_str() {
+                    "lhm" => self.lhm.available(),
+                    "aida" => self.aida_ok,
+                    "builtin" => self.builtin_ok,
+                    _ => self.lhm.available() || self.aida_ok || self.builtin_ok,
+                },
                 lhm_wmi: self.lhm.available(),
                 aida: self.aida_ok,
+                builtin: self.builtin_ok,
+                pawnio: self.builtin.state().id().to_string(),
                 nvml: self.gpu.has_nvml(),
                 elevated: self.elevated,
             },
@@ -468,9 +493,33 @@ impl Collector {
     }
 }
 
+/// Показания выбранного источника. `auto` — LibreHardwareMonitor, пробелы дополняет AIDA64, затем встроенный.
+pub fn pick_source(source: &str, lhm: lhm::LhmReadings, aida: Option<lhm::LhmReadings>, own: Option<lhm::LhmReadings>) -> lhm::LhmReadings {
+    match source {
+        "lhm" => lhm,
+        "aida" => aida.unwrap_or_default(),
+        "builtin" => own.unwrap_or_default(),
+        _ => aida::merge(aida::merge(lhm, aida), own),
+    }
+}
+
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    #[test]
+    fn sensor_source_choice() {
+        let r = |t: f32| lhm::LhmReadings { cpu_temp: Some(t), ..Default::default() };
+        let power = lhm::LhmReadings { cpu_power: Some(30.0), ..Default::default() };
+        assert_eq!(pick_source("lhm", r(1.0), Some(r(2.0)), Some(r(3.0))).cpu_temp, Some(1.0));
+        assert_eq!(pick_source("aida", r(1.0), Some(r(2.0)), Some(r(3.0))).cpu_temp, Some(2.0));
+        assert_eq!(pick_source("builtin", r(1.0), Some(r(2.0)), Some(r(3.0))).cpu_temp, Some(3.0));
+        assert_eq!(pick_source("builtin", r(1.0), None, None).cpu_temp, None);
+        // «Авто»: LHM, пробелы — AIDA64, затем встроенный
+        assert_eq!(pick_source("auto", Default::default(), None, Some(r(3.0))).cpu_temp, Some(3.0));
+        let a = pick_source("auto", r(1.0), Some(power), Some(r(3.0)));
+        assert_eq!((a.cpu_temp, a.cpu_power), (Some(1.0), Some(30.0)));
+    }
 
     #[test]
     fn memory_pressure_levels_and_hysteresis() {

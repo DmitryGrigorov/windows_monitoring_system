@@ -53,6 +53,9 @@ pub struct System {
     pub updates: Updates,
     /// Подсказка «нет датчиков процессора — скачайте LibreHardwareMonitor» уже показана (один раз).
     pub sensors_hint_shown: bool,
+    /// Откуда брать температуру и мощность процессора: `auto` (LibreHardwareMonitor, затем AIDA64, затем
+    /// встроенный), `lhm`, `aida`, `builtin` (своё чтение через драйвер PawnIO).
+    pub sensor_source: String,
 }
 
 /// Проверка новой версии.
@@ -74,7 +77,7 @@ impl Default for Updates {
 impl Default for System {
     fn default() -> Self {
         // По умолчанию русский, как в версии на Tauri; язык Windows не используется (так просил автор).
-        Self { language: "ru".into(), interval_ms: 1000, updates: Updates::default(), sensors_hint_shown: false }
+        Self { language: "ru".into(), interval_ms: 1000, updates: Updates::default(), sensors_hint_shown: false, sensor_source: "auto".into() }
     }
 }
 

@@ -313,6 +313,8 @@ pub fn find_own_window(title: &str) -> isize {
 }
 
 /// Официальная страница загрузки LibreHardwareMonitor (бесплатная программа, MPL-2.0).
+/// Официальный сайт драйвера PawnIO (встроенный источник датчиков).
+pub const PAWNIO_URL: &str = "https://pawnio.eu/";
 pub const LHM_URL: &str = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest";
 
 /// Открыть страницу в браузере по умолчанию. Только https: адрес приходит из сети.

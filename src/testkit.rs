@@ -73,7 +73,7 @@ pub fn metrics() -> Metrics {
     m.disk.write_bps = 4.0e6;
     m.disk.temp_c = Some(41.0);
     m.power.system_w = Some(148.0);
-    m.sensors = crate::metrics::model::SensorStatus { lhm: true, lhm_wmi: false, aida: true, nvml: true, elevated: false };
+    m.sensors = crate::metrics::model::SensorStatus { lhm: true, lhm_wmi: false, aida: true, builtin: false, pawnio: "missing".into(), nvml: true, elevated: false };
     m
 }
 

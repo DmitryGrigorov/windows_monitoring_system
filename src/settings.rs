@@ -492,24 +492,48 @@ fn source_row(ui: &mut Ui, m: &M3, title: &str, ok: Option<bool>, works: &str, m
     });
 }
 
-fn sources_page(ui: &mut Ui, app: &App, m: &M3) {
+fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
     let (mt, _) = app.snapshot();
     let s = mt.as_ref().map(|m| &m.sensors);
+    let src = &mut app.cfg.system.sensor_source;
     section(ui, m, ic::SENSORS, "Датчики", Some("Загрузка процессора и видеокарты, память, диск и сеть читаются из самой Windows и работают всегда. Ниже — источники, от которых зависят остальные показания"), |ui| {
-        // Основной источник — LibreHardwareMonitor (бесплатный, открытый); AIDA64 — запасной, для тех, у кого она уже есть.
-        let works = match s {
-            Some(s) if s.lhm_wmi && s.aida => "Температура и мощность процессора приходят из LibreHardwareMonitor; чего в нём нет, дополняет AIDA64.",
-            Some(s) if s.aida && !s.lhm_wmi => "Температура и мощность процессора приходят из AIDA64. Бесплатная замена — LibreHardwareMonitor: если запустить его, данные будут браться из него.",
+        row(ui, m, "Датчики процессора", Some("Откуда брать температуру и мощность процессора"), |ui| {
+            seg(ui, m, src, &str_items(&[("auto", "Авто"), ("lhm", "LHM"), ("aida", "AIDA64"), ("builtin", "Встроенный")]));
+        });
+        // Основной источник в «Авто» — LibreHardwareMonitor (бесплатный, открытый); AIDA64 — запасной; встроенный — последним.
+        let works = match (src.as_str(), s) {
+            ("lhm", _) => "Температура и мощность процессора приходят из LibreHardwareMonitor.",
+            ("aida", _) => "Температура и мощность процессора приходят из AIDA64.",
+            ("builtin", _) => "Температура и мощность процессора читаются самим приложением через драйвер PawnIO.",
+            (_, Some(s)) if s.lhm_wmi && s.aida => "Температура и мощность процессора приходят из LibreHardwareMonitor; чего в нём нет, дополняет AIDA64.",
+            (_, Some(s)) if s.aida && !s.lhm_wmi => "Температура и мощность процессора приходят из AIDA64. Бесплатная замена — LibreHardwareMonitor: если запустить его, данные будут браться из него.",
+            (_, Some(s)) if s.builtin && !s.lhm_wmi => "Температура и мощность процессора читаются самим приложением через драйвер PawnIO.",
             _ => "Температура и мощность процессора приходят из LibreHardwareMonitor.",
         };
-        source_row(ui, m, "Датчики процессора", s.map(|s| s.lhm), works, "Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor.");
-        if s.is_some_and(|s| !s.lhm_wmi) {
+        let missing = match src.as_str() {
+            "lhm" => "LibreHardwareMonitor не отвечает: запустите его от имени администратора.",
+            "aida" => "AIDA64 не отвечает: запустите её и включите Shared Memory (Preferences → External Applications).",
+            "builtin" if s.is_some_and(|s| s.pawnio == "admin") => "Драйвер PawnIO установлен, но открыть его Windows разрешает только программам, запущенным от имени администратора. Запустите Windows Monitoring System от имени администратора.",
+            "builtin" if s.is_some_and(|s| s.pawnio == "cpu") => "Драйвер PawnIO установлен, но этот процессор встроенный источник пока не поддерживает (только AMD Ryzen). Выберите другой источник.",
+            "builtin" => "Нужен драйвер PawnIO: установите его кнопкой ниже.",
+            _ => "Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor — или встроенный источник с драйвером PawnIO.",
+        };
+        source_row(ui, m, "Состояние", s.map(|s| s.lhm), works, missing);
+        if matches!(src.as_str(), "auto" | "lhm") && s.is_some_and(|s| !s.lhm_wmi) {
             row(ui, m, "LibreHardwareMonitor", Some("Бесплатная программа с открытым кодом"), |ui| {
                 if ui.button(t("Скачать LibreHardwareMonitor")).on_hover_text(crate::platform::LHM_URL).clicked() {
                     crate::platform::open_url(crate::platform::LHM_URL);
                 }
             });
             caption(ui, m, "Как подключить: скачайте архив с официальной страницы, распакуйте в любую папку и запустите LibreHardwareMonitor.exe от имени администратора. Чтобы он стартовал сам: Options → Run On Windows Startup и Start Minimized. Windows Monitoring System подхватит датчики сам за несколько секунд.");
+        }
+        if src == "builtin" && s.is_some_and(|s| s.pawnio == "missing") {
+            row(ui, m, "PawnIO", Some("Драйвер с открытым кодом, подписан Microsoft"), |ui| {
+                if ui.button(t("Скачать PawnIO")).on_hover_text(crate::platform::PAWNIO_URL).clicked() {
+                    crate::platform::open_url(crate::platform::PAWNIO_URL);
+                }
+            });
+            caption(ui, m, "Как подключить: скачайте установщик PawnIO с официального сайта и запустите (нужны права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.");
         }
         let gpu = mt.as_ref().and_then(|m| m.gpu.as_ref());
         match gpu {
@@ -969,6 +993,46 @@ mod tests {
         h.state().set_metrics(None, Default::default());
         h.run();
         assert!(has(&h, "…"));
+    }
+
+    #[test]
+    fn sensor_source_choice() {
+        let _l = crate::i18n::lock_lang("ru");
+        crate::platform::SIDE_EFFECTS.lock().unwrap().clear();
+        let mut h = on("sources");
+        // встроенный источник без драйвера: ссылка на PawnIO
+        click(&mut h, Role::Button, "Встроенный");
+        assert_eq!(h.state().cfg.system.sensor_source, "builtin");
+        let mut m = testkit::metrics();
+        m.sensors.lhm = false;
+        h.state().set_metrics(Some(m.clone()), Default::default());
+        h.run();
+        assert!(has_text(&h, "Нужен драйвер PawnIO"));
+        click(&mut h, Role::Button, "Скачать PawnIO");
+        assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains(crate::platform::PAWNIO_URL)));
+        // драйвер есть, но нет прав / процессор не тот / работает
+        for (state, text) in [("admin", "от имени администратора"), ("cpu", "только AMD Ryzen")] {
+            m.sensors.pawnio = state.into();
+            h.state().set_metrics(Some(m.clone()), Default::default());
+            h.run();
+            assert!(has_text(&h, text) && !has(&h, "Скачать PawnIO"), "{state}");
+        }
+        m.sensors.pawnio = "ok".into();
+        m.sensors.lhm = true;
+        h.state().set_metrics(Some(m.clone()), Default::default());
+        h.run();
+        assert!(has_text(&h, "через драйвер PawnIO"));
+        // только LHM / только AIDA64
+        click(&mut h, Role::Button, "LHM");
+        h.run();
+        assert!(has_text(&h, "приходят из LibreHardwareMonitor.") && has(&h, "Скачать LibreHardwareMonitor"));
+        click(&mut h, Role::Button, "AIDA64");
+        h.run();
+        assert!(has_text(&h, "приходят из AIDA64.") && !has(&h, "Скачать LibreHardwareMonitor"));
+        m.sensors.lhm = false;
+        h.state().set_metrics(Some(m), Default::default());
+        h.run();
+        assert!(has_text(&h, "Shared Memory"));
     }
 
     #[test]

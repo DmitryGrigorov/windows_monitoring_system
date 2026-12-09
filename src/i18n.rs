@@ -510,6 +510,21 @@ const EN: &[(&str, &str)] = &[
     ("Поверх игр", "Over games"),
     ("Не прятать капсулу, пока открыта полноэкранная игра или приложение", "Keep the capsule visible while a full-screen game or app is open"),
     ("В игре выберите режим «Без рамки» или «Оконный полноэкранный»: в эксклюзивном полноэкранном режиме Windows не показывает поверх игры другие окна. Чтобы капсула не перехватывала мышь, включите ниже «Щелчки сквозь капсулу».", "In the game, choose Borderless or Windowed fullscreen: in exclusive fullscreen Windows shows no other windows over the game. To keep the capsule from catching the mouse, turn on Click through the capsule below."),
+    ("Откуда брать температуру и мощность процессора", "Where processor temperature and power come from"),
+    ("LHM", "LHM"),
+    ("Встроенный", "Built-in"),
+    ("Температура и мощность процессора приходят из AIDA64.", "Processor temperature and power come from AIDA64."),
+    ("Температура и мощность процессора читаются самим приложением через драйвер PawnIO.", "Processor temperature and power are read by the app itself through the PawnIO driver."),
+    ("LibreHardwareMonitor не отвечает: запустите его от имени администратора.", "LibreHardwareMonitor does not answer: run it as administrator."),
+    ("AIDA64 не отвечает: запустите её и включите Shared Memory (Preferences → External Applications).", "AIDA64 does not answer: run it and turn on Shared Memory (Preferences → External Applications)."),
+    ("Драйвер PawnIO установлен, но этот процессор встроенный источник пока не поддерживает (только AMD Ryzen). Выберите другой источник.", "The PawnIO driver is installed, but the built-in source does not support this processor yet (AMD Ryzen only). Choose another source."),
+    ("Нужен драйвер PawnIO: установите его кнопкой ниже.", "The PawnIO driver is needed: install it with the button below."),
+    ("Температура и мощность процессора и блок питания скрыты: Windows их не отдаёт. Нужна программа с драйвером датчиков — LibreHardwareMonitor — или встроенный источник с драйвером PawnIO.", "Processor temperature, power and the power block are hidden: Windows does not provide them. A program with a sensor driver is needed — LibreHardwareMonitor — or the built-in source with the PawnIO driver."),
+    ("Состояние", "Status"),
+    ("Драйвер с открытым кодом, подписан Microsoft", "Open-source driver signed by Microsoft"),
+    ("Скачать PawnIO", "Download PawnIO"),
+    ("Как подключить: скачайте установщик PawnIO с официального сайта и запустите (нужны права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.", "How to connect: download the PawnIO installer from the official site and run it (administrator rights needed). The driver opens only to programs with administrator rights — run Windows Monitoring System as administrator. Sensors appear within 30 seconds. AMD Ryzen processors are supported for now."),
+    ("Драйвер PawnIO установлен, но открыть его Windows разрешает только программам, запущенным от имени администратора. Запустите Windows Monitoring System от имени администратора.", "The PawnIO driver is installed, but Windows lets only programs running as administrator open it. Run Windows Monitoring System as administrator."),
 ];
 
 #[cfg(test)]
