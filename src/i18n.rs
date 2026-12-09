@@ -510,7 +510,6 @@ const EN: &[(&str, &str)] = &[
     ("Поверх игр", "Over games"),
     ("Не прятать капсулу, пока открыта полноэкранная игра или приложение", "Keep the capsule visible while a full-screen game or app is open"),
     ("В игре выберите режим «Без рамки» или «Оконный полноэкранный»: в эксклюзивном полноэкранном режиме Windows не показывает поверх игры другие окна. Чтобы капсула не перехватывала мышь, включите ниже «Щелчки сквозь капсулу».", "In the game, choose Borderless or Windowed fullscreen: in exclusive fullscreen Windows shows no other windows over the game. To keep the capsule from catching the mouse, turn on Click through the capsule below."),
-    ("Откуда брать температуру и мощность процессора", "Where processor temperature and power come from"),
     ("LHM", "LHM"),
     ("Встроенный", "Built-in"),
     ("Температура и мощность процессора приходят из AIDA64.", "Processor temperature and power come from AIDA64."),
