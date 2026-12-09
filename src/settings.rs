@@ -533,7 +533,12 @@ fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
                     crate::platform::open_url(crate::platform::PAWNIO_URL);
                 }
             });
-            caption(ui, m, "Как подключить: скачайте установщик PawnIO с официального сайта и запустите (нужны права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.");
+            row(ui, m, "Или командой в терминале", Some(crate::platform::PAWNIO_WINGET), |ui| {
+                if ui.button(t("Копировать команду")).clicked() {
+                    ui.ctx().copy_text(crate::platform::PAWNIO_WINGET.to_string());
+                }
+            });
+            caption(ui, m, "Как подключить: установите PawnIO — установщиком с официального сайта или командой winget в терминале (Windows попросит права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.");
         }
         let gpu = mt.as_ref().and_then(|m| m.gpu.as_ref());
         match gpu {
@@ -1009,6 +1014,8 @@ mod tests {
         h.run();
         assert!(has_text(&h, "Нужен драйвер PawnIO"));
         click(&mut h, Role::Button, "Скачать PawnIO");
+        click(&mut h, Role::Button, "Копировать команду");
+        assert!(has_text(&h, crate::platform::PAWNIO_WINGET));
         assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.contains(crate::platform::PAWNIO_URL)));
         // драйвер есть, но нет прав / процессор не тот / работает
         for (state, text) in [("admin", "от имени администратора"), ("cpu", "только AMD Ryzen")] {

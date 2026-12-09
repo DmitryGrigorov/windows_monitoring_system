@@ -151,7 +151,8 @@ impl Drop for Builtin {
 /// Вызов функции модуля: имя — 32 байта ASCII с нулями, за ним аргументы i64; ответ — массив u64.
 fn execute(dev: HANDLE, name: &str, args: &[u64]) -> Option<Vec<u64>> {
     let input = pack_call(name, args);
-    let mut out = [0u64; 4];
+    // размер ответа модуль проверяет строго (`DEFINE_IOCTL_SIZED(.., 1, 1)`): ровно одно значение
+    let mut out = [0u64; 1];
     let mut got = 0u32;
     unsafe { DeviceIoControl(dev, IOCTL_EXECUTE_FN, Some(input.as_ptr() as _), input.len() as u32, Some(out.as_mut_ptr() as _), std::mem::size_of_val(&out) as u32, Some(&mut got), None) }.ok()?;
     Some(out[..(got as usize / 8).min(out.len())].to_vec())
@@ -276,6 +277,21 @@ mod tests {
         assert_eq!(package_watts(0, 65536 * 90, unit, 1.0), Some(90.0));
         assert_eq!(package_watts(u32::MAX - 65535, 65536 * 50 - 65536, unit, 1.0), Some(50.0));
         assert_eq!(package_watts(0, 10, unit, 0.1), None);
+    }
+
+    /// Живая проверка от администратора с установленным PawnIO: показания рядом с AIDA64.
+    /// `cargo test live_pawnio -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_pawnio() {
+        let name = sysinfo::System::new_all().ok().and_then(|s| s.cpus().first().map(|c| c.brand().to_string())).unwrap_or_default();
+        let mut b = Builtin::new(&name);
+        for _ in 0..5 {
+            let own = b.read();
+            let aida = crate::metrics::aida::read();
+            println!("{:?} own temp {:?} power {:?} | aida temp {:?} power {:?}", b.state(), own.as_ref().and_then(|r| r.cpu_temp), own.as_ref().and_then(|r| r.cpu_power), aida.as_ref().and_then(|r| r.cpu_temp), aida.as_ref().and_then(|r| r.cpu_power));
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 
     #[test]

@@ -523,7 +523,9 @@ const EN: &[(&str, &str)] = &[
     ("Состояние", "Status"),
     ("Драйвер с открытым кодом, подписан Microsoft", "Open-source driver signed by Microsoft"),
     ("Скачать PawnIO", "Download PawnIO"),
-    ("Как подключить: скачайте установщик PawnIO с официального сайта и запустите (нужны права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.", "How to connect: download the PawnIO installer from the official site and run it (administrator rights needed). The driver opens only to programs with administrator rights — run Windows Monitoring System as administrator. Sensors appear within 30 seconds. AMD Ryzen processors are supported for now."),
+    ("Как подключить: установите PawnIO — установщиком с официального сайта или командой winget в терминале (Windows попросит права администратора). Драйвер открывается только программам с правами администратора — запускайте Windows Monitoring System от имени администратора. Датчики появятся в течение 30 секунд. Сейчас поддерживаются процессоры AMD Ryzen.", "How to connect: install PawnIO — with the installer from the official site or with the winget command in a terminal (Windows asks for administrator rights). The driver opens only to programs with administrator rights — run Windows Monitoring System as administrator. Sensors appear within 30 seconds. AMD Ryzen processors are supported for now."),
+    ("Или командой в терминале", "Or with a terminal command"),
+    ("Копировать команду", "Copy command"),
     ("Драйвер PawnIO установлен, но открыть его Windows разрешает только программам, запущенным от имени администратора. Запустите Windows Monitoring System от имени администратора.", "The PawnIO driver is installed, but Windows lets only programs running as administrator open it. Run Windows Monitoring System as administrator."),
 ];
 
