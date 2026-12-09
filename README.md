@@ -86,7 +86,8 @@ right-click menu.
   processes that load the processor or memory, GPU memory and clocks, memory pressure, the power
   split. A card can be pinned.
 - **Floating capsule** (optional, tray menu or settings): the same blocks in a pill on top of all
-  windows, dragged anywhere with the mouse, with the same cards; hidden while a full-screen game runs.
+  windows, dragged anywhere with the mouse, with the same cards. It hides while a full-screen app runs,
+  or, with **Over games** on, stays on top of borderless / windowed full-screen games as an overlay.
   Ghost mode dims it under the cursor (optionally letting clicks through to the window beneath) or
   while the cursor is away; hold Ctrl to bring it back. The small dot icon in its bottom-right corner
   turns clicking through on and off. It has its own set of blocks and can be a row or a narrow
@@ -100,14 +101,61 @@ right-click menu.
 
 ## Sensors
 
-CPU load / clock / temperature / power, GPU (NVML for NVIDIA; DXGI + Windows counters for AMD /
-Intel), memory with memory pressure, disks and network from Windows performance counters and the
-same sources Task Manager uses. CPU temperature and power need LibreHardwareMonitor (free,
-recommended) or AIDA64 shared memory; without a source those labels are hidden and the app offers a
-link to the LibreHardwareMonitor download page. Nothing is bundled or downloaded by the app.
+CPU load and clock, GPU (NVML for NVIDIA; DXGI + Windows counters for AMD / Intel), memory with
+memory pressure, disks and network come from Windows performance counters and the same sources Task
+Manager uses — they always work.
 
 On Windows 11 24H2 and later, the Wi-Fi network name and signal need location access for apps; the
 network page explains this and opens the right Settings page.
+
+**CPU temperature and power** are something Windows does not give to apps: they need a sensor driver.
+Pick the source in Settings → Data sources → Processor sensors:
+
+| Source | What you need |
+|---|---|
+| **Built-in** | The [PawnIO](https://pawnio.eu/) driver, installed once. The app runs as administrator. AMD Ryzen (Zen 1–5) and Intel. |
+| **LibreHardwareMonitor** | [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest) running as administrator. Free, any processor. |
+| **AIDA64** | AIDA64 with Preferences → External Applications → Shared Memory turned on. |
+| **Auto** (default) | Uses whatever answers: LibreHardwareMonitor, then AIDA64, then built-in. |
+
+### Built-in sensors (PawnIO)
+
+The built-in source reads the processor's own registers — no AIDA64 or LibreHardwareMonitor running in
+the background:
+
+- **Temperature.** On AMD Ryzen it is Tctl / Tdie. On Intel it is the package sensor, or the core sensor on processors without one.
+- **Power.** The package power comes from the RAPL energy counter.
+
+The registers are read through **PawnIO**, an open-source driver signed by Microsoft, the same one
+LibreHardwareMonitor uses since 0.9.5. The app does not ship its own kernel driver. Windows loads only
+drivers signed by Microsoft, and blocks known vulnerable hardware-access drivers.
+
+1. Install PawnIO once (administrator rights are needed). Use the installer from [pawnio.eu](https://pawnio.eu/) or run:
+
+   ```powershell
+   winget install namazso.PawnIO
+   ```
+
+2. Run Windows Monitoring System **as administrator**: Windows opens the PawnIO device only to
+   elevated programs.
+3. Choose **Built-in** (or leave **Auto**). The readings appear within 30 seconds.
+
+The app talks to the driver through `DeviceIoControl` and loads PawnIO's official signed modules,
+unmodified: `AMDFamily17` and `IntelMSR` from
+[PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) (LGPL-2.1), kept in `resources/pawnio`.
+It only reads sensor registers and changes no hardware settings.
+
+Intel support follows LibreHardwareMonitor's code, but it has not been tested on real Intel hardware
+yet. If the readings look wrong, please open an issue with your processor model.
+
+### No source? The app works anyway
+
+Without a source, the temperature and power labels are hidden — no dashes. On the first start the
+app shows a one-time card that offers to explain how to turn the sensors on. Settings → Data
+sources then lists the three ways side by side. Turning the sensors on is optional.
+
+The app installs nothing, downloads nothing, starts no other programs and sends your readings nowhere.
+Every link opens the authors' official pages.
 
 ## Also inside: calendar, Pomodoro, world clocks
 
