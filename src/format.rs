@@ -18,9 +18,6 @@ pub fn speed(bps: f64) -> String {
     format!("{n}{NBSP}{unit}")
 }
 
-/// Самая длинная скорость — по ней капсула резервирует ширину.
-pub const SPEED_WIDEST: f64 = 999.9 * MB;
-
 /// Число и единица отдельно (узкий столбик плавающей капсулы ставит их друг под другом).
 /// От 1000 МБ/с — гигабайты: NVMe на 3 ГБ/с иначе давал «3072.0 МБ/с» и раздвигал блок.
 pub fn speed_parts(bps: f64) -> (String, String) {
@@ -33,6 +30,28 @@ pub fn speed_parts(bps: f64) -> (String, String) {
     } else {
         (format!("{:.0}", bps.max(0.0)), t("Б/с"))
     }
+}
+
+/// Скорость для капсулы: не больше трёх значащих цифр («795 Б/с», «12.3 МБ/с», «123 МБ/с»), поэтому и
+/// резерв ширины меньше, чем под «999.9 МБ/с» (автор просил убрать пустоту в блоке сети).
+pub fn speed_short(bps: f64) -> String {
+    let bps = bps.max(0.0);
+    let (n, unit) = if bps >= 999.5 * MB {
+        (format!("{:.1}", bps / GB), t("ГБ/с"))
+    } else if bps >= 999.5 * 1024.0 {
+        let v = bps / MB;
+        (if v < 99.95 { format!("{v:.1}") } else { format!("{v:.0}") }, t("МБ/с"))
+    } else if bps >= 999.5 {
+        (format!("{:.0}", bps / 1024.0), t("КБ/с"))
+    } else {
+        (format!("{bps:.0}"), t("Б/с"))
+    };
+    format!("{n}{NBSP}{unit}")
+}
+
+/// Самые широкие значения `speed_short` — по ним капсула резервирует место.
+pub fn speed_short_widest() -> [String; 3] {
+    [format!("99.9{NBSP}{}", t("МБ/с")), format!("999{NBSP}{}", t("МБ/с")), format!("999{NBSP}{}", t("КБ/с"))]
 }
 
 /// «55°»; без показания — «—°».
@@ -280,11 +299,25 @@ mod tests {
         assert_eq!(speed_parts(1023.0), ("1023".into(), "Б/с".into()));
         assert_eq!(speed_parts(1024.0), ("1".into(), "КБ/с".into()));
         assert_eq!(speed_parts(MB), ("1.0".into(), "МБ/с".into()));
-        assert_eq!(speed_parts(SPEED_WIDEST), ("999.9".into(), "МБ/с".into()));
+        assert_eq!(speed_parts(999.9 * MB), ("999.9".into(), "МБ/с".into()));
         assert_eq!(speed_parts(1000.0 * MB), ("1.0".into(), "ГБ/с".into()));
         assert_eq!(speed_parts(3.5 * GB), ("3.5".into(), "ГБ/с".into()));
         // отрицательное (сбой счётчика) — ноль, а не «-3»
         assert_eq!(speed_parts(-3.0).0, "0");
+    }
+
+    #[test]
+    fn short_speed_keeps_three_digits() {
+        let _l = crate::i18n::lock_lang("ru");
+        assert_eq!(speed_short(795.0), "795\u{a0}Б/с");
+        assert_eq!(speed_short(999.4), "999\u{a0}Б/с");
+        assert_eq!(speed_short(1000.0), "1\u{a0}КБ/с");
+        assert_eq!(speed_short(999.0 * 1024.0), "999\u{a0}КБ/с");
+        assert_eq!(speed_short(999.9 * 1024.0), "1.0\u{a0}МБ/с");
+        assert_eq!(speed_short(12.34 * MB), "12.3\u{a0}МБ/с");
+        assert_eq!(speed_short(123.4 * MB), "123\u{a0}МБ/с");
+        assert_eq!(speed_short(3.5 * GB), "3.5\u{a0}ГБ/с");
+        assert_eq!(speed_short(-3.0), "0\u{a0}Б/с");
     }
 
     #[test]

@@ -253,7 +253,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
             Cell {
                 top: c.top(vec![c.label("CPU"), c.pct(&pct(m.map(|m| m.cpu.usage)), c.fg)]),
                 bottom: Some(c.bottom(bottom)),
-                min_w: 9.0,
+                min_w: 0.0,
                 spread: true,
             }
         }
@@ -268,12 +268,19 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                 let t = g.and_then(|g| g.temp_c);
                 bottom.push(c.text(&fmt::temp(t), bs, 400, temp_color(cfg, m3, t, dim), 3.5, false));
             }
-            let vram = g.filter(|g| g.vram_total > 0).map(|g| format!("{}\u{a0}{}", fmt::gb(g.vram_used, 1), t("ГБ"))).unwrap_or_default();
-            bottom.push(c.text(&vram, bs, 400, dim, 6.5, true));
+            // от 10 ГБ — без десятых: место нужно под «9.9» или «24», а не под «24.0» (просил автор)
+            let gb = |b: u64| {
+                let v = b as f64 / 1024.0 / 1024.0 / 1024.0;
+                if v < 9.95 { format!("{v:.1}") } else { format!("{v:.0}") }
+            };
+            let vram = g.filter(|g| g.vram_total > 0).map(|g| format!("{}\u{a0}{}", gb(g.vram_used), t("ГБ"))).unwrap_or_default();
+            let big = g.is_some_and(|g| g.vram_total as f64 >= 9.95 * 1024.0 * 1024.0 * 1024.0);
+            let widest = ["9.9", if big { "99" } else { "9.9" }].iter().map(|n| c.chars(&format!("{n}\u{a0}{}", t("ГБ")), bs, 400)).fold(0.0, f32::max);
+            bottom.push(c.text(&vram, bs, 400, dim, widest, true));
             Cell {
                 top: c.top(vec![c.label("GPU"), c.pct(&pct(g.map(|g| g.usage)), c.fg)]),
                 bottom: Some(c.bottom(bottom)),
-                min_w: 9.0,
+                min_w: 0.0,
                 spread: true,
             }
         }
@@ -317,17 +324,18 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
             };
             let max = i.power_hist.iter().copied().fold(1.0, f32::max) * 1.1;
             Cell {
-                top: c.top(vec![c.label("PWR"), c.text(&text, ts, 600, c.fg, 6.0, true)]),
-                bottom: Some(c.bottom(vec![spark(i.power_hist, 60, max, if i.vertical { 40.0 } else { 52.0 }, 10.0, m3.warn)])),
-                min_w: 6.0,
+                top: c.top(vec![c.label("PWR"), c.text(&text, ts, 600, c.fg, c.chars(&format!("999\u{a0}{}", t("Вт")), ts, 600), true)]),
+                // шкала вдвое уже прежней (просил автор): последние 30 замеров
+                bottom: Some(c.bottom(vec![spark(i.power_hist, 30, max, if i.vertical { 40.0 } else { 26.0 }, 10.0, m3.warn)])),
+                min_w: 0.0,
                 spread: true,
             }
         }
         SensorId::Net | SensorId::Disk => {
             let (a, b, la, lb) = match (id, m) {
-                (SensorId::Net, Some(m)) => (fmt::speed(m.net.rx_bps), fmt::speed(m.net.tx_bps), "↓", "↑"),
+                (SensorId::Net, Some(m)) => (fmt::speed_short(m.net.rx_bps), fmt::speed_short(m.net.tx_bps), "↓", "↑"),
                 (SensorId::Net, None) => ("—".into(), "—".into(), "↓", "↑"),
-                (_, Some(m)) => (fmt::speed(m.disk.read_bps), fmt::speed(m.disk.write_bps), "R", "W"),
+                (_, Some(m)) => (fmt::speed_short(m.disk.read_bps), fmt::speed_short(m.disk.write_bps), "R", "W"),
                 (_, None) => ("—".into(), "—".into(), "R", "W"),
             };
             if i.vertical {
@@ -348,12 +356,13 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                 });
             }
             let mark = |s: &str, size: f32| if id == SensorId::Net { c.text(s, size, 400, alpha(c.fg, 0.7), 1.0, false) } else { c.text(s, c.em * 0.78, 700, alpha(c.fg, 0.7), 1.2, false) };
-            // место под самую длинную скорость («999.9 МБ/с»); дальше — гигабайты, они короче
-            let widest = fmt::speed(fmt::SPEED_WIDEST);
+            // место под самую длинную скорость из трёх значащих цифр («99.9 МБ/с», «999 КБ/с»)
+            let widest = fmt::speed_short_widest();
+            let reserve = |size: f32, weight: u32| widest.iter().map(|w| c.chars(w, size, weight)).fold(0.0, f32::max);
             Cell {
-                top: c.top(vec![mark(la, ts), c.text(&a, ts, 600, c.fg, c.chars(&widest, ts, 600), false)]),
-                bottom: Some(c.bottom(vec![mark(lb, bs), c.text(&b, bs, 400, dim, c.chars(&widest, bs, 400), false)])),
-                min_w: 7.0,
+                top: c.top(vec![mark(la, ts), c.text(&a, ts, 600, c.fg, reserve(ts, 600), false)]),
+                bottom: Some(c.bottom(vec![mark(lb, bs), c.text(&b, bs, 400, dim, reserve(bs, 400), false)])),
+                min_w: 0.0,
                 spread: false,
             }
         }
@@ -694,10 +703,11 @@ mod tests {
         m.memory.in_use = (31 << 30) + (900 << 20);
         m.memory.pressure_level = "critical";
         m.power.system_w = Some(888.0);
-        m.net.rx_bps = 999.9 * fmt::MB;
-        m.net.tx_bps = 1023.0 * 1024.0;
+        // самые широкие короткие скорости: «99.9 МБ/с», «999 КБ/с», «999 МБ/с», «3.5 ГБ/с»
+        m.net.rx_bps = 99.94 * fmt::MB;
+        m.net.tx_bps = 999.0 * 1024.0;
         m.disk.read_bps = 3.5 * fmt::GB;
-        m.disk.write_bps = fmt::SPEED_WIDEST;
+        m.disk.write_bps = 999.0 * fmt::MB;
         m
     }
 
