@@ -182,6 +182,39 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     }
 }
 
+/// Путь exe из записи автозапуска: `"C:\…\app.exe" --autostart` → `C:\…\app.exe`.
+fn run_entry_exe(entry: &str) -> &str {
+    let entry = entry.trim();
+    match entry.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => entry.split(" --").next().unwrap_or(entry).trim(),
+    }
+}
+
+/// Нужно ли перенаправить автозапуск на этот exe: запись ведёт на другой файл, а сам exe — не сборка из
+/// каталога `target` (запуск `cargo run` не должен уводить автозапуск автора на себя).
+fn autostart_needs_fix(entry: &str, exe: &std::path::Path) -> bool {
+    let built = exe.components().any(|c| c.as_os_str().eq_ignore_ascii_case("target"));
+    !built && !run_entry_exe(entry).eq_ignore_ascii_case(&exe.to_string_lossy())
+}
+
+/// Автозапуск включён, а exe переложили или скачали новую версию с другим именем — запись ведёт на
+/// прежний файл (часто уже удалённый). При старте она перенаправляется на запущенный exe.
+/// Возвращает прежний путь, если запись переписана. Тестовые экземпляры (`MHUD_INSTANCE`) её не трогают.
+pub fn refresh_autostart() -> Option<String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    if std::env::var_os("MHUD_INSTANCE").is_some() {
+        return None;
+    }
+    let entry: String = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey(RUN_KEY).and_then(|k| k.get_value(RUN_NAME)).ok()?;
+    let exe = std::env::current_exe().ok()?;
+    if !autostart_needs_fix(&entry, &exe) {
+        return None;
+    }
+    set_autostart(true).ok()?;
+    Some(run_entry_exe(&entry).to_string())
+}
+
 /* ───────────────────────────── единственный экземпляр ───────────────────────────── */
 
 #[cfg(not(test))]
@@ -448,6 +481,19 @@ pub fn time_zone_key() -> String {
 /// Проверки на собственном скрытом окне: стили, подкласс, поиск по заголовку. Ничего на экране автора.
 #[cfg(test)]
 pub mod os_tests {
+
+    #[test]
+    fn autostart_follows_the_running_exe() {
+        use super::{autostart_needs_fix, run_entry_exe};
+        use std::path::Path;
+        assert_eq!(run_entry_exe(r#""C:\Apps\WMS-0.3.15.exe" --autostart"#), r"C:\Apps\WMS-0.3.15.exe");
+        assert_eq!(run_entry_exe(r"C:\Apps\WMS.exe --autostart"), r"C:\Apps\WMS.exe");
+        let now = Path::new(r"C:\Users\me\Desktop\WMS-0.3.19.exe");
+        assert!(autostart_needs_fix(r#""C:\Users\me\Desktop\WMS-0.3.15.exe" --autostart"#, now));
+        assert!(!autostart_needs_fix(r#""c:\users\me\desktop\wms-0.3.19.exe" --autostart"#, now));
+        // сборка из cargo запись не трогает
+        assert!(!autostart_needs_fix(r#""C:\Apps\WMS.exe" --autostart"#, Path::new(r"E:\src\app\target\release\app.exe")));
+    }
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, SendMessageW, WINDOW_EX_STYLE, WS_CAPTION, WS_SYSMENU};

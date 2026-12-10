@@ -113,6 +113,10 @@ fn main() -> eframe::Result {
     }
     let _ = STARTED.set((std::time::Instant::now(), restarts));
     journal::start(restart_self);
+    // exe переложили или скачали новую версию — автозапуск ведёт на прежний файл
+    if let Some(old) = platform::refresh_autostart() {
+        journal::write(&format!("autostart moved from {old}"));
+    }
     let (rgba, width, height) = platform::icon_rgba(include_bytes!("../assets/icon.png"));
     // Окно капсулы: прозрачное, без рамки и кнопки на панели задач, поверх всех окон, не забирает
     // фокус. Создаётся видимым за пределами экрана: поток `taskbar` ставит его на место, как

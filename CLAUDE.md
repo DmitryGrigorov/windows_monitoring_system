@@ -272,7 +272,9 @@ cargo build --release                       # target\release\material-hud-native
 - `format.rs` — скорости, ГБ, время, дата, код часового пояса.
 - `fonts.rs` — шрифты из реестра Windows; семейства `w300…w800` (egui не умеет толщину внутри семейства), `ui-bold`,
   `icons` (Segoe Fluent Icons / MDL2 — значок «закрепить»).
-- `platform.rs` — трей (`TrayAction` через канал), автозапуск (HKCU Run, имя `MaterialHudNative`, `--autostart`),
+- `platform.rs` — трей (`TrayAction` через канал), автозапуск (HKCU Run, имя `MaterialHudNative`, `--autostart`;
+  при старте `refresh_autostart` переводит запись на запущенный exe, если она ведёт на другой файл — новая версия
+  с другим именем; не трогает сборки из `target` и экземпляры с `MHUD_INSTANCE`, в журнал — `autostart moved from`),
   единственный экземпляр, HWND (`find_own_window` — для окон-viewport'ов, чей дескриптор egui не отдаёт),
   `fix_mouse_reenter`, имя часового пояса Windows.
 
