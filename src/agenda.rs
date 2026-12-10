@@ -638,7 +638,8 @@ pub enum Issue {
     /// Ближе буфера к делам.
     Buffer(Vec<u64>),
     OutsideHours,
-    Lunch,
+    /// Попадает на регулярно занятое время (обед и др.): подпись и промежуток.
+    Blocked(String, u32, u32),
     Weekend,
     Past,
 }
@@ -676,8 +677,10 @@ pub fn check(store: &Store, w: &WorkDay, zone: &str, slot: Slot, exclude: Option
     if crosses || a < w.start || z > w.end {
         out.push(Issue::OutsideHours);
     }
-    if a < w.lunch_end && w.lunch_start < z && w.lunch_start < w.lunch_end {
-        out.push(Issue::Lunch);
+    for b in w.blocks.iter().filter(|b| b.on(slot.start.date())) {
+        if a < b.end && b.start < z {
+            out.push(Issue::Blocked(b.title.clone(), b.start, b.end));
+        }
     }
     if matches!(slot.start.weekday(), Weekday::Sat | Weekday::Sun) {
         out.push(Issue::Weekend);
@@ -722,7 +725,7 @@ pub fn free_minutes(store: &Store, w: &WorkDay, zone: &str, date: NaiveDate) -> 
     let mut free = 0;
     let b = busy(store, zone, None);
     for m in (w.start..w.end).step_by(5) {
-        if m >= w.lunch_start && m < w.lunch_end {
+        if w.blocks.iter().any(|b| b.on(date) && m >= b.start && m < b.end) {
             continue;
         }
         let at = date.and_hms_opt(m / 60, m % 60, 0).unwrap_or_default();
@@ -1072,7 +1075,7 @@ mod tests {
         assert_eq!(check(&s, &w, "local", slot(11, 0, 30), None, early), vec![]);
         assert_eq!(check(&s, &w, "local", slot(10, 15, 30), None, early), vec![Issue::Conflict(vec![1])]);
         assert_eq!(check(&s, &w, "local", slot(10, 35, 30), None, early), vec![Issue::Buffer(vec![1])]);
-        assert_eq!(check(&s, &w, "local", slot(12, 30, 60), None, early), vec![Issue::Lunch]);
+        assert_eq!(check(&s, &w, "local", slot(12, 30, 60), None, early), vec![Issue::Blocked("Обед".into(), 13 * 60, 14 * 60)]);
         assert_eq!(check(&s, &w, "local", slot(18, 30, 60), None, early), vec![Issue::OutsideHours]);
         assert_eq!(check(&s, &w, "local", slot(8, 0, 30), None, early), vec![Issue::OutsideHours]);
         assert_eq!(check(&s, &w, "local", slot(11, 0, 30), None, today().and_time(hm(12, 0))), vec![Issue::Past]);

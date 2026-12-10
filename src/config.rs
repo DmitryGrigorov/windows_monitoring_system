@@ -265,7 +265,8 @@ impl Default for Notifications {
     }
 }
 
-/// Рабочий день планировщика: пояс, рабочие часы, обед и буфер между встречами (минуты от полуночи).
+/// Рабочий день планировщика: пояс, рабочие часы, регулярно занятое время (обед и др.) и буфер между
+/// встречами (минуты от полуночи).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct WorkDay {
@@ -273,15 +274,89 @@ pub struct WorkDay {
     pub zone: String,
     pub start: u32,
     pub end: u32,
-    pub lunch_start: u32,
-    pub lunch_end: u32,
+    /// Регулярно занятые промежутки: обед, планёрка, спортзал… (просил автор — как повтор в Outlook).
+    pub blocks: Vec<Block>,
     /// Наименьший промежуток между встречами.
     pub buffer: u32,
+    /// Обед из старых конфигов (до списка `blocks`): читается один раз и переносится в список.
+    #[serde(skip_serializing)]
+    pub lunch_start: Option<u32>,
+    #[serde(skip_serializing)]
+    pub lunch_end: Option<u32>,
 }
 
 impl Default for WorkDay {
     fn default() -> Self {
-        Self { zone: String::new(), start: 9 * 60, end: 19 * 60, lunch_start: 13 * 60, lunch_end: 14 * 60, buffer: 10 }
+        Self { zone: String::new(), start: 9 * 60, end: 19 * 60, blocks: vec![Block::lunch(13 * 60, 14 * 60)], buffer: 10, lunch_start: None, lunch_end: None }
+    }
+}
+
+/// Как повторяется занятый промежуток.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Repeat {
+    /// Каждый `every`-й день.
+    Daily,
+    /// С понедельника по пятницу.
+    #[default]
+    Workdays,
+    /// По выбранным дням недели, каждую `every`-ю неделю.
+    Weekly,
+    /// `day`-го числа каждого `every`-го месяца (31-е в коротком месяце — последний день).
+    Monthly,
+}
+
+/// Регулярно занятый промежуток в рабочем поясе.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Block {
+    pub title: String,
+    pub start: u32,
+    pub end: u32,
+    pub repeat: Repeat,
+    /// Дни недели для `Weekly`: 0 — понедельник.
+    pub days: Vec<u8>,
+    /// Каждый N-й день / неделю / месяц.
+    pub every: u32,
+    /// Число месяца для `Monthly`.
+    pub day: u32,
+    /// С какого дня действует; от него же считается «каждую N-ю неделю».
+    pub since: chrono::NaiveDate,
+}
+
+impl Default for Block {
+    fn default() -> Self {
+        Block::lunch(13 * 60, 14 * 60)
+    }
+}
+
+impl Block {
+    /// Обед по будням (подпись переводится при показе).
+    pub fn lunch(start: u32, end: u32) -> Self {
+        Block { title: "Обед".into(), start, end, repeat: Repeat::Workdays, days: vec![0, 1, 2, 3, 4], every: 1, day: 1, since: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap_or_default() }
+    }
+
+    /// Занят ли промежуток в этот день.
+    pub fn on(&self, d: chrono::NaiveDate) -> bool {
+        use chrono::Datelike;
+        if d < self.since || self.end <= self.start {
+            return false;
+        }
+        let every = self.every.max(1) as i64;
+        let wd = d.weekday().num_days_from_monday() as u8;
+        match self.repeat {
+            Repeat::Daily => (d - self.since).num_days() % every == 0,
+            Repeat::Workdays => wd < 5,
+            Repeat::Weekly => {
+                let monday = |x: chrono::NaiveDate| x - chrono::Days::new(x.weekday().num_days_from_monday() as u64);
+                self.days.contains(&wd) && ((monday(d) - monday(self.since)).num_days() / 7) % every == 0
+            }
+            Repeat::Monthly => {
+                let months = (d.year() - self.since.year()) as i64 * 12 + d.month() as i64 - self.since.month() as i64;
+                let last = (d.with_day(1).unwrap_or(d) + chrono::Months::new(1) - chrono::Days::new(1)).day();
+                months % every == 0 && d.day() == self.day.clamp(1, 31).min(last)
+            }
+        }
     }
 }
 
@@ -351,8 +426,20 @@ impl AppConfig {
         let w = &mut cfg.work_day;
         w.end = w.end.clamp(60, 24 * 60);
         w.start = w.start.min(w.end - 30);
-        w.lunch_end = w.lunch_end.min(24 * 60);
-        w.lunch_start = w.lunch_start.min(w.lunch_end);
+        // старый конфиг: обед — отдельными полями, списка ещё нет
+        let had_blocks = serde_json::from_str::<serde_json::Value>(text).ok().is_some_and(|v| v.get("workDay").and_then(|w| w.get("blocks")).is_some());
+        if !had_blocks {
+            if let (Some(a), Some(b)) = (w.lunch_start.take(), w.lunch_end.take()) {
+                w.blocks = vec![Block::lunch(a.min(24 * 60), b.min(24 * 60))];
+            }
+        }
+        for b in &mut w.blocks {
+            b.end = b.end.min(24 * 60);
+            b.start = b.start.min(b.end);
+            b.every = b.every.clamp(1, 12);
+            b.day = b.day.clamp(1, 31);
+            b.days.retain(|d| *d < 7);
+        }
         w.buffer = w.buffer.min(60);
         // без зон часы показать нечего; активная зона должна существовать
         if cfg.clocks.zones.is_empty() {
@@ -419,6 +506,41 @@ pub fn save(cfg: &AppConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Повторы занятого времени: каждый N-й день, будни, дни недели через неделю, число месяца.
+    #[test]
+    fn recurring_blocks() {
+        let d = |y, m, day| chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap();
+        // 2026-12-07 — понедельник
+        let mon = d(2026, 12, 7);
+        let lunch = Block::lunch(13 * 60, 14 * 60);
+        assert!(lunch.on(mon) && lunch.on(d(2026, 12, 11)) && !lunch.on(d(2026, 12, 12)));
+        let daily = Block { repeat: Repeat::Daily, every: 3, since: mon, ..Block::default() };
+        assert!(daily.on(mon) && !daily.on(d(2026, 12, 8)) && daily.on(d(2026, 12, 10)) && !daily.on(d(2026, 12, 6)));
+        // вторник и четверг, каждую 2-ю неделю с недели 7 декабря
+        let gym = Block { repeat: Repeat::Weekly, days: vec![1, 3], every: 2, since: d(2026, 12, 9), ..Block::default() };
+        assert!(!gym.on(d(2026, 12, 8)), "раньше начала");
+        assert!(gym.on(d(2026, 12, 10)) && !gym.on(d(2026, 12, 15)) && gym.on(d(2026, 12, 22)) && !gym.on(d(2026, 12, 23)));
+        // 31-е число: в феврале — последний день
+        let report = Block { repeat: Repeat::Monthly, day: 31, every: 1, since: d(2026, 1, 1), ..Block::default() };
+        assert!(report.on(d(2026, 1, 31)) && report.on(d(2026, 2, 28)) && !report.on(d(2026, 2, 27)));
+        let quarter = Block { repeat: Repeat::Monthly, day: 5, every: 3, since: d(2026, 1, 5), ..Block::default() };
+        assert!(quarter.on(d(2026, 4, 5)) && !quarter.on(d(2026, 5, 5)));
+        // промежуток без длительности не занимает ничего
+        assert!(!Block { end: 13 * 60, ..lunch.clone() }.on(mon));
+    }
+
+    /// Старый конфиг с обедом отдельными полями: обед переезжает в список занятого времени.
+    #[test]
+    fn old_lunch_moves_into_blocks() {
+        let cfg = AppConfig::from_json(r#"{"workDay":{"zone":"local","lunchStart":750,"lunchEnd":810}}"#).unwrap();
+        assert_eq!(cfg.work_day.blocks, vec![Block::lunch(750, 810)]);
+        let text = serde_json::to_string(&cfg).unwrap();
+        assert!(!text.contains("lunchStart") && text.contains("\"blocks\""));
+        // пустой список, сохранённый пользователем, остаётся пустым
+        let cfg = AppConfig::from_json(r#"{"workDay":{"blocks":[]}}"#).unwrap();
+        assert!(cfg.work_day.blocks.is_empty());
+    }
 
     #[test]
     fn old_file_gets_defaults_and_missing_blocks() {

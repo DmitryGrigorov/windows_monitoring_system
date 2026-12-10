@@ -409,6 +409,15 @@ fn copy_ics(ui: &Ui, app: &App, task: &Task) {
     }
 }
 
+/// Подпись регулярного промежутка: «Обед» переводится, свои названия — как есть, пустое — «Занято».
+pub fn block_title(title: &str) -> String {
+    if title.trim().is_empty() {
+        t("Занято")
+    } else {
+        t(title.trim())
+    }
+}
+
 fn issue_text(app: &App, i: &Issue) -> String {
     let w = &app.cfg.work_day;
     let work = agenda::work_zone(w);
@@ -424,7 +433,7 @@ fn issue_text(app: &App, i: &Issue) -> String {
         Issue::Conflict(ids) => format!("{} {} (Busy)", t("Конфликт: пересекается с"), names(ids)),
         Issue::Buffer(ids) => format!("{} {} {} {}", t("Меньше"), w.buffer, t("мин до или после"), names(ids)),
         Issue::OutsideHours => format!("{} ({} – {})", t("Вне рабочих часов"), hm(w.start), hm(w.end)),
-        Issue::Lunch => format!("{} ({} – {})", t("Попадает на обед"), hm(w.lunch_start), hm(w.lunch_end)),
+        Issue::Blocked(title, a, b) => format!("{} «{}» ({} – {})", t("Попадает на"), block_title(title), hm(*a), hm(*b)),
         Issue::Weekend => t("Выходной день"),
         Issue::Past => t("Это время уже прошло"),
     }
@@ -1166,9 +1175,12 @@ fn timeline(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, day: NaiveD
     let (ws, we) = (w.start as f32, w.end as f32);
     let work_r = Rect::from_x_y_ranges(area.x_range(), y_of(ws.max(lo))..=y_of(we.min(hi)));
     p.rect_filled(work_r, CornerRadius::same(4), alpha(m3.on_surface, 0.035));
-    // обед: лёгкая штриховка и подпись
-    if w.lunch_end > w.lunch_start && (w.lunch_end as f32) > lo && (w.lunch_start as f32) < hi {
-        let r = Rect::from_x_y_ranges(area.x_range(), y_of(w.lunch_start as f32)..=y_of(w.lunch_end as f32));
+    // регулярно занятое время (обед и др.): лёгкая штриховка и подпись
+    for b in w.blocks.iter().filter(|b| b.on(day)) {
+        if (b.end as f32) <= lo || (b.start as f32) >= hi {
+            continue;
+        }
+        let r = Rect::from_x_y_ranges(area.x_range(), y_of((b.start as f32).max(lo))..=y_of((b.end as f32).min(hi)));
         let hp = p.with_clip_rect(r);
         hp.rect_filled(r, CornerRadius::ZERO, alpha(m3.on_surface, 0.03));
         let mut x = r.left() - r.height();
@@ -1176,7 +1188,7 @@ fn timeline(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, day: NaiveD
             hp.line_segment([pos2(x, r.bottom()), pos2(x + r.height(), r.top())], Stroke::new(1.0, alpha(m3.on_surface, 0.05)));
             x += 10.0;
         }
-        hp.text(r.left_top() + vec2(8.0, 4.0), Align2::LEFT_TOP, t("Обед"), FontId::proportional(11.0), m3.on_surface_variant);
+        hp.text(r.left_top() + vec2(8.0, 4.0), Align2::LEFT_TOP, block_title(&b.title), FontId::proportional(11.0), m3.on_surface_variant);
     }
     // сетка: часы — линия и подпись на её высоте, получасы — пунктир
     for k in 0..=(h1 - h0) * 2 {

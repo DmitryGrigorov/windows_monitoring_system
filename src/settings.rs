@@ -672,6 +672,171 @@ fn time_combo(ui: &mut Ui, id: &str, label: &str, v: &mut u32) {
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t(label)));
 }
 
+/// Варианты повтора (как в Outlook): каждый день, по будням, по дням недели, раз в месяц.
+const REPEATS: [(crate::config::Repeat, &str); 4] = [
+    (crate::config::Repeat::Daily, "Каждый день"),
+    (crate::config::Repeat::Workdays, "По будням"),
+    (crate::config::Repeat::Weekly, "По дням недели"),
+    (crate::config::Repeat::Monthly, "Раз в месяц"),
+];
+
+/// Список регулярно занятых промежутков: название, время, повтор; «+ Добавить промежуток».
+fn blocks_editor(ui: &mut Ui, m: &M3, blocks: &mut Vec<crate::config::Block>) {
+    use crate::config::{Block, Repeat};
+    use chrono::Datelike;
+    let today = chrono::Local::now().date_naive();
+    let mut remove = None;
+    for (k, b) in blocks.iter_mut().enumerate() {
+        let n = k + 1;
+        Frame::new().fill(m.surface_container).stroke(Stroke::new(1.0, m.outline_variant)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let hint = t("Название");
+                let name = ui.add(egui::TextEdit::singleline(&mut b.title).hint_text(&hint).desired_width((ui.available_width() - 260.0).clamp(120.0, 260.0)));
+                let now = b.title.clone();
+                name.widget_info(|| {
+                    let mut info = egui::WidgetInfo::text_edit(true, "", &now, &hint);
+                    info.label = Some(format!("{} {n}", t("Название промежутка")));
+                    info
+                });
+                minutes_combo(ui, &format!("block-start-{k}"), &format!("{} {n}", t("Начало промежутка")), &mut b.start);
+                ui.label("–");
+                minutes_combo(ui, &format!("block-end-{k}"), &format!("{} {n}", t("Конец промежутка")), &mut b.end);
+                if b.end <= b.start {
+                    b.end = (b.start + 15).min(24 * 60);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let del = ui.small_button("×").on_hover_text(t("Удалить"));
+                    del.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {n}", t("Удалить промежуток"))));
+                    if del.clicked() {
+                        remove = Some(k);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                let label = REPEATS.iter().find(|(r, _)| *r == b.repeat).map(|(_, l)| t(l)).unwrap_or_default();
+                let before = b.repeat;
+                let resp = egui::ComboBox::from_id_salt(format!("block-repeat-{k}"))
+                    .selected_text(label)
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for (r, l) in REPEATS {
+                            ui.selectable_value(&mut b.repeat, r, t(l));
+                        }
+                    })
+                    .response;
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{} {n}", t("Повтор"))));
+                if b.repeat != before {
+                    // новый повтор считается с сегодняшнего дня
+                    b.since = today;
+                    b.every = 1;
+                    if b.repeat == Repeat::Weekly && b.days.is_empty() {
+                        b.days = vec![today.weekday().num_days_from_monday() as u8];
+                    }
+                    if b.repeat == Repeat::Monthly {
+                        b.day = today.day();
+                    }
+                }
+                // «каждый 2-й день», «каждую 3-ю неделю», «каждый 2-й месяц»
+                let (unit, most) = match b.repeat {
+                    Repeat::Daily => (Some(t("дн.")), 7),
+                    Repeat::Weekly => (Some(t("нед.")), 4),
+                    Repeat::Monthly => (Some(t("мес.")), 12),
+                    Repeat::Workdays => (None, 1),
+                };
+                if let Some(unit) = unit {
+                    ui.label(RichText::new(t("каждые")).color(m.on_surface_variant));
+                    let before = b.every;
+                    let resp = egui::ComboBox::from_id_salt(format!("block-every-{k}"))
+                        .selected_text(b.every.to_string())
+                        .width(44.0)
+                        .show_ui(ui, |ui| {
+                            for e in 1..=most {
+                                ui.selectable_value(&mut b.every, e, e.to_string());
+                            }
+                        })
+                        .response;
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{} {n}", t("Как часто"))));
+                    if b.every != before {
+                        b.since = today;
+                    }
+                    ui.label(RichText::new(unit).color(m.on_surface_variant));
+                }
+                if b.repeat == Repeat::Monthly {
+                    ui.label(RichText::new(t("число")).color(m.on_surface_variant));
+                    let resp = egui::ComboBox::from_id_salt(format!("block-day-{k}"))
+                        .selected_text(b.day.to_string())
+                        .width(44.0)
+                        .height(260.0)
+                        .show_ui(ui, |ui| {
+                            for d in 1..=31 {
+                                ui.selectable_value(&mut b.day, d, d.to_string());
+                            }
+                        })
+                        .response;
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, format!("{} {n}", t("Число месяца"))));
+                }
+            });
+            if b.repeat == Repeat::Weekly {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (d, name) in ["пн", "вт", "ср", "чт", "пт", "сб", "вс"].iter().enumerate() {
+                        let on = b.days.contains(&(d as u8));
+                        let text = if on { RichText::new(t(name)).color(m.on_secondary_container) } else { RichText::new(t(name)) };
+                        let chip = Button::new(text).fill(if on { m.secondary_container } else { Color32::TRANSPARENT }).stroke(Stroke::new(1.0, m.outline)).corner_radius(CornerRadius::same(14)).min_size(vec2(36.0, 28.0));
+                        let r = ui.add(chip);
+                        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("{} {n}: {}", t("День недели"), t(name))));
+                        if r.clicked() {
+                            if on {
+                                b.days.retain(|x| *x != d as u8);
+                            } else {
+                                b.days.push(d as u8);
+                                b.days.sort();
+                            }
+                        }
+                    }
+                });
+                if b.days.is_empty() {
+                    ui.label(RichText::new(t("Выберите хотя бы один день")).size(12.0).color(m.warn));
+                }
+            }
+            if b.every > 1 {
+                ui.label(RichText::new(format!("{} {}", t("Отсчёт с"), b.since.format("%d.%m.%Y"))).size(12.0).color(m.on_surface_variant));
+            }
+        });
+        ui.add_space(8.0);
+    }
+    if let Some(k) = remove {
+        blocks.remove(k);
+    }
+    if blocks.is_empty() {
+        ui.label(RichText::new(t("Пока ничего: всё рабочее время свободно")).color(m.on_surface_variant));
+        ui.add_space(4.0);
+    }
+    if ui.button(format!("+ {}", t("Добавить промежуток"))).clicked() {
+        let wd = today.weekday().num_days_from_monday() as u8;
+        blocks.push(Block { title: String::new(), start: 10 * 60, end: 11 * 60, repeat: Repeat::Weekly, days: vec![wd.min(4)], every: 1, day: today.day(), since: today });
+    }
+}
+
+/// Выбор времени шагом 15 минут.
+fn minutes_combo(ui: &mut Ui, id: &str, label: &str, v: &mut u32) {
+    let text = |m: u32| format!("{:02}:{:02}", m / 60, m % 60);
+    let resp = egui::ComboBox::from_id_salt(id)
+        .selected_text(text(*v))
+        .width(76.0)
+        .height(260.0)
+        .show_ui(ui, |ui| {
+            for m in (0..=24 * 60).step_by(15) {
+                ui.selectable_value(v, m, text(m));
+            }
+        })
+        .response;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label.to_string()));
+}
+
 fn calendar_page(ui: &mut Ui, app: &mut App, m: &M3) {
     section(ui, m, ic::CLOCK, "Рабочий день", Some("По этим правилам планировщик проверяет встречи: конфликты, обед и буфер, и предлагает свободные окна"), |ui| {
         let now = chrono::Local::now().naive_local();
@@ -698,20 +863,15 @@ fn calendar_page(ui: &mut Ui, app: &mut App, m: &M3) {
             ui.label("–");
             time_combo(ui, "work-start", "Начало рабочего дня", &mut w.start);
         });
-        row(ui, m, "Обед", None, |ui| {
-            time_combo(ui, "lunch-end", "Конец обеда", &mut w.lunch_end);
-            ui.label("–");
-            time_combo(ui, "lunch-start", "Начало обеда", &mut w.lunch_start);
-        });
         if w.end <= w.start {
             w.end = (w.start + 30).min(24 * 60);
-        }
-        if w.lunch_end < w.lunch_start {
-            w.lunch_end = w.lunch_start;
         }
         let mut buffer = w.buffer as f32;
         slider_row(ui, m, "Буфер между встречами", None, &mut buffer, 0.0..=30.0, 5.0, &format!(" {}", t("мин")), true);
         w.buffer = buffer as u32;
+    });
+    section(ui, m, ic::CALENDAR, "Регулярно занятое время", Some("Обед, планёрки, спорт — на ленте дня заштрихованы, встречи на них планировщик не ставит"), |ui| {
+        blocks_editor(ui, m, &mut app.cfg.work_day.blocks);
     });
     section(ui, m, ic::CALENDAR, "Напоминания", Some("Карточка в правом нижнем углу экрана перед задачей со временем"), |ui| {
         let n = &mut app.cfg.notifications;
@@ -970,6 +1130,30 @@ mod tests {
         let m = testkit::metrics();
         app.set_metrics(Some(m.clone()), testkit::history(&m, 30));
         settings(app)
+    }
+
+    /// Занятое время: добавить промежуток, выбрать дни недели и «каждую 2-ю неделю», удалить обед.
+    #[test]
+    fn recurring_busy_time_list() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = on("calendar");
+        assert_eq!(h.state().cfg.work_day.blocks.len(), 1);
+        click(&mut h, Role::Button, "+ Добавить промежуток");
+        assert_eq!(h.state().cfg.work_day.blocks.len(), 2);
+        h.get_by_role_and_label(Role::TextInput, "Название промежутка 2").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Название промежутка 2").type_text("Спорт");
+        h.run();
+        let days_before = h.state().cfg.work_day.blocks[1].days.clone();
+        click(&mut h, Role::CheckBox, "День недели 2: сб");
+        let b = &h.state().cfg.work_day.blocks[1];
+        assert_eq!((b.title.as_str(), b.repeat), ("Спорт", crate::config::Repeat::Weekly));
+        assert!(b.days.contains(&5) && b.days.len() == days_before.len() + 1);
+        click(&mut h, Role::Button, "Удалить промежуток 1");
+        assert_eq!(h.state().cfg.work_day.blocks.len(), 1);
+        assert_eq!(h.state().cfg.work_day.blocks[0].title, "Спорт");
+        click(&mut h, Role::Button, "Удалить промежуток 1");
+        assert!(has(&h, "Пока ничего: всё рабочее время свободно"));
     }
 
     #[test]
