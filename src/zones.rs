@@ -59,6 +59,11 @@ fn parse(tz: &str) -> Option<Tz> {
     tz.parse::<Tz>().ok()
 }
 
+/// Зона по русскому названию города («берлин» → Europe/Berlin), без учёта регистра.
+pub fn ru_city(name: &str) -> Option<&'static str> {
+    ru::RU_CITIES.iter().find(|(_, n)| n.to_lowercase() == name).map(|(z, _)| *z)
+}
+
 /// Название города зоны IANA: русское из таблицы или последняя часть идентификатора.
 pub fn city_name(tz: &str) -> String {
     if !is_en() {

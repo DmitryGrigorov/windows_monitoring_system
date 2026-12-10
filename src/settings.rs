@@ -656,7 +656,63 @@ fn clocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
     });
 }
 
+/// Время дня списком через 30 минут (минуты от полуночи).
+fn time_combo(ui: &mut Ui, id: &str, label: &str, v: &mut u32) {
+    let text = |m: u32| format!("{:02}:{:02}", m / 60, m % 60);
+    let resp = egui::ComboBox::from_id_salt(id)
+        .selected_text(text(*v))
+        .width(80.0)
+        .height(260.0)
+        .show_ui(ui, |ui| {
+            for m in (0..=24 * 60).step_by(30) {
+                ui.selectable_value(v, m, text(m));
+            }
+        })
+        .response;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t(label)));
+}
+
 fn calendar_page(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::CLOCK, "Рабочий день", Some("По этим правилам планировщик проверяет встречи: конфликты, обед и буфер, и предлагает свободные окна"), |ui| {
+        let now = chrono::Local::now().naive_local();
+        let work = crate::agenda::work_zone(&app.cfg.work_day).to_string();
+        let choices = crate::agenda::zone_choices(&app.cfg.clocks.zones);
+        row(ui, m, "Рабочий пояс", Some("В нём записывается время встреч"), |ui| {
+            let resp = egui::ComboBox::from_id_salt("settings-work-zone")
+                .selected_text(crate::agenda::zone_label(&work, now))
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for z in choices {
+                        let label = crate::agenda::zone_label(&z, now);
+                        if ui.selectable_label(work == z, label).clicked() {
+                            app.cfg.work_day.zone = z;
+                        }
+                    }
+                })
+                .response;
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t("Рабочий пояс")));
+        });
+        let w = &mut app.cfg.work_day;
+        row(ui, m, "Рабочие часы", None, |ui| {
+            time_combo(ui, "work-end", "Конец рабочего дня", &mut w.end);
+            ui.label("–");
+            time_combo(ui, "work-start", "Начало рабочего дня", &mut w.start);
+        });
+        row(ui, m, "Обед", None, |ui| {
+            time_combo(ui, "lunch-end", "Конец обеда", &mut w.lunch_end);
+            ui.label("–");
+            time_combo(ui, "lunch-start", "Начало обеда", &mut w.lunch_start);
+        });
+        if w.end <= w.start {
+            w.end = (w.start + 30).min(24 * 60);
+        }
+        if w.lunch_end < w.lunch_start {
+            w.lunch_end = w.lunch_start;
+        }
+        let mut buffer = w.buffer as f32;
+        slider_row(ui, m, "Буфер между встречами", None, &mut buffer, 0.0..=30.0, 5.0, &format!(" {}", t("мин")), true);
+        w.buffer = buffer as u32;
+    });
     section(ui, m, ic::CALENDAR, "Напоминания", Some("Карточка в правом нижнем углу экрана перед задачей со временем"), |ui| {
         let n = &mut app.cfg.notifications;
         switch_row(ui, m, "Напоминать о задачах со временем", None, &mut n.enabled);

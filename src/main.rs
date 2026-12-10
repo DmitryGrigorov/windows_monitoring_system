@@ -1,6 +1,7 @@
 //! Material HUD — системный монитор в панели задач Windows на чистом Rust + egui.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agenda;
 mod app;
 mod calendar;
 mod card;

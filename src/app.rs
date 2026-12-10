@@ -675,7 +675,7 @@ impl App {
             }
             Some(NoticeAction::Done(i)) if i < self.notices.len() => {
                 if let Some(t) = task_of(&self.notices[i]).and_then(|id| self.tasks.get_mut(id)) {
-                    t.done = true;
+                    t.set_done(true);
                 }
                 self.notices.remove(i);
             }

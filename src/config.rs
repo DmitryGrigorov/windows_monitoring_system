@@ -265,6 +265,26 @@ impl Default for Notifications {
     }
 }
 
+/// Рабочий день планировщика: пояс, рабочие часы, обед и буфер между встречами (минуты от полуночи).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkDay {
+    /// Рабочий пояс: IANA или "local" (пояс Windows); пусто — ещё не выбран, планировщик спросит.
+    pub zone: String,
+    pub start: u32,
+    pub end: u32,
+    pub lunch_start: u32,
+    pub lunch_end: u32,
+    /// Наименьший промежуток между встречами.
+    pub buffer: u32,
+}
+
+impl Default for WorkDay {
+    fn default() -> Self {
+        Self { zone: String::new(), start: 9 * 60, end: 19 * 60, lunch_start: 13 * 60, lunch_end: 14 * 60, buffer: 10 }
+    }
+}
+
 /// Окно «Системный монитор».
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -306,7 +326,8 @@ pub struct AppConfig {
     pub clocks: Clocks,
     pub pomodoro: Pomodoro,
     pub notifications: Notifications,
-    /// Открытая вкладка планировщика: "calendar" | "pomodoro" | "zones".
+    pub work_day: WorkDay,
+    /// Открытая вкладка планировщика: "calendar" | "board" | "pomodoro" | "zones".
     pub planner_tab: String,
     /// Режим календаря планировщика: "year" | "month" | "week" (пусто — месяц).
     pub planner_view: String,
@@ -327,6 +348,12 @@ impl AppConfig {
         }
         cfg.system.interval_ms = cfg.system.interval_ms.clamp(250, 10_000);
         cfg.monitor.refresh_ms = cfg.monitor.refresh_ms.clamp(500, 10_000);
+        let w = &mut cfg.work_day;
+        w.end = w.end.clamp(60, 24 * 60);
+        w.start = w.start.min(w.end - 30);
+        w.lunch_end = w.lunch_end.min(24 * 60);
+        w.lunch_start = w.lunch_start.min(w.lunch_end);
+        w.buffer = w.buffer.min(60);
         // без зон часы показать нечего; активная зона должна существовать
         if cfg.clocks.zones.is_empty() {
             cfg.clocks.zones.push(ClockZone::local());
