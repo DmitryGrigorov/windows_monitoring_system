@@ -403,11 +403,12 @@ fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
 /// Образцы кода пояса для резерва ширины: коды разной длины («МСК», «NYC», «UTC+3», «UTC−10»), а колесо
 /// мыши над временем переключает пояс — без резерва блок менял бы ширину прямо под курсором. Резерв —
 /// под самое длинное целое смещение; коды с минутами («UTC+5:30») шире, место под них не держим.
-const CODE_SAMPLES: [&str; 2] = ["UTC+12", "UTC−12"];
-
-/// Резерв под код пояса в цифрах: самый широкий из образцов (у шрифтов «+» и «−» разной ширины).
-fn code_ch(c: &Ctx, size: f32) -> f32 {
-    CODE_SAMPLES.iter().map(|s| c.chars(s, size, 600)).fold(0.0, f32::max)
+/// Резерв под код пояса в цифрах: самый широкий код среди поясов из списка часов (колесо мыши
+/// листает только их) и текущего. Раньше резерв был под «UTC+12» всегда — с «МСК» справа от кода
+/// оставалась пустота (заметил автор).
+fn code_ch(c: &Ctx, i: &Input, size: f32) -> f32 {
+    let now = chrono::Utc::now();
+    i.cfg.clocks.zones.iter().map(|z| crate::zones::at(z, now).code).chain([i.zone.code.clone()]).map(|s| c.chars(&s, size, 600)).fold(0.0, f32::max)
 }
 
 /// Блок времени: «09:43 МСК» над датой; с секундами код пояса уходит во вторую строку.
@@ -427,7 +428,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let quiet = alpha(c.fg, 0.6);
     let dim = alpha(c.fg, 0.8);
     if one_line {
-        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, c.em * 0.78), false)];
+        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, i, c.em * 0.78), false)];
         if tb.show_date {
             items.push(c.text(&fmt::date_text(now, false), c.em * 0.92, 400, dim, 0.0, false));
         }
@@ -437,7 +438,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let badge = tb.show_seconds;
     let mut top = vec![c.text(&time, ts, 600, c.fg, time_ch, false)];
     if !badge {
-        top.push(c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, c.em * 0.78), false));
+        top.push(c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, i, c.em * 0.78), false));
     }
     let mut bottom = vec![];
     if tb.show_date {
@@ -445,7 +446,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     }
     if badge {
         // ширина зарезервирована: коды поясов разной длины
-        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, code_ch(c, c.em * 0.74), false));
+        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, code_ch(c, i, c.em * 0.74), false));
     }
     Cell {
         top: Line { items: top, gap: 6.0, height: ts * LINE_K },
@@ -795,6 +796,10 @@ mod tests {
         for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
         let _l = crate::i18n::lock_lang("ru");
         let mut fx = Fx::new();
+        // резерв под код — по поясам из списка часов: в нём есть и длинные коды
+        for (id, tz) in [("z-p12", "Etc/GMT-12"), ("z-m11", "Etc/GMT+11")] {
+            fx.cfg.clocks.zones.push(crate::config::ClockZone { id: id.into(), time_zone: tz.into(), label: String::new() });
+        }
         let normal = fx.tb.thickness;
         // обычная панель задач и узкая (блоки в одну строку)
         for thickness in [normal, 30.0] {
@@ -814,6 +819,20 @@ mod tests {
         }
         }
         }
+    }
+
+    /// С короткими кодами поясов в списке часов («МСК») место под код не резервируется под «UTC+12».
+    #[test]
+    fn time_block_fits_the_codes_in_use() {
+        let ctx = crate::fonts::test_context();
+        let _l = crate::i18n::lock_lang("ru");
+        let mut fx = Fx::new();
+        fx.zone.code = "МСК".into();
+        fx.cfg.clocks.zones = vec![crate::config::ClockZone { id: "z-moscow".into(), time_zone: "Europe/Moscow".into(), label: String::new() }];
+        let short = fx.scene(&ctx, None, false, false).size.x;
+        fx.cfg.clocks.zones.push(crate::config::ClockZone { id: "z-p12".into(), time_zone: "Etc/GMT-12".into(), label: String::new() });
+        let long = fx.scene(&ctx, None, false, false).size.x;
+        assert!(long > short + 10.0, "{short} {long}");
     }
 
     #[test]
