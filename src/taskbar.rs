@@ -331,13 +331,50 @@ fn rect_of(h: HWND) -> Option<RECT> {
 /// с кодом Windows и программой переднего плана: иначе «капсула пропала» потом не объяснить.
 fn fullscreen_app() -> bool {
     let code = unsafe { SHQueryUserNotificationState() }.map(|s| s.0).unwrap_or(0);
-    let on = code == QUNS_BUSY.0 || code == QUNS_RUNNING_D3D_FULL_SCREEN.0 || code == QUNS_PRESENTATION_MODE.0;
+    // «Занято» (QUNS_BUSY) Windows отвечает всё время, пока полноэкранное окно существует, — и когда
+    // пользователь уже переключился с игры на панель задач или другое окно, а панель видна. Поэтому для
+    // этого состояния проверяем сами, что окно переднего плана закрывает весь свой монитор (найдено
+    // 2026-12-10: игра в фоне, щелчок по панели задач — капсула пропадала).
+    let on = (code == QUNS_BUSY.0 && foreground_is_fullscreen()) || code == QUNS_RUNNING_D3D_FULL_SCREEN.0 || code == QUNS_PRESENTATION_MODE.0;
     static LAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if LAST.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
         let floating = if over_games() { "floating capsule stays on top" } else { "capsules hidden" };
         crate::journal::write(&if on { format!("full-screen app: {floating} (state {code}, foreground {})", foreground_exe()) } else { "full-screen app gone: capsules shown".to_string() });
     }
     on
+}
+
+/// Окно переднего плана занимает весь свой монитор и это не оболочка Windows (рабочий стол, панель задач)
+/// и не развёрнутое окно (у него при автоскрытой панели задач тот же размер).
+fn foreground_is_fullscreen() -> bool {
+    use windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, IsZoomed};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || IsZoomed(fg).as_bool() {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let n = GetClassNameW(fg, &mut class).max(0) as usize;
+        if is_shell_class(&String::from_utf16_lossy(&class[..n])) {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return false;
+        }
+        rect_of(fg).is_some_and(|r| covers(r, mi.rcMonitor))
+    }
+}
+
+/// Окна оболочки: рабочий стол и панели задач — «полноэкранными приложениями» не считаются.
+fn is_shell_class(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// `win` закрывает `mon` целиком.
+fn covers(win: RECT, mon: RECT) -> bool {
+    win.left <= mon.left && win.top <= mon.top && win.right >= mon.right && win.bottom >= mon.bottom
 }
 
 /// Имя exe окна переднего плана (для журнала).
@@ -571,6 +608,11 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
             let mut card_since: Option<std::time::Instant> = None;
             // Последнее чужое окно переднего плана — ему возвращается фокус, если им стала капсула.
             let mut last_other: isize = 0;
+            // Для журнала: почему капсула скрыта (пишется при смене причины) и с какого момента панель
+            // задач остаётся выше капсулы, хотя мы её поднимаем.
+            let mut hide_reason: Option<&'static str> = None;
+            let mut covered_since: Option<std::time::Instant> = None;
+            let mut covered_logged: Option<std::time::Instant> = None;
             loop {
                 #[cfg(test)]
                 if test_hooks::STOP.load(std::sync::atomic::Ordering::Relaxed) {
@@ -588,6 +630,14 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                         let (b, t) = (HWND(b as *mut _), HWND(t as *mut _));
                         if covered_by(b, t) {
                             raise(b);
+                            // подъём не помогает дольше секунды — капсулы не видно, это надо знать
+                            let since = *covered_since.get_or_insert_with(std::time::Instant::now);
+                            if since.elapsed() >= Duration::from_secs(1) && covered_logged.is_none_or(|l| l.elapsed() >= Duration::from_secs(60)) {
+                                covered_logged = Some(std::time::Instant::now());
+                                crate::journal::write(&format!("capsule: the taskbar stays above it for {:.1} s (foreground {})", since.elapsed().as_secs_f32(), foreground_exe()));
+                            }
+                        } else {
+                            covered_since = None;
                         }
                     }
                     // Капсула не должна оставаться окном переднего плана: пока это так, Windows не убирает
@@ -648,6 +698,8 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                 }
                 let mut target: Option<RECT> = None;
                 let mut held = false;
+                // причина, если капсула в этом такте не показывается
+                let mut why: &'static str = if !o.enabled { "turned off" } else if cw <= 1.0 { "no content size yet" } else if taskbar.is_none() { "taskbar window not found" } else { "taskbar rectangle unknown" };
                 slide_watch = None;
                 hold_taskbar = None;
 
@@ -689,6 +741,15 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                         held = slid_away && !hard_hidden && was_shown && (cursor_on(last_rect) || (card != 0 && cursor_in_hold_area(last_rect, card, scale)));
                         // Вертикальная панель задач (Windows 10) пока не перенесена — капсула скрыта.
                         let hidden = hard_hidden || (slid_away && !held) || !horizontal;
+                        why = if !unsafe { IsWindowVisible(tb) }.as_bool() {
+                            "taskbar window is hidden"
+                        } else if hard_hidden {
+                            "full-screen app"
+                        } else if !horizontal {
+                            "vertical taskbar"
+                        } else {
+                            "auto-hidden taskbar slid away"
+                        };
                         // Настоящее выравнивание — по положению кнопки «Пуск», когда оно известно.
                         let lay = taskbar_layout::current();
                         if let (true, Some(sx)) = (horizontal, lay.start) {
@@ -739,6 +800,19 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                     }
                 }
 
+                // Смена причины скрытия — в журнал. Автоскрытие панели задач не пишем: это обычная работа,
+                // и записей было бы по одной на каждое движение мыши к краю экрана.
+                let reason = if target.is_some() { None } else { Some(why) };
+                if reason != hide_reason {
+                    let quiet = |r: Option<&str>| r.is_none_or(|r| r == "auto-hidden taskbar slid away" || r == "no content size yet" || r == "full-screen app");
+                    if !(quiet(reason) && quiet(hide_reason)) {
+                        crate::journal::write(&match reason {
+                            Some(r) => format!("capsule hidden: {r} (foreground {})", foreground_exe()),
+                            None => "capsule shown".to_string(),
+                        });
+                    }
+                    hide_reason = reason;
+                }
                 match target {
                     Some(r) => {
                         st.visible = true;
@@ -820,6 +894,14 @@ mod tests {
         // опрос системы: только чтение
         let _ = read_theme();
         let _ = fullscreen_app();
+        let _ = foreground_is_fullscreen();
+        let mon = RECT { left: 0, top: 0, right: 3840, bottom: 2160 };
+        // игра без рамки — ровно монитор; окно с тенью шире; окно над панелью задач — нет
+        assert!(covers(mon, mon));
+        assert!(covers(RECT { left: -8, top: -8, right: 3848, bottom: 2168 }, mon));
+        assert!(!covers(RECT { left: 0, top: 0, right: 3840, bottom: 2040 }, mon));
+        assert!(!covers(RECT { left: 100, top: 0, right: 3840, bottom: 2160 }, mon));
+        assert!(is_shell_class("Shell_TrayWnd") && is_shell_class("Progman") && !is_shell_class("UnrealWindow"));
         let _ = autohide();
         std::env::set_var("MHUD_DEBUG_CARD", "1");
         debug_log("test");

@@ -134,6 +134,16 @@ pub fn next_id(c: &Clocks, step: i32) -> String {
     c.zones[((i + step).rem_euclid(n)) as usize].id.clone()
 }
 
+/// Смещение от UTC для мини-тега у времени в капсуле: «+3», «−5», «+5:30», «+0».
+pub fn offset_tag(minutes: i32) -> String {
+    let (sign, a) = (if minutes >= 0 { '+' } else { '−' }, minutes.abs());
+    if a % 60 == 0 {
+        format!("{sign}{}", a / 60)
+    } else {
+        format!("{sign}{}:{:02}", a / 60, a % 60)
+    }
+}
+
 /// «+3 ч», «−7 ч», «+5:30 ч», «0 ч» — разница с главным поясом.
 pub fn diff_text(minutes: i32) -> String {
     let h = t("ч");
@@ -206,6 +216,14 @@ mod tests {
         let mut custom = zone("Asia/Tokyo");
         custom.label = "офис".into();
         assert_eq!(at(&custom, now).code, "ОФИС");
+    }
+
+    #[test]
+    fn offset_tags() {
+        assert_eq!(offset_tag(180), "+3");
+        assert_eq!(offset_tag(-300), "−5");
+        assert_eq!(offset_tag(330), "+5:30");
+        assert_eq!(offset_tag(0), "+0");
     }
 
     #[test]

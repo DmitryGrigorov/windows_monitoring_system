@@ -290,7 +290,9 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                 Some("warn") => m3.warn,
                 _ => c.fg,
             };
-            let used = m.map(|m| m.memory.in_use as f32 / m.memory.total.max(1) as f32 * 100.0);
+            // Не больше 99 %: ровно 100 % занятой памяти не бывает, а без места под третью цифру блок
+            // уже — процент стоит ближе к подписи, и под ним меньше пустоты (просил автор).
+            let used = m.map(|m| (m.memory.in_use as f32 / m.memory.total.max(1) as f32 * 100.0).min(99.0));
             let (text, reserve) = match m {
                 // узкий столбик: только занятое
                 Some(m) if i.vertical => (format!("{}\u{a0}{}", fmt::gb(m.memory.in_use, 1), t("ГБ")), String::new()),
@@ -303,9 +305,9 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
             };
             let reserve_ch = c.galley(&reserve, bs, 400).size().x / c.ch(bs, 400);
             Cell {
-                top: c.top(vec![c.label("RAM"), c.pct(&pct(used), color)]),
+                top: c.top(vec![c.label("RAM"), c.text(&pct(used), ts, 600, color, c.chars("99%", ts, 600), true)]),
                 bottom: Some(c.bottom(vec![c.text(&text, bs, 400, dim, reserve_ch, false)])),
-                min_w: 10.0,
+                min_w: 0.0,
                 spread: true,
             }
         }
@@ -407,24 +409,26 @@ fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
     Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
 }
 
-/// Образцы кода пояса для резерва ширины: коды разной длины («МСК», «NYC», «UTC+3», «UTC−10»), а колесо
-/// мыши над временем переключает пояс — без резерва блок менял бы ширину прямо под курсором. Резерв —
-/// под самое длинное целое смещение; коды с минутами («UTC+5:30») шире, место под них не держим.
-/// Резерв под код пояса в цифрах: самый широкий код среди поясов из списка часов (колесо мыши
-/// листает только их) и текущего. Раньше резерв был под «UTC+12» всегда — с «МСК» справа от кода
-/// оставалась пустота (заметил автор).
-fn code_ch(c: &Ctx, i: &Input, size: f32) -> f32 {
-    let now = chrono::Utc::now();
-    i.cfg.clocks.zones.iter().map(|z| crate::zones::at(z, now).code).chain([i.zone.code.clone()]).map(|s| c.chars(&s, size, 600)).fold(0.0, f32::max)
+/// Мини-тег пояса у времени — смещение от UTC («+3», «−5», «+5:30»): тихий мелкий текст, не плашка.
+/// Раньше справа от времени стоял код («МСК»), и под ним, правее даты, оставалась пустота (заметил автор).
+fn zone_tag(i: &Input) -> String {
+    crate::zones::offset_tag(i.zone.offset_min)
 }
 
-/// Блок времени: «09:43 МСК» над датой; с секундами код пояса уходит во вторую строку.
-/// Код пояса — тихий текст, не плашка; названий городов в капсуле нет.
+/// Резерв под тег в цифрах: самое широкое смещение среди поясов из списка часов (колесо мыши над
+/// временем листает только их) и текущего — блок не меняет ширину под курсором.
+fn tag_ch(c: &Ctx, i: &Input, size: f32) -> f32 {
+    let now = chrono::Utc::now();
+    i.cfg.clocks.zones.iter().map(|z| crate::zones::offset_tag(crate::zones::at(z, now).offset_min)).chain([zone_tag(i)]).map(|s| c.chars(&s, size, 600)).fold(0.0, f32::max)
+}
+
+/// Блок времени: «09:43» с мини-тегом пояса «+3» у верхнего края цифр, под ним дата.
+/// Тег — тихий текст, не плашка; названий городов и кодов поясов в капсуле нет.
 fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let tb = &i.cfg.taskbar;
     let now = &i.zone.wall;
     let time = fmt::time_text(now, tb.hour12, tb.show_seconds);
-    let code = i.zone.code.clone();
+    let tag = zone_tag(i);
     let time_ch = if tb.hour12 && tb.show_seconds {
         11.0
     } else if tb.hour12 || tb.show_seconds {
@@ -434,29 +438,29 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     };
     let quiet = alpha(c.fg, 0.6);
     let dim = alpha(c.fg, 0.8);
+    let tag_size = c.em * 0.72;
     if one_line {
-        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, i, c.em * 0.78), false)];
+        let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&tag, tag_size, 600, quiet, tag_ch(c, i, tag_size), false)];
         if tb.show_date {
             items.push(c.text(&fmt::date_text(now, false), c.em * 0.92, 400, dim, 0.0, false));
         }
-        return Cell { top: Line { items, gap: 8.0, height: c.em * LINE_K }, bottom: None, min_w: 0.0, spread: false };
+        return Cell { top: Line { items, gap: 6.0, height: c.em * LINE_K }, bottom: None, min_w: 0.0, spread: false };
     }
     let ts = c.em * 1.2;
-    let badge = tb.show_seconds;
-    let mut top = vec![c.text(&time, ts, 600, c.fg, time_ch, false)];
-    if !badge {
-        top.push(c.text(&code, c.em * 0.78, 600, quiet, code_ch(c, i, c.em * 0.78), false));
+    let time_item = c.text(&time, ts, 600, c.fg, time_ch, false);
+    let mut small = c.text(&tag, tag_size, 600, quiet, tag_ch(c, i, tag_size), false);
+    if !i.vertical {
+        // надстрочный: высота как у времени (строка ставит элементы по центру), текст — у верха цифр
+        let (inner, lift) = (small.draw, (ts - tag_size) * 0.2);
+        small.size.y = time_item.size.y;
+        small.draw = Box::new(move |p, out| inner(p + vec2(0.0, lift), out));
     }
     let mut bottom = vec![];
     if tb.show_date {
-        bottom.push(c.text(&fmt::date_text(now, badge || i.vertical), c.em * 0.92, 400, dim, 0.0, false));
-    }
-    if badge {
-        // ширина зарезервирована: коды поясов разной длины
-        bottom.push(c.text(&code, c.em * 0.74, 600, quiet, code_ch(c, i, c.em * 0.74), false));
+        bottom.push(c.text(&fmt::date_text(now, tb.show_seconds || i.vertical), c.em * 0.92, 400, dim, 0.0, false));
     }
     Cell {
-        top: Line { items: top, gap: 6.0, height: ts * LINE_K },
+        top: Line { items: vec![time_item, small], gap: 3.0, height: ts * LINE_K },
         bottom: (!bottom.is_empty()).then(|| Line { items: bottom, gap: 6.0, height: c.em * 0.92 * LINE_K }),
         min_w: 0.0,
         spread: false,
@@ -829,7 +833,7 @@ mod tests {
         }
     }
 
-    /// С короткими кодами поясов в списке часов («МСК») место под код не резервируется под «UTC+12».
+    /// Тег пояса мелкий: даже самое длинное смещение в списке часов почти не расширяет блок времени.
     #[test]
     fn time_block_fits_the_codes_in_use() {
         let ctx = crate::fonts::test_context();
@@ -840,7 +844,7 @@ mod tests {
         let short = fx.scene(&ctx, None, false, false).size.x;
         fx.cfg.clocks.zones.push(crate::config::ClockZone { id: "z-p12".into(), time_zone: "Etc/GMT-12".into(), label: String::new() });
         let long = fx.scene(&ctx, None, false, false).size.x;
-        assert!(long > short + 10.0, "{short} {long}");
+        assert!(long >= short && long < short + 10.0, "{short} {long}");
     }
 
     #[test]
