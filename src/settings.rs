@@ -12,7 +12,7 @@ use crate::fonts;
 use crate::i18n::t;
 use crate::theme::{self, alpha, M3};
 use crate::update;
-use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui, ViewportId};
+use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui};
 
 /// Разделы: id (он же аргумент `--settings`), значок, название в меню, заголовок страницы.
 const PAGES: [(&str, char, &str, &str); 9] = [
@@ -769,60 +769,61 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
 
 /* ───────────────────────────── окно ───────────────────────────── */
 
-pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = crate::app::fitted_window(t("Настройки Windows Monitoring System"), vec2(960.0, 700.0), vec2(760.0, 480.0));
-    crate::app::show_child(ctx, ViewportId::from_hash_of("settings"), builder, |ui, _class| {
-        if ui.ctx().input(|i| i.viewport().close_requested()) {
-            *open = false;
+pub fn body(ui: &mut egui::Ui, app: &mut App) {
+    let m = app.m3().clone();
+    let mut tab = app.settings_tab.clone();
+    if !TABS.contains(&tab.as_str()) {
+        tab = "taskbar".into();
+    }
+    egui::Panel::left("settings-menu")
+        .exact_size(212.0)
+        .resizable(false)
+        .frame(Frame::new().fill(m.surface_container).inner_margin(Margin { left: 10, right: 10, top: 14, bottom: 12 }))
+        .show(ui, |ui| rail(ui, app, &mut tab, &m));
+    egui::CentralPanel::default().frame(Frame::new().fill(m.surface)).show(ui, |ui| {
+        let mut area = ScrollArea::vertical().auto_shrink([false, false]);
+        // MHUD_SETTINGS_SCROLL=<px> — открыть раздел прокрученным (проверка снимком низа длинной страницы)
+        if let Some(off) = std::env::var("MHUD_SETTINGS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
+            area = area.vertical_scroll_offset(off);
         }
-        let m = app.m3().clone();
-        let mut tab = app.settings_tab.clone();
-        if !TABS.contains(&tab.as_str()) {
-            tab = "taskbar".into();
-        }
-        egui::Panel::left("settings-menu")
-            .exact_size(212.0)
-            .resizable(false)
-            .frame(Frame::new().fill(m.surface_container).inner_margin(Margin { left: 10, right: 10, top: 14, bottom: 12 }))
-            .show(ui, |ui| rail(ui, app, &mut tab, &m));
-        egui::CentralPanel::default().frame(Frame::new().fill(m.surface)).show(ui, |ui| {
-            let mut area = ScrollArea::vertical().auto_shrink([false, false]);
-            // MHUD_SETTINGS_SCROLL=<px> — открыть раздел прокрученным (проверка снимком низа длинной страницы)
-            if let Some(off) = std::env::var("MHUD_SETTINGS_SCROLL").ok().and_then(|v| v.parse::<f32>().ok()) {
-                area = area.vertical_scroll_offset(off);
-            }
-            area.show(ui, |ui| {
-                ui.add_space(22.0);
-                // содержимое не шире 820: поля по 18, место под полосу прокрутки
-                let avail = ui.available_width();
-                let w = (avail - 62.0).clamp(200.0, 820.0);
-                let pad = ((avail - w) / 2.0 - 13.0).max(18.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(pad);
-                    ui.vertical(|ui| {
-                        ui.set_width(w);
-                        ui.set_max_width(w);
-                        let title = PAGES.iter().find(|p| p.0 == tab).map(|p| p.3).unwrap_or_default();
-                        ui.label(RichText::new(t(title)).size(24.0));
-                        ui.add_space(12.0);
-                        match tab.as_str() {
-                            "floating" => floating_page(ui, app, &m),
-                            "blocks" => blocks_page(ui, app, &m),
-                            "sources" => sources_page(ui, app, &m),
-                            "pomodoro" => pomodoro_page(ui, app, &m),
-                            "clocks" => clocks_page(ui, app, &m),
-                            "calendar" => calendar_page(ui, app, &m),
-                            "look" => look_page(ui, app, &m),
-                            "system" => system_page(ui, app, &m),
-                            _ => taskbar_page(ui, app, &m),
-                        }
-                        ui.add_space(8.0);
-                    });
+        area.show(ui, |ui| {
+            ui.add_space(22.0);
+            // содержимое не шире 820: поля по 18, место под полосу прокрутки
+            let avail = ui.available_width();
+            let w = (avail - 62.0).clamp(200.0, 820.0);
+            let pad = ((avail - w) / 2.0 - 13.0).max(18.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    ui.set_max_width(w);
+                    let title = PAGES.iter().find(|p| p.0 == tab).map(|p| p.3).unwrap_or_default();
+                    ui.label(RichText::new(t(title)).size(24.0));
+                    ui.add_space(12.0);
+                    match tab.as_str() {
+                        "floating" => floating_page(ui, app, &m),
+                        "blocks" => blocks_page(ui, app, &m),
+                        "sources" => sources_page(ui, app, &m),
+                        "pomodoro" => pomodoro_page(ui, app, &m),
+                        "clocks" => clocks_page(ui, app, &m),
+                        "calendar" => calendar_page(ui, app, &m),
+                        "look" => look_page(ui, app, &m),
+                        "system" => system_page(ui, app, &m),
+                        _ => taskbar_page(ui, app, &m),
+                    }
+                    ui.add_space(8.0);
                 });
             });
         });
-        app.settings_tab = tab;
     });
+    app.settings_tab = tab;
+}
+
+/// Окно на этом разделе — для тестов (в приложении раздел открывает `window::show`).
+#[cfg(test)]
+pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
+    app.section = "settings".into();
+    crate::window::show(ctx, app, open, false);
 }
 
 /// Меню разделов по группам; внизу — язык интерфейса и версия.

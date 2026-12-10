@@ -24,6 +24,7 @@ mod taskbar_layout;
 mod theme;
 mod update;
 mod view;
+mod window;
 mod zones;
 #[cfg(test)]
 mod testkit;

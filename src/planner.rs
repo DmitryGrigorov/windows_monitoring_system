@@ -14,14 +14,10 @@ use crate::theme::{alpha, M3};
 use crate::zones;
 use chrono::Utc;
 use egui::epaint::{PathShape, PathStroke};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportId};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui};
 
 pub const TABS: [&str; 3] = ["calendar", "pomodoro", "zones"];
 pub const NOTIFY_TITLE: &str = "Material HUD notify";
-
-pub fn viewport_id() -> ViewportId {
-    ViewportId::from_hash_of("planner")
-}
 
 /// Состояние окна, которое не хранится в конфиге.
 #[derive(Default)]
@@ -368,35 +364,36 @@ fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
 
 /* ───────────────────────────── окно ───────────────────────────── */
 
-pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = crate::app::fitted_window(t("Планировщик — Windows Monitoring System"), egui::vec2(920.0, 660.0), egui::vec2(700.0, 530.0));
+pub fn body(ui: &mut egui::Ui, app: &mut App) {
     let mut st = app.take_planner();
-    crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
-        if ui.ctx().input(|i| i.viewport().close_requested()) {
-            *open = false;
-        }
-        let m3 = app.m3().clone();
-        let mut tab = app.cfg.planner_tab.clone();
-        if !TABS.contains(&tab.as_str()) {
-            tab = "calendar".into();
-        }
-        egui::Panel::top("planner-tabs").frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (id, label) in [("calendar", "Календарь и задачи"), ("pomodoro", "Pomodoro"), ("zones", "Часовые пояса")] {
-                    if ui.selectable_label(tab == id, RichText::new(t(label)).size(14.0)).clicked() {
-                        tab = id.to_string();
-                    }
+    let m3 = app.m3().clone();
+    let mut tab = app.cfg.planner_tab.clone();
+    if !TABS.contains(&tab.as_str()) {
+        tab = "calendar".into();
+    }
+    egui::Panel::top("planner-tabs").frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for (id, label) in [("calendar", "Календарь и задачи"), ("pomodoro", "Pomodoro"), ("zones", "Часовые пояса")] {
+                if ui.selectable_label(tab == id, RichText::new(t(label)).size(14.0)).clicked() {
+                    tab = id.to_string();
                 }
-            });
+            }
         });
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(16)).show(ui, |ui| match tab.as_str() {
-            "pomodoro" => pomodoro_tab(ui, app, &m3),
-            "zones" => zones_tab(ui, app, &mut st, &m3),
-            _ => calendar_tab(ui, app, &mut st, &m3),
-        });
-        app.cfg.planner_tab = tab;
     });
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(16)).show(ui, |ui| match tab.as_str() {
+        "pomodoro" => pomodoro_tab(ui, app, &m3),
+        "zones" => zones_tab(ui, app, &mut st, &m3),
+        _ => calendar_tab(ui, app, &mut st, &m3),
+    });
+    app.cfg.planner_tab = tab;
     app.put_planner(st);
+}
+
+/// Окно на этом разделе — для тестов (в приложении раздел открывает `window::show`).
+#[cfg(test)]
+pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
+    app.section = "planner".into();
+    crate::window::show(ctx, app, open, false);
 }
 
 #[cfg(test)]

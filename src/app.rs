@@ -271,17 +271,17 @@ pub struct App {
     pm: Arc<Mutex<procman::Shared>>,
     pm_tx: Sender<procman::Cmd>,
     monitor: MonitorUi,
-    monitor_open: bool,
-    /// Окно монитора нужно вывести вперёд (его открыли повторно).
-    monitor_focus: bool,
+    /// Главное окно (монитор, планировщик, настройки — его разделы) открыто; `section` — на каком разделе.
+    window_open: bool,
+    pub section: String,
+    /// Окно нужно вывести вперёд (его открыли повторно — из трея, двойным щелчком, вторым запуском).
+    window_focus: bool,
     /// Pomodoro (состояние и история) и задачи планировщика; пишутся на диск при изменении.
     pomo: pomodoro::Store,
     pomo_saved: pomodoro::State,
     tasks: tasks::Store,
     tasks_saved: tasks::Store,
     planner: PlannerUi,
-    planner_open: bool,
-    planner_focus: bool,
     /// Карточки напоминаний (новые в конце) и HWND их окна (0 — окна нет).
     notices: Vec<Notice>,
     notify_hwnd: isize,
@@ -291,7 +291,6 @@ pub struct App {
     tray: Option<Tray>,
     tray_lang: String,
     open_settings: Arc<AtomicBool>,
-    settings_open: bool,
     /// Открытый раздел настроек.
     pub settings_tab: String,
     /// Проверка новой версии: настройка для потока, канал «проверить сейчас», о какой версии уже сообщили.
@@ -361,21 +360,20 @@ impl App {
             pm,
             pm_tx,
             monitor: MonitorUi::with_filter(filter),
-            monitor_open: monitor.is_some(),
-            monitor_focus: false,
+            // аргументы запуска: окно на разделе, который попросили (если несколько — настройки важнее)
+            window_open: settings.is_some() || monitor.is_some() || planner_tab.is_some(),
+            section: if settings.is_some() { "settings" } else if planner_tab.is_some() { "planner" } else { "monitor" }.into(),
+            window_focus: false,
             pomo_saved: pomo.state.clone(),
             pomo,
             tasks_saved: tasks.clone(),
             tasks,
             planner: PlannerUi::default(),
-            planner_open: planner_tab.is_some(),
-            planner_focus: false,
             notices: vec![],
             notify_hwnd: 0,
             tray,
             tray_lang: String::new(),
             open_settings,
-            settings_open: settings.is_some(),
             settings_tab: settings.flatten().unwrap_or_else(|| "taskbar".into()),
             update_enabled,
             update_tx,
@@ -425,8 +423,32 @@ impl App {
         if let Some(tab) = tab {
             self.cfg.monitor.tab = tab.to_string();
         }
-        self.monitor_focus = self.monitor_open;
-        self.monitor_open = true;
+        self.open_section("monitor");
+    }
+
+    /// Открыть главное окно на разделе; уже открытое — вывести вперёд.
+    pub fn open_section(&mut self, section: &str) {
+        self.window_focus = self.window_open;
+        self.window_open = true;
+        self.section = section.to_string();
+    }
+
+    /// Открыть настройки (на разделе `tab`, если он задан).
+    pub fn open_settings(&mut self, tab: Option<&str>) {
+        if let Some(tab) = tab {
+            self.settings_tab = tab.to_string();
+        }
+        self.open_section("settings");
+    }
+
+    /// Окно открыто на этом разделе.
+    pub fn shows(&self, section: &str) -> bool {
+        self.window_open && self.section == section
+    }
+
+    /// Раздел монитора не на экране: поток процессов засыпает, выбор сбрасывается.
+    pub fn monitor_hidden(&mut self) {
+        self.monitor.closed(&self.pm_tx);
     }
 
     /// Сцена капсулы с текущими данными — для окна в панели задач и для Live Preview в настройках.
@@ -512,8 +534,7 @@ impl App {
         if let Some(tab) = tab {
             self.cfg.planner_tab = tab.to_string();
         }
-        self.planner_focus = self.planner_open;
-        self.planner_open = true;
+        self.open_section("planner");
     }
 
     /// «3 сессии · 75 мин фокуса» за сегодня.
@@ -664,8 +685,7 @@ impl App {
             }
             Some(NoticeAction::GetSensors(i)) if i < self.notices.len() => {
                 // ничего не скачиваем: только открываем инструкцию
-                self.settings_tab = "sources".into();
-                self.settings_open = true;
+                self.open_settings(Some("sources"));
                 self.notices.remove(i);
             }
             Some(NoticeAction::SkipUpdate(i)) if i < self.notices.len() => {
@@ -686,7 +706,7 @@ impl App {
 
     /// Топ процессов нужен открытой карточке или странице монитора; карточка важнее.
     fn sync_procs_want(&mut self) {
-        let want = self.card.as_ref().and_then(|c| top_by(c.kind)).or_else(|| self.monitor_open.then(|| monitor::top_by(&self.cfg.monitor.tab)).flatten());
+        let want = self.card.as_ref().and_then(|c| top_by(c.kind)).or_else(|| self.shows("monitor").then(|| monitor::top_by(&self.cfg.monitor.tab)).flatten());
         if want != self.procs_want {
             self.procs_want = want;
             let _ = self.procs_tx.send(want);
@@ -743,7 +763,7 @@ impl App {
             self.tray_action(a);
         }
         if self.open_settings.swap(false, Ordering::Relaxed) {
-            self.settings_open = true;
+            self.open_settings(None);
         }
     }
 
@@ -766,11 +786,10 @@ impl App {
                     } else {
                         // результат виден в настройках, раздел «Система и обновления»
                         self.check_update_now();
-                        self.settings_tab = "system".into();
-                        self.settings_open = true;
+                        self.open_settings(Some("system"));
                     }
                 }
-                TrayAction::Settings => self.settings_open = true,
+                TrayAction::Settings => self.open_settings(None),
                 TrayAction::Floating => self.cfg.floating.enabled = !self.cfg.floating.enabled,
                 TrayAction::Autostart => {
                     let _ = platform::set_autostart(!platform::autostart_enabled());
@@ -1371,21 +1390,19 @@ impl App {
             pm: Arc::new(Mutex::new(procman::Shared::default())),
             pm_tx: sink(),
             monitor: MonitorUi::default(),
-            monitor_open: false,
-            monitor_focus: false,
+            window_open: false,
+            section: "monitor".into(),
+            window_focus: false,
             pomo_saved: pomodoro::State::default(),
             pomo: pomodoro::Store::default(),
             tasks_saved: tasks::Store::default(),
             tasks: tasks::Store::default(),
             planner: PlannerUi::default(),
-            planner_open: false,
-            planner_focus: false,
             notices: vec![],
             notify_hwnd: 0,
             tray: None,
             tray_lang: String::new(),
             open_settings: Arc::new(AtomicBool::new(false)),
-            settings_open: false,
             settings_tab: "taskbar".into(),
             update_enabled: Arc::new(AtomicBool::new(false)),
             update_tx: sink(),
@@ -1523,21 +1540,11 @@ impl eframe::App for App {
         self.capsule_ui(ui, &ctx, &tb);
         self.floating_ui(&ctx, &tb);
         self.card_ui(&ctx, &tb);
-        if self.monitor_open {
+        if self.window_open {
             let mut open = true;
-            monitor::show(&ctx, self, &mut open);
-            self.monitor_open = open;
-            if std::mem::take(&mut self.monitor_focus) {
-                ctx.send_viewport_cmd_to(monitor::viewport_id(), ViewportCommand::Focus);
-            }
-        }
-        if self.planner_open {
-            let mut open = true;
-            planner::show(&ctx, self, &mut open);
-            self.planner_open = open;
-            if std::mem::take(&mut self.planner_focus) {
-                ctx.send_viewport_cmd_to(planner::viewport_id(), ViewportCommand::Focus);
-            }
+            let focus = std::mem::take(&mut self.window_focus);
+            crate::window::show(&ctx, self, &mut open, focus);
+            self.window_open = open;
         }
         self.notify_ui(&ctx, &tb);
         self.sync_procs_want();
@@ -1546,11 +1553,6 @@ impl eframe::App for App {
             if let Some(tr) = &self.tray {
                 tr.set_floating(self.cfg.floating.enabled);
             }
-        }
-        if self.settings_open {
-            let mut open = true;
-            crate::settings::show(&ctx, self, &mut open);
-            self.settings_open = open;
         }
         // Перерисовку ведёт поток метрик (раз в такт); отдельный таймер нужен только часам,
         // когда такт длиннее секунды.
@@ -1617,7 +1619,7 @@ mod tests {
     /// В настоящем приложении это отдельные окна; здесь их отодвигаем ниже капсулы.
     fn park(h: &mut Harness<'_, App>) {
         let mut moved = false;
-        for name in ["card", "monitor", "planner", "settings", "notify", "floating"] {
+        for name in ["card", "main", "notify", "floating"] {
             let id = egui::Id::unique(ViewportId::from_hash_of(name));
             if let Some(mut st) = egui::AreaState::load(&h.ctx, id) {
                 if st.left_top_pos().y < 80.0 {
@@ -1698,14 +1700,14 @@ mod tests {
         // «подробнее» — раздел монитора, карточка закрывается
         h.get_by_role_and_label(Role::Button, "Подробнее в Системном мониторе").click();
         h.run_ok();
-        assert!(h.state().card.is_none() && h.state().monitor_open);
+        assert!(h.state().card.is_none() && h.state().shows("monitor"));
         assert_eq!(h.state().cfg.monitor.tab, "gpu");
         assert!(h.query_by_label("Системный монитор — Windows Monitoring System").is_some());
         // карточка времени ведёт в календарь
         { let p = zone(&h, SensorId::Time).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
         h.get_by_role_and_label(Role::Button, "Открыть планировщик").click();
         h.run_ok();
-        assert!(h.state().planner_open);
+        assert!(h.state().shows("planner"));
         assert_eq!(h.state().cfg.planner_tab, "calendar");
     }
 
@@ -1754,12 +1756,12 @@ mod tests {
         assert_eq!(h.state().card.as_ref().map(|c| c.kind), Some(SensorId::Time));
         park(&mut h);
         double_click_at(&mut h, time.center());
-        assert!(h.state().planner_open);
+        assert!(h.state().shows("planner"));
         assert_eq!(h.state().cfg.planner_tab, "calendar");
         h.run_steps(20);
         let net = zone(&h, SensorId::Net);
         double_click_at(&mut h, net.center());
-        assert!(h.state().monitor_open);
+        assert!(h.state().shows("monitor"));
         assert_eq!(h.state().cfg.monitor.tab, "net");
         // правый щелчок закрывает карточку (меню трея в тестах нет)
         { let p = zone(&h, SensorId::Ram).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
@@ -1897,7 +1899,7 @@ mod tests {
         assert!(h.state().tasks.tasks.iter().any(|t| t.snooze_until.is_some()));
         h.get_by_role_and_label(Role::Button, "Как подключить").click();
         h.run_ok();
-        assert!(h.state().settings_open && h.state().settings_tab == "sources");
+        assert!(h.state().shows("settings") && h.state().settings_tab == "sources");
         // новая версия: карточка один раз
         update::set_for_test(|s| {
             s.latest = Some("9.9.9".into());
@@ -1946,16 +1948,18 @@ mod tests {
         // второй запуск приложения просит открыть настройки
         h.state().open_settings.store(true, Ordering::Relaxed);
         h.run_ok();
-        assert!(h.state().settings_open);
-        assert!(h.query_by_label("Настройки Windows Monitoring System").is_some());
+        assert!(h.state().shows("settings"));
+        assert!(h.query_by_label("Настройки — Windows Monitoring System").is_some());
         // окна открываются повторно — выводятся вперёд
         h.state_mut().open_monitor(Some("ram"));
         h.state_mut().open_monitor(None);
+        h.run_ok();
+        assert_eq!(h.state().procs_want, Some(By::Memory), "страница памяти заказывает топ");
         h.state_mut().open_planner(Some("zones"));
         h.state_mut().open_planner(None);
         h.run_ok();
-        assert!(!h.state().monitor_focus && !h.state().planner_focus);
-        assert_eq!(h.state().procs_want, Some(By::Memory), "страница памяти заказывает топ");
+        assert!(!h.state().window_focus && h.state().shows("planner"));
+        assert_eq!(h.state().procs_want, None, "монитор не на экране — топ не нужен");
         // смена темы, шрифта, языка, периода — рассылка и сохранение через 400 мс
         h.state_mut().cfg.theme.seed = "#009688".into();
         h.state_mut().cfg.system.interval_ms = 500;
@@ -2020,16 +2024,16 @@ mod tests {
         let mut app = testkit::app();
         app.tray_action(TrayAction::Monitor);
         app.tray_action(TrayAction::Planner);
-        assert!(app.monitor_open && app.planner_open);
+        assert!(app.shows("planner"));
         app.tray_action(TrayAction::Settings);
-        assert!(app.settings_open);
+        assert!(app.shows("settings"));
         app.tray_action(TrayAction::Floating);
         assert!(app.cfg.floating.enabled);
         // обновления: новой версии нет — проверить сейчас и показать раздел «Система»
         update::set_for_test(|s| s.newer = false);
-        app.settings_open = false;
+        app.window_open = false;
         app.tray_action(TrayAction::Update);
-        assert!(app.settings_open && app.settings_tab == "system");
+        assert!(app.shows("settings") && app.settings_tab == "system");
         update::set_for_test(|s| {
             s.newer = true;
             s.url = Some("https://github.com/DmitryGrigorov/windows_monitoring_system/releases/tag/v1".into());
@@ -2057,12 +2061,12 @@ mod tests {
             .allow_missing_glyphs()
             .build_eframe(|cc| App::new(cc, Some(Some("look".into())), Some(Some("ram".into())), "game".into(), Some(Some("zones".into()))));
         let app = h.state();
-        assert!(app.settings_open && app.monitor_open && app.planner_open);
+        assert!(app.shows("settings"));
         assert_eq!((app.settings_tab.as_str(), app.cfg.monitor.tab.as_str(), app.cfg.planner_tab.as_str()), ("look", "ram", "zones"));
         assert_eq!(app.hwnd, 0);
         drop(h);
         let h = Harness::builder().with_size([800.0, 200.0]).allow_missing_glyphs().build_eframe(|cc| App::new(cc, None, None, String::new(), None));
-        assert!(!h.state().settings_open && h.state().settings_tab == "taskbar");
+        assert!(!h.state().window_open && h.state().settings_tab == "taskbar");
     }
 
     /// Окна-спутники находятся по заголовку: в стенде это скрытые окна этого процесса с теми же заголовками.
@@ -2145,12 +2149,11 @@ mod tests {
         double_click_at(&mut h, egui::pos2(pz.max.x - 4.0, pz.center().y));
         assert_eq!(h.state().cfg.planner_tab, "pomodoro");
         // крестик: окна закрываются, капсулу закрыть нельзя
-        h.state_mut().settings_open = true;
-        h.state_mut().monitor_open = true;
+        h.state_mut().open_section("monitor");
         { let p = zone(&h, SensorId::Gpu).center(); click_at(&mut h, p, egui::PointerButton::Primary); }
         testkit::request_close(&mut h);
         h.run_ok();
-        assert!(!h.state().settings_open && !h.state().monitor_open && !h.state().planner_open);
+        assert!(!h.state().window_open);
         assert!(h.state().card.is_none(), "window closed");
         drop((card_win, float_win, notify_win));
     }
@@ -2169,10 +2172,10 @@ mod tests {
         // второй запуск приложения просит показать настройки
         assert!(!platform::claim_single_instance() || !platform::claim_single_instance());
         let t = Instant::now();
-        while !h.state().settings_open && t.elapsed() < Duration::from_secs(5) {
+        while !h.state().shows("settings") && t.elapsed() < Duration::from_secs(5) {
             h.run_ok();
         }
-        assert!(h.state().settings_open);
+        assert!(h.state().shows("settings"));
         h.state().sync_tray_autostart();
         h.state_mut().tray_action(TrayAction::Autostart);
         h.state_mut().tray_action(TrayAction::Autostart);

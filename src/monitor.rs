@@ -16,7 +16,7 @@ use crate::procs::{self, By, Row};
 use crate::theme::{alpha, M3};
 use egui::epaint::{Mesh, PathShape, PathStroke};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, ViewportId};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
@@ -26,10 +26,6 @@ const ROW_H: f32 = 26.0;
 /// Строк в списках «кто нагружает» на страницах монитора.
 const TOP_ROWS: usize = 8;
 const PRIORITIES: [&str; 6] = ["realtime", "high", "aboveNormal", "normal", "belowNormal", "idle"];
-
-pub fn viewport_id() -> ViewportId {
-    ViewportId::from_hash_of("monitor")
-}
 
 /// Состояние окна, которое не хранится в конфиге.
 #[derive(Default)]
@@ -1382,107 +1378,105 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
 
 /* ───────────────────────────── окно ───────────────────────────── */
 
-pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
-    let builder = crate::app::fitted_window(t("Системный монитор — Windows Monitoring System"), vec2(1280.0, 800.0), vec2(860.0, 520.0));
+pub fn body(ui: &mut egui::Ui, app: &mut App) {
     let mut st = app.take_monitor();
-    crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
-        if ui.ctx().input(|i| i.viewport().close_requested()) {
-            *open = false;
+    let m3 = app.m3().clone();
+    let (metrics, hist) = app.snapshot();
+    let mut tab = app.cfg.monitor.tab.clone();
+    if !TABS.contains(&tab.as_str()) {
+        tab = "processes".into();
+    }
+
+    egui::Panel::left("rail").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(8)).show(ui, |ui| {
+        rail(ui, &m3, metrics.as_ref(), &hist, &mut tab);
+    });
+
+    // поток процессов работает, только пока список на экране и не на паузе
+    let want = (tab == "processes" && !st.paused).then_some(app.cfg.monitor.refresh_ms);
+    if want != st.watching {
+        st.watching = want;
+        let _ = app.procman_tx().send(Cmd::Watch(want));
+    }
+    // спокойный порядок списка «кто нагружает» на страницах процессора и памяти
+    let by = top_by(&tab);
+    if by != st.top_by {
+        st.top_by = by;
+        st.top_rows.clear();
+        st.top_order.clear();
+        st.top_seq = 0;
+    }
+    if let Some(by) = by {
+        let top = app.top().lock().unwrap();
+        if top.seq != st.top_seq && top.by == Some(by) {
+            st.top_seq = top.seq;
+            st.top_tick += 1;
+            if st.top_tick % 5 == 0 {
+                st.top_order.clear();
+            }
+            let (gap, shown): (f64, fn(f64) -> i64) = match by {
+                By::Cpu => (1.0, |v| (v * 10.0).round() as i64),
+                By::Memory => (64.0 * 1024.0 * 1024.0, |v| (v / (1024.0 * 1024.0)).round() as i64),
+            };
+            st.top_rows = procs::stable_rank(&st.top_order, procs::group(&top.list, by), TOP_ROWS, gap, shown);
+            st.top_order = st.top_rows.iter().map(|r| r.name.clone()).collect();
         }
-        let m3 = app.m3().clone();
-        let (metrics, hist) = app.snapshot();
-        let mut tab = app.cfg.monitor.tab.clone();
-        if !TABS.contains(&tab.as_str()) {
+    }
+
+    let mut nav = None;
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(if tab == "processes" { 12 } else { 0 })).show(ui, |ui| {
+        if tab == "processes" {
+            processes(ui, app, &mut st, metrics.as_ref());
+            return;
+        }
+        let Some(m) = metrics.as_ref() else {
+            ui.add_space(24.0);
+            ui.label(RichText::new(t("Ждём данные датчиков…")).color(m3.on_surface_variant));
+            return;
+        };
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // содержимое не шире 1100 и по центру, как страница
+            let avail = ui.available_width();
+            let w = (avail - 48.0).min(1100.0);
+            ui.add_space(24.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(((avail - w) / 2.0).floor());
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    let page = Page { cfg: &app.cfg, m3: &m3, m, h: &hist, top: &st.top_rows };
+                    nav = match tab.as_str() {
+                        "cpu" => cpu_page(ui, &page),
+                        "gpu" => gpu_page(ui, &page),
+                        "ram" => ram_page(ui, &page),
+                        "net" => rates_page(ui, &page, true),
+                        "disk" => rates_page(ui, &page, false),
+                        _ => power_page(ui, &page),
+                    };
+                });
+            });
+            ui.add_space(24.0);
+        });
+    });
+    match nav {
+        Some(Nav::Sort(key)) => {
+            app.cfg.monitor.sort = key.to_string();
+            app.cfg.monitor.sort_desc = true;
             tab = "processes".into();
         }
-
-        egui::Panel::left("rail").exact_size(232.0).resizable(false).frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(8)).show(ui, |ui| {
-            rail(ui, &m3, metrics.as_ref(), &hist, &mut tab);
-        });
-
-        // поток процессов работает, только пока список на экране и не на паузе
-        let want = (tab == "processes" && !st.paused).then_some(app.cfg.monitor.refresh_ms);
-        if want != st.watching {
-            st.watching = want;
-            let _ = app.procman_tx().send(Cmd::Watch(want));
+        Some(Nav::Filter(name)) => {
+            st.filter = name;
+            tab = "processes".into();
         }
-        // спокойный порядок списка «кто нагружает» на страницах процессора и памяти
-        let by = top_by(&tab);
-        if by != st.top_by {
-            st.top_by = by;
-            st.top_rows.clear();
-            st.top_order.clear();
-            st.top_seq = 0;
-        }
-        if let Some(by) = by {
-            let top = app.top().lock().unwrap();
-            if top.seq != st.top_seq && top.by == Some(by) {
-                st.top_seq = top.seq;
-                st.top_tick += 1;
-                if st.top_tick % 5 == 0 {
-                    st.top_order.clear();
-                }
-                let (gap, shown): (f64, fn(f64) -> i64) = match by {
-                    By::Cpu => (1.0, |v| (v * 10.0).round() as i64),
-                    By::Memory => (64.0 * 1024.0 * 1024.0, |v| (v / (1024.0 * 1024.0)).round() as i64),
-                };
-                st.top_rows = procs::stable_rank(&st.top_order, procs::group(&top.list, by), TOP_ROWS, gap, shown);
-                st.top_order = st.top_rows.iter().map(|r| r.name.clone()).collect();
-            }
-        }
-
-        let mut nav = None;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(if tab == "processes" { 12 } else { 0 })).show(ui, |ui| {
-            if tab == "processes" {
-                processes(ui, app, &mut st, metrics.as_ref());
-                return;
-            }
-            let Some(m) = metrics.as_ref() else {
-                ui.add_space(24.0);
-                ui.label(RichText::new(t("Ждём данные датчиков…")).color(m3.on_surface_variant));
-                return;
-            };
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                // содержимое не шире 1100 и по центру, как страница
-                let avail = ui.available_width();
-                let w = (avail - 48.0).min(1100.0);
-                ui.add_space(24.0);
-                ui.horizontal_top(|ui| {
-                    ui.add_space(((avail - w) / 2.0).floor());
-                    ui.vertical(|ui| {
-                        ui.set_width(w);
-                        let page = Page { cfg: &app.cfg, m3: &m3, m, h: &hist, top: &st.top_rows };
-                        nav = match tab.as_str() {
-                            "cpu" => cpu_page(ui, &page),
-                            "gpu" => gpu_page(ui, &page),
-                            "ram" => ram_page(ui, &page),
-                            "net" => rates_page(ui, &page, true),
-                            "disk" => rates_page(ui, &page, false),
-                            _ => power_page(ui, &page),
-                        };
-                    });
-                });
-                ui.add_space(24.0);
-            });
-        });
-        match nav {
-            Some(Nav::Sort(key)) => {
-                app.cfg.monitor.sort = key.to_string();
-                app.cfg.monitor.sort_desc = true;
-                tab = "processes".into();
-            }
-            Some(Nav::Filter(name)) => {
-                st.filter = name;
-                tab = "processes".into();
-            }
-            None => {}
-        }
-        app.cfg.monitor.tab = tab;
-    });
-    if !*open {
-        st.closed(app.procman_tx());
+        None => {}
     }
+    app.cfg.monitor.tab = tab;
     app.put_monitor(st);
+}
+
+/// Окно на этом разделе — для тестов (в приложении раздел открывает `window::show`).
+#[cfg(test)]
+pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool) {
+    app.section = "monitor".into();
+    crate::window::show(ctx, app, open, false);
 }
 
 #[cfg(test)]

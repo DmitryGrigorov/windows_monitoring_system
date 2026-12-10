@@ -107,7 +107,6 @@ const EN: &[(&str, &str)] = &[
     ("Открепить", "Unpin"),
     // системный монитор
     ("Системный монитор", "System monitor"),
-    ("Системный монитор — Windows Monitoring System", "System monitor — Windows Monitoring System"),
     ("Подробнее в Системном мониторе", "Details in the System monitor"),
     ("д", "d"),
     ("за 2 минуты", "last 2 minutes"),
@@ -188,7 +187,7 @@ const EN: &[(&str, &str)] = &[
     ("Отмена", "Cancel"),
     // планировщик, пояса, Pomodoro, напоминания
     ("Планировщик", "Planner"),
-    ("Планировщик — Windows Monitoring System", "Planner — Windows Monitoring System"),
+    ("Настройки", "Settings"),
     ("Открыть планировщик", "Open the planner"),
     ("Время Windows", "Windows time"),
     ("ч", "h"),
@@ -427,7 +426,6 @@ const EN: &[(&str, &str)] = &[
     ("config.json, задачи, Pomodoro и журнал log.txt", "config.json, tasks, Pomodoro and the log.txt journal"),
     ("Открыть", "Open"),
     // окно настроек (заготовка)
-    ("Настройки Windows Monitoring System", "Windows Monitoring System settings"),
     ("Язык интерфейса", "Interface language"),
     ("Капсула в панели задач", "Taskbar capsule"),
     ("Показывать капсулу", "Show the capsule"),

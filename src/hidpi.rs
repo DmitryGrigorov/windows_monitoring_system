@@ -123,9 +123,9 @@ fn run_all(lang: &str) -> Vec<String> {
     let m = testkit::metrics();
     type Show = fn(&egui::Context, &mut App, &mut bool);
     let windows: [(&str, Show, Vec2, Vec2, &[&str]); 3] = [
-        ("settings", crate::settings::show, egui::vec2(960.0, 700.0), egui::vec2(760.0, 480.0), &crate::settings::TABS),
-        ("monitor", crate::monitor::show, egui::vec2(1280.0, 800.0), egui::vec2(860.0, 520.0), &crate::monitor::TABS),
-        ("planner", crate::planner::show, egui::vec2(920.0, 660.0), egui::vec2(700.0, 530.0), &crate::planner::TABS),
+        ("settings", crate::settings::show, crate::window::SIZE, crate::window::MIN_SIZE, &crate::settings::TABS),
+        ("monitor", crate::monitor::show, crate::window::SIZE, crate::window::MIN_SIZE, &crate::monitor::TABS),
+        ("planner", crate::planner::show, crate::window::SIZE, crate::window::MIN_SIZE, &crate::planner::TABS),
     ];
     for (name, show, want, min, tabs) in windows {
         for (ppp, area) in SCREENS {
