@@ -31,6 +31,8 @@ pub struct PlannerUi {
     ask_zone: Option<AskZone>,
     pending: Option<Pending>,
     outcome: Option<Outcome>,
+    /// Лента дня положила время в строку ввода — фокус туда, курсор в конец.
+    focus_input: bool,
 }
 
 #[cfg(test)]
@@ -174,6 +176,8 @@ enum Outcome {
     Moved(u64),
     Cancelled(Box<Task>),
     Info(String),
+    /// Щелчок по блоку ленты — карточка дела.
+    Show(u64),
 }
 
 /// Черновик ждёт выбора рабочего пояса (пояс ещё не задан, а время названо без пояса).
@@ -337,6 +341,14 @@ fn input_row(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, date: NaiveDate) ->
         if submit_now {
             edit.request_focus();
         }
+        if std::mem::take(&mut st.focus_input) {
+            edit.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
+                let end = egui::text::CCursor::new(st.new_task.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), edit.id);
+            }
+        }
     });
     let text = st.new_task.trim().to_string();
     if submit_now && !text.is_empty() {
@@ -489,7 +501,7 @@ fn cards_ui(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) -> Option<N
                     Outcome::Added(_) => t("Добавлено"),
                     Outcome::Moved(_) => t("Перенесено"),
                     Outcome::Cancelled(_) => t("Отменено"),
-                    Outcome::Info(_) => String::new(),
+                    Outcome::Info(_) | Outcome::Show(_) => String::new(),
                 };
                 if let Outcome::Info(text) = &o {
                     ui.label(text);
@@ -503,7 +515,7 @@ fn cards_ui(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) -> Option<N
                 });
             });
             match &o {
-                Outcome::Added(id) | Outcome::Moved(id) => {
+                Outcome::Added(id) | Outcome::Moved(id) | Outcome::Show(id) => {
                     if let Some(task) = app.tasks().get(*id).cloned() {
                         if task.kind == Kind::Meeting {
                             let text = agenda::invite(&task, &work, app.cfg.notifications.minutes_before);
@@ -611,7 +623,7 @@ fn calendar_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
                 });
                 if side {
                     ui.add_space(16.0);
-                    timeline(ui, app, m3, selected, &work, vec2(TIMELINE_W, height.max(240.0)));
+                    timeline(ui, app, st, m3, selected, &work, vec2(TIMELINE_W, height.max(240.0)));
                 }
             });
         });
@@ -670,16 +682,93 @@ fn day_list(ui: &mut Ui, app: &mut App, m3: &M3, selected: NaiveDate, work: &str
     });
 }
 
+/// Что тянут мышью на ленте дня.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grab {
+    /// Блок целиком.
+    Move,
+    /// Верхний край — начало.
+    Top,
+    /// Нижний край — конец.
+    Bottom,
+    /// Новое дело по пустому месту.
+    New,
+}
+
+/// Перетаскивание на ленте: минуты от полуночи дня в рабочем поясе.
+#[derive(Clone, Copy, Debug)]
+struct TlDrag {
+    id: u64,
+    grab: Grab,
+    /// Минута под курсором в момент нажатия.
+    anchor: f32,
+    start: f32,
+    end: f32,
+}
+
+/// Шаг ленты при перетаскивании.
+const SNAP: f32 = 15.0;
+
+fn snap(m: f32) -> f32 {
+    (m / SNAP).round() * SNAP
+}
+
+/// Новое дело на слот ленты: в строке ввода уже есть название — сразу в план, иначе время уходит в строку
+/// ввода, и остаётся дописать название.
+fn timeline_new(app: &mut App, st: &mut PlannerUi, day: NaiveDate, a: f32, b: f32) {
+    let hm = |m: f32| format!("{:02}:{:02}", m as u32 / 60, m as u32 % 60);
+    let range = format!("{}-{}", hm(a), hm(b));
+    let text = st.new_task.trim().to_string();
+    if text.is_empty() {
+        st.new_task = format!("{range} ");
+        st.focus_input = true;
+    } else {
+        st.new_task.clear();
+        // время — в начале: «14:00-15:30 Ревью», дата — выбранный день
+        submit(app, st, &format!("{range} {text}"), day);
+    }
+}
+
 /// Лента дня в рабочем поясе (как вид «День» в Outlook): рабочие часы по 30 минут, обед, блоки дел.
-fn timeline(ui: &mut Ui, app: &App, m3: &M3, day: NaiveDate, work: &str, size: egui::Vec2) {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, t("Лента дня")));
-    let w = &app.cfg.work_day;
+/// Щелчок по пустому месту — новое дело на полчаса, протяжка — на выбранный промежуток; блок можно
+/// перетащить, а за верхний или нижний край — растянуть (шаг 15 минут). Щелчок по блоку — его карточка.
+fn timeline(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, day: NaiveDate, work: &str, size: egui::Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let w = app.cfg.work_day.clone();
     let (h0, h1) = (w.start / 60, w.end.div_ceil(60).max(w.start / 60 + 1));
     let rows = ((h1 - h0) * 2) as f32;
     let gutter = 44.0;
     let row_h = rect.height() / rows;
-    let y_of = |m: f32| rect.top() + (m - (h0 * 60) as f32) / 30.0 * row_h;
+    let (lo, hi) = ((h0 * 60) as f32, (h1 * 60) as f32);
+    let y_of = |m: f32| rect.top() + (m - lo) / 30.0 * row_h;
+    let min_at = |y: f32| lo + (y - rect.top()) / row_h * 30.0;
+    let area = Rect::from_x_y_ranges(rect.left() + gutter + 4.0..=rect.right() - 4.0, rect.y_range());
+    let drag_id = ui.scope_id().with("timeline-drag");
+    let mut drag: Option<TlDrag> = ui.data(|d| d.get_temp(drag_id));
+    let preview: Option<(f32, f32)> = ui.data(|d| d.get_temp(drag_id.with("preview")));
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    // протяжка начинается, когда курсор уже сдвинулся: где взяли блок — по точке нажатия
+    let origin = ui.input(|i| i.pointer.press_origin()).or(pointer);
+
+    // пустое место: щелчок — полчаса, протяжка — промежуток
+    let bg = ui.interact(area, ui.scope_id().with("timeline-bg"), Sense::click_and_drag());
+    bg.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Лента дня")));
+    if bg.hovered() && drag.is_none() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Cell);
+    }
+    if bg.drag_started() {
+        if let Some(p) = origin {
+            let m = (min_at(p.y) / SNAP).floor() * SNAP;
+            drag = Some(TlDrag { id: 0, grab: Grab::New, anchor: m, start: m, end: m + 30.0 });
+        }
+    }
+    if bg.clicked() {
+        if let Some(p) = bg.interact_pointer_pos() {
+            let m = ((min_at(p.y) / 30.0).floor() * 30.0).clamp(lo, hi - 30.0);
+            timeline_new(app, st, day, m, m + 30.0);
+        }
+    }
+
     let p = ui.painter_at(rect.expand(2.0));
     p.rect_filled(rect, CornerRadius::same(10), m3.surface_container_low);
     // обед
@@ -696,27 +785,40 @@ fn timeline(ui: &mut Ui, app: &App, m3: &M3, day: NaiveDate, work: &str, size: e
             p.text(pos2(rect.left() + gutter - 6.0, y + 2.0), Align2::RIGHT_TOP, format!("{:02}:00", h0 + k / 2), FontId::proportional(11.0), m3.on_surface_variant);
         }
     }
-    // блоки: пересекающиеся делят ширину
-    let mut items: Vec<(Task, Slot)> = app.tasks().tasks.iter().filter_map(|t| agenda::wall_slot(t, work).filter(|s| s.start.date() == day).map(|s| (t.clone(), s))).collect();
-    items.sort_by_key(|(t, s)| (s.start, t.id));
+    // блоки: пересекающиеся делят ширину; перетаскиваемый рисуется там, куда его тянут
+    let minute = |d: NaiveDateTime| (d.hour() * 60 + d.minute()) as f32 + if d.date() > day { 24.0 * 60.0 } else { 0.0 };
+    let mut items: Vec<(Task, f32, f32)> = app
+        .tasks()
+        .tasks
+        .iter()
+        .filter_map(|t| agenda::wall_slot(t, work).filter(|s| s.start.date() == day).map(|s| (t.clone(), minute(s.start), minute(s.end))))
+        .map(|(t, a, b)| match drag {
+            Some(d) if d.id == t.id && d.grab != Grab::New => {
+                let (a, b) = preview.unwrap_or((d.start, d.end));
+                (t, a, b)
+            }
+            _ => (t, a, b),
+        })
+        .collect();
+    items.sort_by(|x, y| x.1.total_cmp(&y.1).then(x.0.id.cmp(&y.0.id)));
     let mut lanes: Vec<usize> = vec![0; items.len()];
     let mut cols: Vec<usize> = vec![1; items.len()];
     let mut i = 0;
     while i < items.len() {
         // группа пересекающихся подряд
         let mut j = i + 1;
-        let mut end = items[i].1.end;
-        while j < items.len() && items[j].1.start < end {
-            end = end.max(items[j].1.end);
+        let mut end = items[i].2;
+        while j < items.len() && items[j].1 < end {
+            end = end.max(items[j].2);
             j += 1;
         }
-        let mut lane_end: Vec<NaiveDateTime> = vec![];
+        let mut lane_end: Vec<f32> = vec![];
         for k in i..j {
-            let lane = lane_end.iter().position(|e| *e <= items[k].1.start).unwrap_or(lane_end.len());
+            let lane = lane_end.iter().position(|e| *e <= items[k].1).unwrap_or(lane_end.len());
             if lane == lane_end.len() {
-                lane_end.push(items[k].1.end);
+                lane_end.push(items[k].2);
             } else {
-                lane_end[lane] = items[k].1.end;
+                lane_end[lane] = items[k].2;
             }
             lanes[k] = lane;
         }
@@ -725,21 +827,53 @@ fn timeline(ui: &mut Ui, app: &App, m3: &M3, day: NaiveDate, work: &str, size: e
         }
         i = j;
     }
-    let minute = |d: NaiveDateTime| (d.hour() * 60 + d.minute()) as f32 + if d.date() > day { 24.0 * 60.0 } else { 0.0 };
-    let area = Rect::from_x_y_ranges(rect.left() + gutter + 4.0..=rect.right() - 4.0, rect.y_range());
+    let hm = |m: f32| format!("{:02}:{:02}", m as u32 / 60 % 24, m as u32 % 60);
     let mut hover_text = None;
-    for (k, (task, s)) in items.iter().enumerate() {
-        let (a, b) = (y_of(minute(s.start)).max(rect.top()), y_of(minute(s.end)).min(rect.bottom()));
+    for (k, (task, a_min, b_min)) in items.iter().enumerate() {
+        let (a, b) = (y_of(*a_min).max(rect.top()), y_of(*b_min).min(rect.bottom()));
         if b <= a + 1.0 {
             continue;
         }
         let lw = area.width() / cols[k] as f32;
         let r = Rect::from_x_y_ranges(area.left() + lw * lanes[k] as f32 + 1.0..=area.left() + lw * (lanes[k] + 1) as f32 - 1.0, a + 1.0..=b - 1.0);
+        let span = format!("{} – {}", hm(*a_min), hm(*b_min));
+        let resp = ui.interact(r, ui.scope_id().with(("timeline-item", task.id)), Sense::click_and_drag());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {span}", task.title)));
+        // за край тянется длительность, за середину — весь блок
+        let edge = 5.0_f32.min(r.height() / 4.0);
+        let zone = |y: f32| {
+            if y <= r.top() + edge {
+                Grab::Top
+            } else if y >= r.bottom() - edge {
+                Grab::Bottom
+            } else {
+                Grab::Move
+            }
+        };
+        if let (Some(h), None) = (resp.hover_pos(), drag) {
+            ui.ctx().set_cursor_icon(match zone(h.y) {
+                Grab::Move => egui::CursorIcon::Grab,
+                _ => egui::CursorIcon::ResizeVertical,
+            });
+        }
+        if resp.drag_started() {
+            if let Some(pp) = origin {
+                drag = Some(TlDrag { id: task.id, grab: zone(pp.y), anchor: min_at(pp.y), start: *a_min, end: *b_min });
+            }
+        }
+        if resp.clicked() {
+            st.pending = None;
+            st.outcome = Some(Outcome::Show(task.id));
+        }
+        let dragging = drag.is_some_and(|d| d.id == task.id && d.grab != Grab::New);
         let conflict = cols[k] > 1 && !task.done;
         let color = if conflict { m3.bad } else if task.kind == Kind::Meeting { m3.primary } else { m3.tertiary };
-        let fill = alpha(color, if task.done { 0.10 } else { 0.22 });
+        let fill = alpha(color, if task.done { 0.10 } else if dragging { 0.40 } else { 0.22 });
         p.rect_filled(r, CornerRadius::same(4), fill);
         p.rect_filled(Rect::from_min_size(r.min, vec2(3.0, r.height())), CornerRadius::same(2), color);
+        if dragging {
+            p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, color), StrokeKind::Inside);
+        }
         if task.tentative {
             // штриховка «под вопросом»
             let hp = p.with_clip_rect(r);
@@ -751,18 +885,80 @@ fn timeline(ui: &mut Ui, app: &App, m3: &M3, day: NaiveDate, work: &str, size: e
         }
         let tp = p.with_clip_rect(r.shrink2(vec2(6.0, 1.0)));
         let prefix = if task.kind == Kind::Task { format!("[{}] ", t("Задача")) } else { String::new() };
-        let title = format!("{prefix}{}", task.title);
         let text_color = if task.done { m3.on_surface_variant } else { m3.on_surface };
-        tp.text(r.left_top() + vec2(7.0, 2.0), Align2::LEFT_TOP, format!("{} {title}", s.start.format("%H:%M")), FontId::proportional(12.0), text_color);
+        let head = if dragging { format!("{span} {prefix}{}", task.title) } else { format!("{} {prefix}{}", hm(*a_min), task.title) };
+        tp.text(r.left_top() + vec2(7.0, 2.0), Align2::LEFT_TOP, head, FontId::proportional(12.0), text_color);
         if r.height() > 30.0 && !task.people.is_empty() {
             let people = task.people.iter().map(|x| x.trim_end_matches('?')).collect::<Vec<_>>().join(", ");
             tp.text(r.left_top() + vec2(7.0, 17.0), Align2::LEFT_TOP, people, FontId::proportional(11.0), m3.on_surface_variant);
         }
-        if resp.hover_pos().is_some_and(|h| r.contains(h)) {
+        if resp.hovered() && drag.is_none() {
             let state = if conflict { "Conflict" } else if task.tentative { "Tentative" } else { "Busy" };
-            hover_text = Some(format!("{} · {} · {state}", task.title, agenda::span_text(*s)));
+            hover_text = Some((resp.clone(), format!("{} · {span} · {state}", task.title)));
         }
     }
+
+    // ход перетаскивания и его конец
+    let released = ui.input(|i| !i.pointer.primary_down());
+    if let Some(d) = drag {
+        if let Some(pp) = pointer {
+            let m = min_at(pp.y);
+            match d.grab {
+                Grab::Move => {
+                    // сдвиг считается от исходного места: anchor и start не меняются, пока тянут
+                    let len = d.end - d.start;
+                    let start = snap(d.start + m - d.anchor).clamp(lo, hi - len);
+                    ui.data_mut(|x| x.insert_temp(drag_id.with("preview"), (start, start + len)));
+                }
+                Grab::Top => {
+                    let start = snap(m).clamp(lo, d.end - SNAP);
+                    ui.data_mut(|x| x.insert_temp(drag_id.with("preview"), (start, d.end)));
+                }
+                Grab::Bottom => {
+                    let end = snap(m).clamp(d.start + SNAP, hi);
+                    ui.data_mut(|x| x.insert_temp(drag_id.with("preview"), (d.start, end)));
+                }
+                Grab::New => {
+                    let cur = snap(m).clamp(lo, hi);
+                    let (a, b) = (d.anchor.min(cur), d.anchor.max(cur));
+                    let b = b.max(a + SNAP);
+                    ui.data_mut(|x| x.insert_temp(drag_id.with("preview"), (a, b)));
+                }
+            }
+        }
+        let (a, b): (f32, f32) = ui.data(|x| x.get_temp(drag_id.with("preview"))).unwrap_or((d.start, d.end));
+        if d.grab == Grab::New {
+            // будущее дело — пунктиром
+            let r = Rect::from_x_y_ranges(area.x_range(), y_of(a) + 1.0..=y_of(b) - 1.0);
+            p.rect_filled(r, CornerRadius::same(4), alpha(m3.primary, 0.15));
+            p.rect_stroke(r, CornerRadius::same(4), Stroke::new(1.0, m3.primary), StrokeKind::Inside);
+            p.text(r.left_top() + vec2(7.0, 2.0), Align2::LEFT_TOP, format!("{} – {}", hm(a), hm(b)), FontId::proportional(12.0), m3.on_surface);
+        }
+        if released {
+            ui.data_mut(|x| {
+                x.remove::<TlDrag>(drag_id);
+                x.remove::<(f32, f32)>(drag_id.with("preview"));
+            });
+            if d.grab == Grab::New {
+                timeline_new(app, st, day, a, b);
+            } else if (a, b) != (d.start, d.end) {
+                if let Some(task) = app.tasks().get(d.id).cloned() {
+                    let at = |m: f32| day.and_time(NaiveTime::MIN) + chrono::Duration::minutes(m as i64);
+                    let moved = on_slot(&task, Slot { start: at(a), end: at(b) }, work);
+                    place(app, st, moved, Some(d.id));
+                }
+            }
+        } else {
+            // превью видно со следующего кадра: блок рисуется на новом месте
+            ui.data_mut(|x| x.insert_temp(drag_id, d));
+            ui.ctx().set_cursor_icon(match d.grab {
+                Grab::Move => egui::CursorIcon::Grabbing,
+                Grab::New => egui::CursorIcon::Cell,
+                _ => egui::CursorIcon::ResizeVertical,
+            });
+        }
+    }
+
     // сейчас
     let now = now_wall(work);
     if now.date() == day {
@@ -773,7 +969,7 @@ fn timeline(ui: &mut Ui, app: &App, m3: &M3, day: NaiveDate, work: &str, size: e
         }
     }
     p.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, m3.outline_variant), StrokeKind::Inside);
-    if let Some(text) = hover_text {
+    if let Some((resp, text)) = hover_text {
         resp.on_hover_text_at_pointer(text);
     }
 }
@@ -1182,6 +1378,72 @@ mod tests {
         assert_eq!((rep.kind, rep.status(), rep.minutes(), rep.priority), (Kind::Task, Status::Backlog, 120, Priority::High));
         add_line(&mut h, "пояс Берлин");
         assert_eq!(h.state().cfg.work_day.zone, "Europe/Berlin");
+    }
+
+    /// Протяжка мышью событиями egui: нажать, сдвинуть в несколько шагов, отпустить.
+    fn drag(h: &mut egui_kittest::Harness<'_, App>, from: egui::Pos2, to: egui::Pos2) {
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        h.event(egui::Event::PointerMoved(from));
+        h.run();
+        h.event(button(from, true));
+        h.run();
+        for k in 1..=6 {
+            h.event(egui::Event::PointerMoved(from + (to - from) * k as f32 / 6.0));
+            h.run();
+        }
+        h.event(button(to, false));
+        h.run();
+        h.run();
+    }
+
+    /// Лента дня: щелчок по пустому месту кладёт время в строку ввода, протяжка с названием в строке
+    /// создаёт дело, блок перетаскивается и растягивается за нижний край (шаг 15 минут).
+    #[test]
+    fn timeline_creates_moves_and_resizes() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("calendar");
+        h.set_size(egui::vec2(1280.0, 900.0));
+        h.state_mut().cfg.work_day.zone = "local".into();
+        let today = chrono::Local::now().date_naive();
+        let mon = today + chrono::Days::new(7 - today.weekday().num_days_from_monday() as u64);
+        add_line(&mut h, &format!("Стендап {} 10:00", mon.format("%d.%m.%Y")));
+        let id = h.state().tasks().tasks[0].id;
+        let at = |hh, mm| chrono::NaiveTime::from_hms_opt(hh, mm, 0);
+        let tl = h.get_by_label("Лента дня").rect();
+        // 9:00–19:00 по полчаса
+        let row = tl.height() / 20.0;
+        let b = h.get_by_label("Стендап 10:00 – 10:30").rect();
+        drag(&mut h, b.center(), b.center() + egui::vec2(0.0, row * 4.0));
+        assert_eq!(h.state().tasks().get(id).and_then(|t| t.time), at(12, 0));
+        let b = h.get_by_label("Стендап 12:00 – 12:30").rect();
+        drag(&mut h, egui::pos2(b.center().x, b.bottom() - 2.0), egui::pos2(b.center().x, b.bottom() - 2.0 + row));
+        assert_eq!(h.state().tasks().get(id).map(|t| t.minutes()), Some(60));
+        // щелчок по блоку — его карточка
+        click(&mut h, Role::Button, "Стендап 12:00 – 13:00");
+        assert!(has(&h, "Тема:"));
+        // щелчок по пустому месту: середина ленты — 14:00
+        h.get_by_label("Лента дня").click();
+        h.run();
+        h.run();
+        let value = h.get_by_role_and_label(Role::TextInput, "Новая задача").accesskit_node().value().map(|v| v.to_string());
+        assert_eq!(value.as_deref(), Some("14:00-14:30 "));
+        h.get_by_role_and_label(Role::TextInput, "Новая задача").type_text("Ревью");
+        h.run();
+        click(&mut h, Role::Button, "Добавить");
+        let review = h.state().tasks().tasks.iter().find(|t| t.title == "Ревью").cloned().unwrap();
+        assert_eq!((review.date, review.time, review.minutes()), (mon, at(14, 0), 30));
+        // протяжка по пустому месту с названием в строке ввода — дело сразу на этот промежуток
+        h.get_by_role_and_label(Role::TextInput, "Новая задача").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Новая задача").type_text("Синк");
+        h.run();
+        // карточки над лентой меняют её место — берём заново
+        let tl = h.get_by_label("Лента дня").rect();
+        let row = tl.height() / 20.0;
+        let x = tl.center().x;
+        drag(&mut h, egui::pos2(x, tl.top() + row * 16.0 + 2.0), egui::pos2(x, tl.top() + row * 18.0));
+        let sync = h.state().tasks().tasks.iter().find(|t| t.title == "Синк").cloned().expect("создан «Синк»");
+        assert_eq!((sync.time, sync.minutes()), (at(17, 0), 60));
     }
 
     #[test]
