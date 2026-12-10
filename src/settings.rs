@@ -162,7 +162,7 @@ fn switch_row_if(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, on: &mut 
 }
 
 /// Сегментированные кнопки M3.
-fn seg<T: PartialEq + Clone>(ui: &mut Ui, m: &M3, value: &mut T, items: &[(T, String)]) -> bool {
+pub(crate) fn seg<T: PartialEq + Clone>(ui: &mut Ui, m: &M3, value: &mut T, items: &[(T, String)]) -> bool {
     let mut changed = false;
     // внутри выравнивания вправо элементы идут справа налево — добавляем их с конца
     let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;

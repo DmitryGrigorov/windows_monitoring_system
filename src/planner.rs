@@ -31,8 +31,8 @@ pub struct PlannerUi {
     ask_zone: Option<AskZone>,
     pending: Option<Pending>,
     outcome: Option<Outcome>,
-    /// Лента дня положила время в строку ввода — фокус туда, курсор в конец.
-    focus_input: bool,
+    /// Открытая карточка дела (справа от ленты вместо списка).
+    edit: Option<Edit>,
 }
 
 #[cfg(test)]
@@ -176,8 +176,6 @@ enum Outcome {
     Moved(u64),
     Cancelled(Box<Task>),
     Info(String),
-    /// Щелчок по блоку ленты — карточка дела.
-    Show(u64),
 }
 
 /// Черновик ждёт выбора рабочего пояса (пояс ещё не задан, а время названо без пояса).
@@ -242,7 +240,7 @@ fn place(app: &mut App, st: &mut PlannerUi, task: Task, editing: Option<u64>) {
 
 fn commit(app: &mut App, st: &mut PlannerUi, task: Task, editing: Option<u64>) {
     st.pending = None;
-    match editing.and_then(|id| app.tasks_mut().get_mut(id)) {
+    let id = match editing.and_then(|id| app.tasks_mut().get_mut(id)) {
         Some(t) => {
             let id = t.id;
             *t = task;
@@ -251,11 +249,33 @@ fn commit(app: &mut App, st: &mut PlannerUi, task: Task, editing: Option<u64>) {
                 t.set_status(Status::Scheduled);
             }
             st.outcome = Some(Outcome::Moved(id));
+            id
         }
         None => {
             let id = app.tasks_mut().push(task);
             st.outcome = Some(Outcome::Added(id));
+            id
         }
+    };
+    let work = agenda::work_zone(&app.cfg.work_day).to_string();
+    match st.edit.as_mut() {
+        // сохранили из редактора: он закрывается; у изменённого дела карточка «Перенесено» не нужна
+        Some(e) if e.saving => {
+            if e.id.is_some() {
+                st.outcome = None;
+            }
+            st.edit = None;
+        }
+        // дело в редакторе перетащили по ленте — его время в редакторе тоже новое
+        Some(e) if e.id == Some(id) => {
+            if let Some(t) = app.tasks().get(id) {
+                let fresh = Edit::of(t, &work);
+                (e.date, e.start, e.end) = (fresh.date, fresh.start, fresh.end);
+                (e.task.date, e.task.time, e.task.minutes) = (t.date, t.time, t.minutes);
+            }
+            st.outcome = None;
+        }
+        _ => {}
     }
 }
 
@@ -340,14 +360,6 @@ fn input_row(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, date: NaiveDate) ->
         submit_now |= ui.button(t("Добавить")).clicked();
         if submit_now {
             edit.request_focus();
-        }
-        if std::mem::take(&mut st.focus_input) {
-            edit.request_focus();
-            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit.id) {
-                let end = egui::text::CCursor::new(st.new_task.chars().count());
-                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-                state.store(ui.ctx(), edit.id);
-            }
         }
     });
     let text = st.new_task.trim().to_string();
@@ -487,7 +499,12 @@ fn cards_ui(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) -> Option<N
                 jump = Some(agenda::day_of(&task, &work));
                 commit(app, st, task, p.editing);
             }
-            Some(None) => st.pending = None,
+            Some(None) => {
+                st.pending = None;
+                if let Some(e) = st.edit.as_mut() {
+                    e.saving = false;
+                }
+            }
             None => {}
         }
         ui.add_space(8.0);
@@ -501,7 +518,7 @@ fn cards_ui(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) -> Option<N
                     Outcome::Added(_) => t("Добавлено"),
                     Outcome::Moved(_) => t("Перенесено"),
                     Outcome::Cancelled(_) => t("Отменено"),
-                    Outcome::Info(_) | Outcome::Show(_) => String::new(),
+                    Outcome::Info(_) => String::new(),
                 };
                 if let Outcome::Info(text) = &o {
                     ui.label(text);
@@ -515,7 +532,7 @@ fn cards_ui(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) -> Option<N
                 });
             });
             match &o {
-                Outcome::Added(id) | Outcome::Moved(id) | Outcome::Show(id) => {
+                Outcome::Added(id) | Outcome::Moved(id) => {
                     if let Some(task) = app.tasks().get(*id).cloned() {
                         if task.kind == Kind::Meeting {
                             let text = agenda::invite(&task, &work, app.cfg.notifications.minutes_before);
@@ -576,10 +593,290 @@ fn priority_color(m3: &M3, p: Priority) -> Color32 {
     }
 }
 
+/* ───────────────────────────── карточка дела: редактирование ───────────────────────────── */
+
+/// Дело в редакторе (боковая панель справа от ленты, как у события в Outlook): время — в рабочем поясе,
+/// остальное — копия дела. В план попадает только по «Сохранить» и через те же правила (`place`).
+#[derive(Clone, Debug)]
+struct Edit {
+    /// Существующее дело; `None` — новое, ещё не сохранено.
+    id: Option<u64>,
+    task: Task,
+    date: NaiveDate,
+    /// Начало в минутах от полуночи рабочего пояса; `None` — без времени.
+    start: Option<u32>,
+    end: u32,
+    /// Участники через запятую («Петя, Аня?»).
+    people: String,
+    status: Status,
+    /// Нажали «Сохранить», а слот ждёт решения по конфликту: редактор закроется, когда дело встанет в план.
+    saving: bool,
+    /// Только открыли новое дело — курсор в название.
+    focus_title: bool,
+}
+
+/// Наибольшая минута ленты: конец дня.
+const DAY_END: u32 = 24 * 60;
+
+impl Edit {
+    fn of(task: &Task, work: &str) -> Self {
+        let (date, start, end) = match agenda::wall_slot(task, work) {
+            Some(s) => {
+                let a = s.start.hour() * 60 + s.start.minute();
+                let b = if s.end.date() > s.start.date() { DAY_END } else { s.end.hour() * 60 + s.end.minute() };
+                (s.start.date(), Some(a), b.max(a + SNAP as u32).min(DAY_END))
+            }
+            None => (task.date, None, 0),
+        };
+        Edit { id: (task.id != 0).then_some(task.id), task: task.clone(), date, start, end, people: task.people.join(", "), status: task.status(), saving: false, focus_title: false }
+    }
+
+    /// Новое дело на промежуток ленты.
+    fn new_at(date: NaiveDate, a: u32, b: u32) -> Self {
+        let task = Task::new(0, date, None, String::new());
+        Edit { id: None, task, date, start: Some(a), end: b.min(DAY_END), people: String::new(), status: Status::Scheduled, saving: false, focus_title: true }
+    }
+
+    /// Поля редактора → дело (время — по часам Windows).
+    fn build(&self, work: &str) -> Task {
+        let mut t = self.task.clone();
+        let before = t.span();
+        t.title = t.title.trim().to_string();
+        t.people = self.people.split([',', ';']).map(|s| s.trim().trim_start_matches('@').to_string()).filter(|s| !s.is_empty()).collect();
+        match self.start {
+            Some(a) => {
+                let local = agenda::to_local(self.date.and_time(NaiveTime::MIN) + chrono::Duration::minutes(a as i64), work);
+                t.date = local.date();
+                t.time = Some(local.time());
+                t.minutes = Some(self.end.saturating_sub(a).max(SNAP as u32));
+            }
+            None => {
+                t.date = self.date;
+                t.time = None;
+            }
+        }
+        if t.span() != before {
+            // время сменили: пояс, в котором его назвали, больше не тот, напоминание — заново
+            t.zone = None;
+            t.reminded = false;
+            t.snooze_until = None;
+        }
+        if self.status != t.status() {
+            t.set_status(self.status);
+        }
+        t
+    }
+}
+
+/// Подпись поля редактора.
+fn field_label(ui: &mut Ui, m3: &M3, text: &str) {
+    ui.add_space(4.0);
+    ui.label(RichText::new(t(text)).size(12.0).color(m3.on_surface_variant));
+}
+
+/// Выбор времени шагом 15 минут в пределах `lo..=hi`.
+fn minute_combo(ui: &mut Ui, id: &str, label: &str, v: &mut u32, lo: u32, hi: u32) {
+    let text = |m: u32| format!("{:02}:{:02}", m / 60 % 24, m % 60);
+    let resp = egui::ComboBox::from_id_salt(id)
+        .selected_text(text(*v))
+        .width(76.0)
+        .height(280.0)
+        .show_ui(ui, |ui| {
+            for m in (lo..=hi).step_by(SNAP as usize) {
+                ui.selectable_value(v, m, text(m));
+            }
+        })
+        .response;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t(label)));
+}
+
+/// Однострочное поле с подписью для диктора.
+fn text_field(ui: &mut Ui, value: &mut String, label: &str, hint: &str) -> egui::Response {
+    let hint = t(hint);
+    let resp = ui.add(egui::TextEdit::singleline(value).hint_text(&hint).desired_width(f32::INFINITY));
+    let now = value.clone();
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::text_edit(true, "", &now, &hint);
+        info.label = Some(t(label));
+        info
+    });
+    resp
+}
+
+/// Боковая панель «Новое дело» / «Изменить дело»: тип, название, когда, приоритет, колонка доски,
+/// участники и место (у встреч), описание; внизу «Сохранить», «Отмена», «Удалить».
+fn editor_ui(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, work: &str, height: f32) {
+    let Some(mut e) = st.edit.take() else { return };
+    // дело удалили в другом месте — редактировать нечего
+    if e.id.is_some_and(|id| app.tasks().get(id).is_none()) {
+        return;
+    }
+    let (mut close, mut save, mut delete) = (false, false, false);
+    egui::Frame::new()
+        .fill(m3.surface_container)
+        .stroke(Stroke::new(1.0, m3.outline_variant))
+        .corner_radius(12)
+        .inner_margin(egui::Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(if e.id.is_some() { t("Изменить дело") } else { t("Новое дело") }).size(15.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let x = ui.small_button("×").on_hover_text(t("Закрыть"));
+                    x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Закрыть редактор")));
+                    close |= x.clicked();
+                });
+            });
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().id_salt("task-editor").max_height((height - 112.0).max(160.0)).auto_shrink([false, true]).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                crate::settings::seg(ui, m3, &mut e.task.kind, &[(Kind::Meeting, t("Встреча")), (Kind::Task, t("Задача"))]);
+                ui.add_space(2.0);
+                let hint = t("Название");
+                let title = ui.add(egui::TextEdit::singleline(&mut e.task.title).hint_text(&hint).font(FontId::proportional(16.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(8, 6)));
+                title.widget_info(|| {
+                    let mut info = egui::WidgetInfo::text_edit(true, "", &e.task.title, &hint);
+                    info.label = Some(t("Название"));
+                    info
+                });
+                if std::mem::take(&mut e.focus_title) {
+                    title.request_focus();
+                }
+                save |= title.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+
+                field_label(ui, m3, "Когда");
+                ui.horizontal(|ui| {
+                    let prev = ui.button("‹").on_hover_text(t("Предыдущий день"));
+                    prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Предыдущий день")));
+                    if prev.clicked() {
+                        e.date = e.date.pred_opt().unwrap_or(e.date);
+                    }
+                    let d = NaiveDateTime::new(e.date, NaiveTime::MIN);
+                    ui.label(RichText::new(fmt::long_date(&d)).strong());
+                    let next = ui.button("›").on_hover_text(t("Следующий день"));
+                    next.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t("Следующий день")));
+                    if next.clicked() {
+                        e.date = e.date.succ_opt().unwrap_or(e.date);
+                    }
+                });
+                let mut timed = e.start.is_some();
+                if ui.checkbox(&mut timed, t("Ко времени")).changed() {
+                    e.start = timed.then(|| app.cfg.work_day.start.min(DAY_END - 60));
+                    if let Some(a) = e.start {
+                        e.end = (a + e.task.kind.default_minutes()).min(DAY_END);
+                    }
+                }
+                if let Some(a) = e.start {
+                    ui.horizontal(|ui| {
+                        let mut a2 = a;
+                        minute_combo(ui, "edit-start", "Начало", &mut a2, 0, DAY_END - SNAP as u32);
+                        ui.label("–");
+                        if a2 != a {
+                            // сдвинули начало — длительность сохраняется
+                            let len = e.end - a;
+                            e.start = Some(a2);
+                            e.end = (a2 + len).min(DAY_END);
+                        }
+                        let lo = e.start.unwrap_or(a2) + SNAP as u32;
+                        e.end = e.end.max(lo);
+                        minute_combo(ui, "edit-end", "Конец", &mut e.end, lo, DAY_END);
+                        ui.label(RichText::new(agenda::duration_text(e.end - e.start.unwrap_or(a2))).color(m3.on_surface_variant));
+                    });
+                    if work != "local" || app.cfg.work_day.zone.is_empty() {
+                        ui.label(RichText::new(agenda::zone_label(work, chrono::Local::now().naive_local())).size(12.0).color(m3.on_surface_variant));
+                    }
+                }
+
+                field_label(ui, m3, "Приоритет");
+                crate::settings::seg(ui, m3, &mut e.task.priority, &[(Priority::High, t(Priority::High.label())), (Priority::Medium, t(Priority::Medium.label())), (Priority::Low, t(Priority::Low.label()))]);
+
+                field_label(ui, m3, "Колонка доски");
+                let resp = egui::ComboBox::from_id_salt("edit-status")
+                    .selected_text(t(e.status.label()))
+                    .width(180.0)
+                    .show_ui(ui, |ui| {
+                        for s in Status::ALL {
+                            ui.selectable_value(&mut e.status, s, t(s.label()));
+                        }
+                    })
+                    .response;
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t("Колонка доски")));
+
+                if e.task.kind == Kind::Meeting {
+                    field_label(ui, m3, "Участники");
+                    text_field(ui, &mut e.people, "Участники", "Петя, Аня? — «?» значит по желанию");
+                    field_label(ui, m3, "Место или ссылка на ВКС");
+                    text_field(ui, &mut e.task.place, "Место или ссылка на ВКС", "Переговорная или https://…");
+                    ui.checkbox(&mut e.task.tentative, t("Под вопросом"));
+                }
+
+                field_label(ui, m3, "Описание");
+                let hint = t("Повестка и заметки; пункты — через «;»");
+                let desc = ui.add(egui::TextEdit::multiline(&mut e.task.agenda).hint_text(&hint).desired_rows(4).desired_width(f32::INFINITY));
+                desc.widget_info(|| {
+                    let mut info = egui::WidgetInfo::text_edit(true, "", &e.task.agenda, &hint);
+                    info.label = Some(t("Описание"));
+                    info
+                });
+
+                // приглашение и .ics — у сохранённого дела со временем
+                if e.id.is_some() && e.start.is_some() {
+                    ui.add_space(4.0);
+                    let built = e.build(work);
+                    ui.horizontal_wrapped(|ui| {
+                        if built.kind == Kind::Meeting && ui.button(t("Копировать приглашение")).clicked() {
+                            ui.ctx().copy_text(agenda::invite(&built, work, app.cfg.notifications.minutes_before));
+                        }
+                        if ui.button(t("Копировать .ics")).clicked() {
+                            copy_ics(ui, app, &built);
+                        }
+                    });
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                let ok = !e.task.title.trim().is_empty();
+                let b = egui::Button::new(RichText::new(t("Сохранить")).color(m3.on_primary).strong()).fill(m3.primary).corner_radius(16).min_size(vec2(0.0, 32.0));
+                save |= ui.add_enabled(ok, b).on_disabled_hover_text(t("Введите название")).clicked();
+                if ui.add(egui::Button::new(t("Отмена")).corner_radius(16).min_size(vec2(0.0, 32.0))).clicked() {
+                    close = true;
+                }
+                if e.id.is_some() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let del = egui::Button::new(RichText::new(t("Удалить")).color(m3.bad)).fill(Color32::TRANSPARENT).corner_radius(16).min_size(vec2(0.0, 32.0));
+                        delete = ui.add(del).clicked();
+                    });
+                }
+            });
+        });
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) && !ui.ctx().any_popup_open() {
+        close = true;
+    }
+    if delete {
+        if let Some(id) = e.id {
+            if let Some(task) = app.tasks().get(id).cloned() {
+                app.tasks_mut().remove(id);
+                st.outcome = Some(Outcome::Cancelled(Box::new(task)));
+            }
+        }
+    } else if save && !e.task.title.trim().is_empty() {
+        let task = e.build(work);
+        let id = e.id;
+        e.saving = true;
+        st.edit = Some(e);
+        place(app, st, task, id);
+    } else if !close {
+        st.edit = Some(e);
+    }
+}
+
 /* ───────────────────────────── календарь ───────────────────────────── */
 
 /// Ширина списка дел справа от ленты дня.
 const LIST_W: f32 = 300.0;
+/// Ширина карточки дела на месте списка.
+const EDIT_W: f32 = 360.0;
 /// Наименьшая высота ленты со списком; ниже — они прокручиваются вместе.
 const MIN_DAY_H: f32 = 360.0;
 
@@ -637,7 +934,7 @@ fn day_body(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, selected: N
     let avail = ui.available_width();
     let gap = 20.0;
     if avail >= 720.0 {
-        let list_w = LIST_W;
+        let list_w = if st.edit.is_some() { EDIT_W } else { LIST_W };
         // между лентой и списком — отступ и два промежутка между элементами строки
         let tl_w = avail - list_w - gap - ui.spacing().item_spacing.x * 3.0;
         ui.horizontal_top(|ui| {
@@ -645,14 +942,21 @@ fn day_body(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, selected: N
             ui.add_space(gap);
             ui.vertical(|ui| {
                 ui.set_width(list_w);
-                day_list(ui, app, m3, selected, &work, height);
+                if st.edit.is_some() {
+                    editor_ui(ui, app, st, m3, &work, height);
+                } else {
+                    day_list(ui, app, st, m3, selected, &work, height);
+                }
             });
         });
+    } else if st.edit.is_some() {
+        // в узком окне карточка дела занимает всё место
+        editor_ui(ui, app, st, m3, &work, height);
     } else {
         let list_h = (height * 0.35).clamp(90.0, 220.0);
         ui.allocate_ui_with_layout(vec2(avail, list_h), egui::Layout::top_down(egui::Align::Min), |ui| {
             ui.set_width(avail);
-            day_list(ui, app, m3, selected, &work, list_h);
+            day_list(ui, app, st, m3, selected, &work, list_h);
         });
         ui.add_space(8.0);
         let rest = ui.available_height();
@@ -661,7 +965,7 @@ fn day_body(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, selected: N
 }
 
 /// Список дел дня справа от ленты: две строки на дело — название и «время · тип · приоритет».
-fn day_list(ui: &mut Ui, app: &mut App, m3: &M3, selected: NaiveDate, work: &str, height: f32) {
+fn day_list(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, selected: NaiveDate, work: &str, height: f32) {
     let mut list: Vec<Task> = app.tasks().tasks.iter().filter(|t| agenda::day_of(t, work) == selected).cloned().collect();
     list.sort_by_key(|t| (t.done, t.time.is_none(), agenda::wall_slot(t, work).map(|s| s.start), t.priority, t.id));
     ui.label(RichText::new(t("Дела дня")).strong());
@@ -695,7 +999,12 @@ fn day_list(ui: &mut Ui, app: &mut App, m3: &M3, selected: NaiveDate, work: &str
                         if task.done {
                             text = text.strikethrough().color(m3.on_surface_variant);
                         }
-                        ui.add(egui::Label::new(text).truncate());
+                        let open = ui.add(egui::Label::new(text).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(t("Открыть карточку"));
+                        if open.clicked() {
+                            st.pending = None;
+                            st.outcome = None;
+                            st.edit = Some(Edit::of(&task, work));
+                        }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             match agenda::wall_slot(&task, work) {
@@ -752,15 +1061,18 @@ fn snap(m: f32) -> f32 {
     (m / SNAP).round() * SNAP
 }
 
-/// Новое дело на слот ленты: в строке ввода уже есть название — сразу в план, иначе время уходит в строку
-/// ввода, и остаётся дописать название.
+/// Новое дело на слот ленты: в строке ввода уже есть название — сразу в план, иначе открывается карточка
+/// нового дела с этим временем, курсор — в названии.
 fn timeline_new(app: &mut App, st: &mut PlannerUi, day: NaiveDate, a: f32, b: f32) {
     let hm = |m: f32| format!("{:02}:{:02}", m as u32 / 60, m as u32 % 60);
     let range = format!("{}-{}", hm(a), hm(b));
     let text = st.new_task.trim().to_string();
-    if text.is_empty() {
-        st.new_task = format!("{range} ");
-        st.focus_input = true;
+    // в строке только время, без названия, — тоже карточка, а не дело с названием «14:00-14:30»
+    let titled = matches!(agenda::parse(&text, day), Intent::Add(d) if !d.title.trim().is_empty());
+    if text.is_empty() || !titled {
+        st.pending = None;
+        st.outcome = None;
+        st.edit = Some(Edit::new_at(day, a as u32, b as u32));
     } else {
         st.new_task.clear();
         // время — в начале: «14:00-15:30 Ревью», дата — выбранный день
@@ -963,16 +1275,21 @@ fn timeline(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, day: NaiveD
         }
         if resp.clicked() {
             st.pending = None;
-            st.outcome = Some(Outcome::Show(task.id));
+            st.outcome = None;
+            st.edit = Some(Edit::of(task, work));
         }
         let dragging = drag.is_some_and(|d| d.id == task.id && d.grab != Grab::New);
+        let editing = st.edit.as_ref().is_some_and(|e| e.id == Some(task.id));
         let conflict = cols[k] > 1 && !task.done;
         let color = if conflict { m3.bad } else if task.kind == Kind::Meeting { m3.primary } else { m3.tertiary };
         let hot = dragging || resp.hovered();
-        let fill = alpha(color, if task.done { 0.10 } else if hot { 0.30 } else { 0.20 });
+        let fill = alpha(color, if task.done { 0.10 } else if hot || editing { 0.32 } else { 0.20 });
         p.rect_filled(r, CornerRadius::same(6), fill);
         p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, color);
-        if hot {
+        if editing {
+            // дело открыто в карточке справа
+            p.rect_stroke(r, CornerRadius::same(6), Stroke::new(2.0, color), StrokeKind::Inside);
+        } else if hot {
             p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.0, alpha(color, 0.8)), StrokeKind::Inside);
         }
         if task.tentative {
@@ -1006,6 +1323,19 @@ fn timeline(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3, day: NaiveD
         }
     }
 
+    // новое дело из карточки — контуром на своём месте
+    if let Some(e) = st.edit.as_ref().filter(|e| e.id.is_none() && e.date == day) {
+        if let Some(a) = e.start {
+            let (a, b) = (a as f32, e.end as f32);
+            let r = Rect::from_x_y_ranges(area.left() + 2.0..=area.right() - 2.0, y_of(a.max(lo)) + 1.0..=y_of(b.min(hi)) - 1.0);
+            if r.height() > 2.0 {
+                p.rect_filled(r, CornerRadius::same(6), alpha(m3.primary, 0.15));
+                p.rect_stroke(r, CornerRadius::same(6), Stroke::new(1.5, m3.primary), StrokeKind::Inside);
+                let title = if e.task.title.trim().is_empty() { t("Новое дело") } else { e.task.title.clone() };
+                p.with_clip_rect(r.shrink2(vec2(8.0, 2.0))).text(pos2(r.left() + 10.0, r.top() + 4.0), Align2::LEFT_TOP, format!("{} – {} · {title}", hm(a), hm(b)), FontId::new(12.0, ui_bold()), m3.on_surface);
+            }
+        }
+    }
     // подсказка под курсором на пустом месте: сюда встанет новое дело
     if drag.is_none() && !over_block {
         if let Some(hp) = bg.hover_pos() {
@@ -1539,20 +1869,36 @@ mod tests {
         let b = h.get_by_label("Стендап 12:00 – 12:30").rect();
         drag(&mut h, egui::pos2(b.center().x, b.bottom() - 2.0), egui::pos2(b.center().x, b.bottom() - 2.0 + row));
         assert_eq!(h.state().tasks().get(id).map(|t| t.minutes()), Some(60));
-        // щелчок по блоку — его карточка
+        // щелчок по блоку — карточка дела вместо списка; приоритет меняется и сохраняется
         click(&mut h, Role::Button, "Стендап 12:00 – 13:00");
-        assert!(has(&h, "Тема:"));
-        // щелчок по пустому месту: середина ленты — 14:00
+        assert!(has(&h, "Изменить дело"));
+        click(&mut h, Role::Button, "Высокий");
+        click(&mut h, Role::Button, "Сохранить");
+        assert!(!has(&h, "Изменить дело"));
+        assert_eq!(h.state().tasks().get(id).map(|t| (t.priority, t.time, t.minutes())), Some((Priority::High, at(12, 0), 60)));
+        // щелчок по пустому месту: середина ленты — 14:00, открывается новое дело с этим временем
         h.get_by_label("Лента дня").click();
         h.run();
         h.run();
-        let value = h.get_by_role_and_label(Role::TextInput, "Новая задача").accesskit_node().value().map(|v| v.to_string());
-        assert_eq!(value.as_deref(), Some("14:00-14:30 "));
-        h.get_by_role_and_label(Role::TextInput, "Новая задача").type_text("Ревью");
+        assert!(has(&h, "Новое дело"));
+        let n = h.state().tasks().tasks.len();
+        h.get_by_role_and_label(Role::TextInput, "Название").type_text("Ревью");
         h.run();
-        click(&mut h, Role::Button, "Добавить");
+        click(&mut h, Role::Button, "Сохранить");
+        assert_eq!(h.state().tasks().tasks.len(), n + 1);
         let review = h.state().tasks().tasks.iter().find(|t| t.title == "Ревью").cloned().unwrap();
         assert_eq!((review.date, review.time, review.minutes()), (mon, at(14, 0), 30));
+        // «Отмена» ничего не меняет, «Удалить» убирает дело, «Вернуть» возвращает
+        click(&mut h, Role::Button, "Ревью 14:00 – 14:30");
+        h.get_by_role_and_label(Role::TextInput, "Название").type_text(" релиза");
+        h.run();
+        click(&mut h, Role::Button, "Отмена");
+        assert!(h.state().tasks().tasks.iter().any(|t| t.title == "Ревью"));
+        click(&mut h, Role::Button, "Ревью 14:00 – 14:30");
+        click(&mut h, Role::Button, "Удалить");
+        assert!(!h.state().tasks().tasks.iter().any(|t| t.title == "Ревью"));
+        click(&mut h, Role::Button, "Вернуть");
+        assert!(h.state().tasks().tasks.iter().any(|t| t.title == "Ревью"));
         // протяжка по пустому месту с названием в строке ввода — дело сразу на этот промежуток
         h.get_by_role_and_label(Role::TextInput, "Новая задача").click();
         h.run();
