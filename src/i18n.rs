@@ -586,6 +586,8 @@ const EN: &[(&str, &str)] = &[
     ("Цель", "Goal"),
     ("Это время уже прошло", "This time has already passed"),
     ("без времени", "no time"),
+    ("Дела дня", "Day items"),
+    ("Щёлкните по времени или протяните, чтобы запланировать", "Click a time or drag to schedule"),
     ("в колонку", "move to"),
     ("время не указано", "no time set"),
     ("встреч", "meetings"),
