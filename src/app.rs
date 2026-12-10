@@ -458,7 +458,7 @@ impl App {
         let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
         let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
         let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
-        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, power_hist: &s.hist.power, tb, zone: &zone, pomo: &pomo, floating, vertical: floating && self.cfg.floating.vertical })
+        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, tb, zone: &zone, pomo: &pomo, floating, vertical: floating && self.cfg.floating.vertical })
     }
 
     pub fn sync_tray_autostart(&self) {

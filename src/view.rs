@@ -21,9 +21,8 @@ pub struct Input<'a> {
     pub cfg: &'a AppConfig,
     pub m3: &'a M3,
     pub metrics: Option<&'a Metrics>,
-    /// Загрузка CPU за последние такты (спарклайн) и потребление за минуту.
+    /// Загрузка CPU за последние такты (спарклайн).
     pub cpu_hist: &'a [f32],
-    pub power_hist: &'a [f32],
     pub tb: &'a TaskbarState,
     /// Время в главном поясе виджета.
     pub zone: &'a crate::zones::ZoneTime,
@@ -322,13 +321,12 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                 Some(w) => format!("{:.0}\u{a0}{}", w, t("Вт")),
                 None => format!("—\u{a0}{}", t("Вт")),
             };
-            let max = i.power_hist.iter().copied().fold(1.0, f32::max) * 1.1;
+            // компактно (просил автор): подпись сверху, мощность под ней, без графика
             Cell {
-                top: c.top(vec![c.label("PWR"), c.text(&text, ts, 600, c.fg, c.chars(&format!("999\u{a0}{}", t("Вт")), ts, 600), true)]),
-                // шкала вдвое уже прежней (просил автор): последние 30 замеров
-                bottom: Some(c.bottom(vec![spark(i.power_hist, 30, max, if i.vertical { 40.0 } else { 26.0 }, 10.0, m3.warn)])),
+                top: c.top(vec![c.label("PWR")]),
+                bottom: Some(c.bottom(vec![c.text(&text, bs, 600, c.fg, c.chars(&format!("999\u{a0}{}", t("Вт")), bs, 600), false)])),
                 min_w: 0.0,
-                spread: true,
+                spread: false,
             }
         }
         SensorId::Net | SensorId::Disk => {
@@ -730,7 +728,7 @@ mod tests {
         }
 
         fn scene(&self, ctx: &egui::Context, m: Option<&Metrics>, floating: bool, vertical: bool) -> Scene {
-            build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: m, cpu_hist: &self.hist, power_hist: &self.hist, tb: &self.tb, zone: &self.zone, pomo: &self.pomo, floating, vertical })
+            build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: m, cpu_hist: &self.hist, tb: &self.tb, zone: &self.zone, pomo: &self.pomo, floating, vertical })
         }
     }
 
