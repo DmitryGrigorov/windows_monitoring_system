@@ -87,6 +87,25 @@ pub struct Builtin {
     energy_unit: f64,
     /// Прошлый замер счётчика энергии для мощности.
     last_energy: Option<(u32, Instant)>,
+    /// Последняя прочитанная температура: ею закрываются редкие неудачные чтения (`hold_temp`).
+    last_temp: Option<(f32, Instant)>,
+    /// Когда в журнал последний раз писалась причина неудачного чтения температуры.
+    miss_logged: Option<Instant>,
+}
+
+/// Сколько держится последняя температура, пока новые чтения не удаются.
+const TEMP_HOLD: Duration = Duration::from_secs(5);
+/// Сколько ждать общий мьютекс PCI. Другие программы (MSI Center, утилиты плат, мониторы) держат его
+/// десятки миллисекунд; с ожиданием в 10 мс температура пропадала на два такта из трёх.
+const PCI_WAIT_MS: u32 = 200;
+
+/// Почему не прочитан регистр SMN.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SmnError {
+    /// Мьютекс `Global\Access_PCI` занят другой программой дольше `PCI_WAIT_MS`.
+    Busy,
+    /// Драйвер не выполнил вызов.
+    Failed,
 }
 
 // HANDLE устройства используется только из потока `metrics`.
@@ -94,7 +113,7 @@ unsafe impl Send for Builtin {}
 
 impl Builtin {
     pub fn new(cpu_name: &str) -> Self {
-        Self { dev: None, cpu: cpu_kind(), tj_max: 100.0, state: State::Missing, retry_at: Instant::now(), tdie_offset: tdie_offset(cpu_name), energy_unit: 0.0, last_energy: None }
+        Self { dev: None, cpu: cpu_kind(), tj_max: 100.0, state: State::Missing, retry_at: Instant::now(), tdie_offset: tdie_offset(cpu_name), energy_unit: 0.0, last_energy: None, last_temp: None, miss_logged: None }
     }
 
     pub fn state(&self) -> State {
@@ -112,12 +131,20 @@ impl Builtin {
             self.open();
         }
         let dev = self.dev?;
-        let (temp, energy_msr) = match self.cpu? {
-            Cpu::Amd => (read_smn(dev, SMN_TCTL).map(|raw| tctl_celsius(raw) + self.tdie_offset), MSR_PKG_ENERGY),
+        // `miss` — почему температуры нет (для журнала)
+        let (temp, energy_msr, miss) = match self.cpu? {
+            Cpu::Amd => match read_smn(dev, SMN_TCTL) {
+                Ok(raw) => {
+                    let t = tctl_celsius(raw) + self.tdie_offset;
+                    (Some(t), MSR_PKG_ENERGY, format!("Tctl raw {raw:#010x} = {t:.1} C is out of range"))
+                }
+                Err(e) => (None, MSR_PKG_ENERGY, format!("SMN read: {e:?}")),
+            },
             Cpu::Intel { package, .. } => {
                 // без датчика пакета (до Sandy Bridge) — датчик ядра, на котором сейчас идёт поток
                 let msr = if package { MSR_PACKAGE_THERM_STATUS } else { MSR_THERM_STATUS };
-                (read_msr(dev, msr).and_then(|v| intel_celsius(v, self.tj_max)), MSR_PKG_ENERGY_STATUS)
+                let raw = read_msr(dev, msr);
+                (raw.and_then(|v| intel_celsius(v, self.tj_max)), MSR_PKG_ENERGY_STATUS, format!("thermal status MSR {raw:x?}"))
             }
         };
         let power = read_msr(dev, energy_msr).and_then(|e| {
@@ -132,7 +159,15 @@ impl Builtin {
             self.close();
             return None;
         }
-        Some(LhmReadings { cpu_temp: temp.filter(|t| *t > 5.0 && *t < 125.0), cpu_power: power, ..Default::default() })
+        let now = Instant::now();
+        let fresh = temp.filter(|t| *t > 5.0 && *t < 125.0);
+        if fresh.is_none() && self.miss_logged.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(60)) {
+            self.miss_logged = Some(now);
+            crate::journal::write(&format!("sensors: CPU temperature not read ({miss})"));
+        }
+        // одно неудачное чтение не должно стирать число в капсуле: держим прошлое показание
+        let cpu_temp = hold_temp(&mut self.last_temp, fresh, now);
+        Some(LhmReadings { cpu_temp, cpu_power: power, ..Default::default() })
     }
 
     fn open(&mut self) {
@@ -178,6 +213,18 @@ impl Builtin {
             unsafe { let _ = CloseHandle(dev); }
         }
         self.last_energy = None;
+        self.last_temp = None;
+    }
+}
+
+/// Новое показание запоминается; без него возвращается прошлое, пока оно не старше `TEMP_HOLD`.
+fn hold_temp(last: &mut Option<(f32, Instant)>, fresh: Option<f32>, now: Instant) -> Option<f32> {
+    match fresh {
+        Some(t) => {
+            *last = Some((t, now));
+            Some(t)
+        }
+        None => last.filter(|(_, at)| now.duration_since(*at) <= TEMP_HOLD).map(|(t, _)| t),
     }
 }
 
@@ -213,13 +260,13 @@ fn pack_call(name: &str, args: &[u64]) -> Vec<u8> {
 
 /// Чтение SMN идёт через конфигурационное пространство PCI: другие программы (LibreHardwareMonitor и
 /// прочие) делят его по общему мьютексу `Global\Access_PCI`.
-fn read_smn(dev: HANDLE, addr: u64) -> Option<u32> {
+fn read_smn(dev: HANDLE, addr: u64) -> Result<u32, SmnError> {
     let mutex = unsafe { CreateMutexW(None, false, w!(r"Global\Access_PCI")) }.ok();
     let locked = mutex.is_some_and(|m| {
-        let r = unsafe { WaitForSingleObject(m, 10) };
+        let r = unsafe { WaitForSingleObject(m, PCI_WAIT_MS) };
         r == WAIT_OBJECT_0 || r == WAIT_ABANDONED
     });
-    let v = if mutex.is_none() || locked { execute(dev, "ioctl_read_smn", &[addr]).and_then(|v| v.first().copied()) } else { None };
+    let v = if mutex.is_none() || locked { execute(dev, "ioctl_read_smn", &[addr]).and_then(|v| v.first().copied()).ok_or(SmnError::Failed) } else { Err(SmnError::Busy) };
     if let Some(m) = mutex {
         unsafe {
             if locked {
@@ -362,6 +409,15 @@ mod tests {
         assert_eq!(tdie_offset("AMD Ryzen 9 5950X 16-Core Processor"), 0.0);
         assert_eq!(tdie_offset("AMD Ryzen Threadripper 2950X"), -27.0);
         assert_eq!(tdie_offset("AMD Ryzen 7 2700X"), -10.0);
+        // неудачное чтение закрывается прошлым показанием, но не дольше TEMP_HOLD
+        let t0 = Instant::now();
+        let mut last = None;
+        assert_eq!(hold_temp(&mut last, None, t0), None);
+        assert_eq!(hold_temp(&mut last, Some(48.0), t0), Some(48.0));
+        assert_eq!(hold_temp(&mut last, None, t0 + Duration::from_secs(2)), Some(48.0));
+        assert_eq!(hold_temp(&mut last, None, t0 + TEMP_HOLD), Some(48.0));
+        assert_eq!(hold_temp(&mut last, None, t0 + TEMP_HOLD + Duration::from_secs(1)), None);
+        assert_eq!(hold_temp(&mut last, Some(51.0), t0 + Duration::from_secs(9)), Some(51.0));
         // ESU = 16 → 1/65536 Дж
         let unit = energy_unit(0x000A_1003);
         assert_eq!(unit, 0.5f64.powi(16));
