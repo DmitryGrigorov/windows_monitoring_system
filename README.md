@@ -11,7 +11,8 @@
 A **system monitor for Windows 10/11** that lives in the taskbar: live CPU, GPU, memory, disk, network
 and power in a small capsule, a card with two-minute graphs for every block and a full System Monitor
 with what Task Manager shows — per-core load, memory modules, every disk and network adapter, GPU
-engines — plus a process manager in the spirit of htop.
+engines — plus a process manager in the spirit of htop. The System Monitor, the planner and the
+settings live in **one window**, switched by tabs at the top.
 
 A native port of [Material HUD](https://github.com/DmitryGrigorov/windows_monitoring_system) to pure
 Rust + egui. No WebView, no Node.js: one small exe (about 10 MB), one process, 1–1.5 % of one core
@@ -32,8 +33,10 @@ Since 0.3.0 this native version is the main one. The previous Tauri version (0.2
 
 ## System Monitor
 
-Double-click a block in the capsule, press the button on its card or pick it in the tray menu. On
-the left, a rail with every resource and its live graph; on the right, the resource in detail.
+The main window has three sections — **System monitor**, **Planner** and **Settings** — with tabs at the
+top. Double-click a block in the capsule, press the button on its card or pick System monitor in the
+tray menu, and the window opens on that resource; if it is already open, it comes to the front. On the
+left, a rail with every resource and its live graph; on the right, the resource in detail.
 
 - **Processor**: load and temperature over two minutes, every logical core with user / kernel /
   IO split, clock, power, processes, threads, handles, uptime and load average; the specifications
@@ -220,7 +223,8 @@ PawnIO без изменений: `AMDFamily17` и `IntelMSR` из
 
 ## Also inside: calendar, Pomodoro, world clocks
 
-A planner with a calendar (Year, Month and Week views) and tasks with reminders, Pomodoro (click the
+The Planner section of the main window (double-click the clock or Pomodoro in the capsule, or pick it
+in the tray menu): a calendar (Year, Month and Week views) and tasks with reminders, Pomodoro (click the
 ring in the capsule to start / pause, the mouse wheel for ± minutes) and world clocks — the capsule
 shows the main zone, the mouse wheel on the clock switches it.
 
@@ -230,7 +234,8 @@ shows the main zone, the mouse wheel on the clock switches it.
 
 ## Settings and the rest
 
-- Settings with a side menu (capsules, mini apps, the app) and a live preview of both capsules.
+- The Settings section of the main window: a side menu (capsules, mini apps, the app) and a live preview
+  of both capsules.
 - A new-version notice (notification only, checks GitHub releases); tray icon and menu (also on
   right-click on the capsule), single instance, autostart, Russian / English.
 - If the app stops unexpectedly (for example when the graphics driver resets during a game), it
