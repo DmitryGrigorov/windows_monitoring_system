@@ -285,7 +285,7 @@ pub struct App {
     /// Карточки напоминаний (новые в конце) и HWND их окна (0 — окна нет).
     notices: Vec<Notice>,
     notify_hwnd: isize,
-    m3: M3,
+    pub(crate) m3: M3,
     m3_key: String,
     fonts_family: String,
     tray: Option<Tray>,
@@ -346,7 +346,7 @@ impl App {
         crate::taskbar_layout::spawn();
         taskbar::spawn(hwnd, cc.egui_ctx.clone());
         Self {
-            m3: M3::build(&cfg.theme.seed, true),
+            m3: M3::themed(&cfg.theme, theme::dark_mode(&cfg.theme, false)),
             m3_key: String::new(),
             fonts_family: cfg.taskbar.font.clone(),
             saved: cfg.clone(),
@@ -715,9 +715,9 @@ impl App {
 
     /// Капсула следует теме панели задач; пересчёт только при смене темы или seed-цвета.
     fn update_theme(&mut self, ctx: &egui::Context, taskbar_light: bool) {
-        let key = format!("{taskbar_light}|{}", self.cfg.theme.seed);
+        let key = format!("{taskbar_light}|{:?}", self.cfg.theme);
         if key != self.m3_key {
-            self.m3 = M3::build(&self.cfg.theme.seed, !taskbar_light);
+            self.m3 = M3::themed(&self.cfg.theme, theme::dark_mode(&self.cfg.theme, taskbar_light));
             self.m3_key = key;
             theme::apply_settings_style(ctx, &self.m3);
         }
@@ -1118,7 +1118,7 @@ impl App {
         let open = self.card.as_ref().map(|c| c.kind);
         for (zone, id) in &scene.zones {
             if hover.is_some_and(|p| zone.contains(p)) || open == Some(*id) {
-                painter.rect_filled(*zone, CornerRadius::ZERO, alpha(theme::taskbar_fg(tb.light), 0.08));
+                painter.rect_filled(*zone, CornerRadius::ZERO, alpha(theme::Capsule::taskbar(&self.cfg.theme, tb.light, tb.accent).fg, 0.08));
             }
         }
         painter.extend(scene.shapes.clone());
@@ -1279,9 +1279,10 @@ impl App {
             .with_inner_size(size)
             .with_visible(self.float_hwnd != 0);
         let m3 = self.m3.clone();
-        let opacity = self.cfg.floating.opacity / 100.0;
         let open = self.card.as_ref().filter(|c| matches!(c.origin, Origin::Floating(_))).map(|c| c.kind);
-        let fg = theme::taskbar_fg(own.light);
+        // подложка и текст — по теме; прозрачность не ниже читаемой
+        let pal = theme::Capsule::floating(&self.m3, self.cfg.floating.opacity / 100.0);
+        let fg = pal.fg;
         let mut pressed = false;
         let mut released = false;
         // отпускание после перетаскивания — не щелчок по блоку
@@ -1296,8 +1297,8 @@ impl App {
             let mut p = ui.painter().clone();
             p.set_opacity(fade);
             p.add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: egui::Color32::from_black_alpha(80) }.as_shape(pill, r));
-            p.rect_filled(pill, r, alpha(m3.surface_container_high, opacity));
-            p.rect_stroke(pill, r, egui::Stroke::new(1.0, alpha(m3.outline_variant, 0.6 * opacity)), egui::StrokeKind::Inside);
+            p.rect_filled(pill, r, alpha(pal.bg, pal.opacity));
+            p.rect_stroke(pill, r, egui::Stroke::new(1.0, alpha(pal.border, pal.opacity)), egui::StrokeKind::Inside);
             let shift = egui::vec2(M, M);
             let hover = ui.ctx().input(|i| i.pointer.hover_pos());
             for (zone, id) in &scene.zones {
@@ -1376,7 +1377,7 @@ impl App {
             tx
         }
         Self {
-            m3: M3::build(&cfg.theme.seed, true),
+            m3: M3::themed(&cfg.theme, theme::dark_mode(&cfg.theme, false)),
             m3_key: String::new(),
             fonts_family: cfg.taskbar.font.clone(),
             saved: cfg.clone(),

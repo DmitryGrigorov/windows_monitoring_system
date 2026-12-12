@@ -99,11 +99,37 @@ impl Default for Thresholds {
 pub struct Theme {
     /// Seed-цвет Material You.
     pub seed: String,
+    /// `auto` (как панель задач Windows), `dark`, `light`.
+    pub mode: String,
+    /// Палитра: `material` (из seed-цвета), `graphite` (нейтральные серые, акцент из seed), `contrast`
+    /// (высокий контраст), `custom` (свои цвета — `custom`).
+    pub palette: String,
+    pub custom: CustomPalette,
+    /// Цвет текста капсулы в панели задач: пусто — как часы панели задач, иначе `#RRGGBB`.
+    pub capsule_text: String,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self { seed: "#3F51B5".into() }
+        Self { seed: "#3F51B5".into(), mode: "auto".into(), palette: "material".into(), custom: CustomPalette::default(), capsule_text: String::new() }
+    }
+}
+
+/// Своя палитра: пять цветов, остальное (поверхности, контейнеры) выводится из них.
+/// Контраст подправляется сам (`theme::M3::enforce`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomPalette {
+    pub background: String,
+    pub text: String,
+    pub muted: String,
+    pub border: String,
+    pub accent: String,
+}
+
+impl Default for CustomPalette {
+    fn default() -> Self {
+        Self { background: "#16181D".into(), text: "#E6E8EE".into(), muted: "#A9B0BE".into(), border: "#3A3F4B".into(), accent: "#7AA2F7".into() }
     }
 }
 

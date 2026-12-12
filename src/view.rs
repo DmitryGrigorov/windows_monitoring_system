@@ -12,7 +12,7 @@ use crate::format as fmt;
 use crate::i18n::t;
 use crate::metrics::model::Metrics;
 use crate::taskbar::TaskbarState;
-use crate::theme::{alpha, taskbar_fg, M3};
+use crate::theme::{alpha, ensure_contrast, Capsule, M3};
 use egui::epaint::{PathShape, PathStroke};
 use egui::{pos2, vec2, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Shape, Vec2};
 use std::sync::Arc;
@@ -117,6 +117,8 @@ struct Ctx<'a> {
     /// Базовый размер шрифта (1em).
     em: f32,
     fg: Color32,
+    /// Цвета капсулы по теме: фон и уровни текста с проверенным контрастом.
+    pal: Capsule,
 }
 
 impl Ctx<'_> {
@@ -133,6 +135,8 @@ impl Ctx<'_> {
     /// Текст с зарезервированной шириной `min_ch` (в цифрах), при `right` прижат вправо.
     fn text(&self, text: &str, size: f32, weight: u32, color: Color32, min_ch: f32, right: bool) -> Item {
         let g = self.galley(text, size, weight);
+        // любой непрозрачный текст капсулы читается на её фоне (предупреждения, акцент Pomodoro)
+        let color = if color.a() == 255 { ensure_contrast(color, self.pal.bg, 4.5) } else { color };
         let w = g.size().x.max(min_ch * self.ch(size, weight));
         let dx = if right { w - g.size().x } else { 0.0 };
         let h = g.size().y;
@@ -173,7 +177,7 @@ impl Ctx<'_> {
 
     /// Подпись блока («CPU»): мелкая, полужирная, приглушённая — обычный текст, не плашка.
     fn label(&self, text: &str) -> Item {
-        self.text(text, self.em * 0.78, 700, alpha(self.fg, 0.7), 0.0, false)
+        self.text(text, self.em * 0.78, 700, self.pal.label, 0.0, false)
     }
 
     fn top(&self, items: Vec<Item>) -> Line {
@@ -251,7 +255,7 @@ fn temp_color(cfg: &AppConfig, m3: &M3, c: Option<f32>, normal: Color32) -> Colo
 fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
     let (cfg, m, m3) = (i.cfg, i.metrics, i.m3);
     let (ts, bs) = (c.top_size(), c.bottom_size());
-    let dim = alpha(c.fg, 0.8);
+    let dim = c.pal.dim;
     let pct = |v: Option<f32>| v.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "—".into());
     // Температура и мощность CPU есть только с AIDA64 или LibreHardwareMonitor: без источника
     // подписи скрыты. До первого замера считаем, что источник есть, — чтобы блок не прыгал.
@@ -365,8 +369,8 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                     (_, Some(m)) => (parts(Some(m.disk.read_bps)), parts(Some(m.disk.write_bps))),
                     _ => (parts(None), parts(None)),
                 };
-                let unit = |s: &str| c.text(s, c.em * 0.74, 400, alpha(c.fg, 0.6), 0.0, false);
-                let mark = |s: &str| c.text(s, bs, 400, alpha(c.fg, 0.7), 0.0, false);
+                let unit = |s: &str| c.text(s, c.em * 0.74, 400, c.pal.quiet, 0.0, false);
+                let mark = |s: &str| c.text(s, bs, 400, c.pal.label, 0.0, false);
                 // строки столбика: «↓ 406» и под ним «Б/с» (`rows` делит тройку на две строки)
                 return Some(Cell {
                     top: c.top(vec![mark(la), c.text(&a.0, ts, 600, c.fg, 0.0, false), unit(&a.1)]),
@@ -375,7 +379,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                     spread: false,
                 });
             }
-            let mark = |s: &str, size: f32| if id == SensorId::Net { c.text(s, size, 400, alpha(c.fg, 0.7), 1.0, false) } else { c.text(s, c.em * 0.78, 700, alpha(c.fg, 0.7), 1.2, false) };
+            let mark = |s: &str, size: f32| if id == SensorId::Net { c.text(s, size, 400, c.pal.label, 1.0, false) } else { c.text(s, c.em * 0.78, 700, c.pal.label, 1.2, false) };
             // место под самую длинную скорость из трёх значащих цифр («99.9 МБ/с», «999 КБ/с»)
             let widest = fmt::speed_short_widest();
             let reserve = |size: f32, weight: u32| widest.iter().map(|w| c.chars(w, size, weight)).fold(0.0, f32::max);
@@ -424,7 +428,7 @@ fn pomo_ring(p: &Pomo, color: Color32, fg: Color32) -> Item {
 fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
     let p = i.pomo;
     let color = if p.is_break { i.m3.tertiary } else { i.m3.primary };
-    let text_color = if !p.idle && p.running { color } else { alpha(c.fg, 0.7) };
+    let text_color = if !p.idle && p.running { color } else { c.pal.label };
     let items = vec![pomo_ring(p, color, c.fg), c.text(&p.text, c.top_size(), 600, text_color, 5.0, false)];
     Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
 }
@@ -456,8 +460,8 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     } else {
         5.0
     };
-    let quiet = alpha(c.fg, 0.6);
-    let dim = alpha(c.fg, 0.8);
+    let quiet = c.pal.quiet;
+    let dim = c.pal.dim;
     let tag_size = c.em * 0.72;
     if one_line {
         let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&tag, tag_size, 600, quiet, tag_ch(c, i, tag_size), false)];
@@ -509,7 +513,7 @@ fn time_corner(c: &Ctx, i: &Input) -> (Cell, Corner) {
     let below = (cell.top.height - time_h) / 2.0 + c.ink(&time, ts, 600).0;
     let tag = zone_tag(i);
     let tag_size = c.em * 0.72;
-    let quiet = alpha(c.fg, 0.6);
+    let quiet = c.pal.quiet;
     let item = c.text(&tag, tag_size, 600, quiet, 0.0, false);
     (cell, Corner { item, ink: c.ink(&tag, tag_size, 600), below })
 }
@@ -536,7 +540,8 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
 
 fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
     let tb = &i.cfg.taskbar;
-    let c = Ctx { egui: ctx, em: tb.font_size.clamp(9.0, 20.0), fg: taskbar_fg(i.tb.light) };
+    let pal = if i.floating { Capsule::floating(i.m3, i.cfg.floating.opacity / 100.0) } else { Capsule::taskbar(&i.cfg.theme, i.tb.light, i.tb.accent) };
+    let c = Ctx { egui: ctx, em: tb.font_size.clamp(9.0, 20.0), fg: pal.fg, pal };
     let thickness = i.tb.thickness.max(24.0);
     // Узкая панель задач («мелкие значки»): блоки в одну строку.
     let one_line = thickness < 36.0 && !i.vertical;

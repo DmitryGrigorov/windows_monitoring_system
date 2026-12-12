@@ -1,7 +1,12 @@
 //! Цвета: капсула следует теме панели задач Windows, акцент — Material You (M3) из seed-цвета
 //! (`DynamicScheme` с вариантом TonalSpot); окно настроек получает стиль egui в духе M3.
+//!
+//! Темы оформления (`config::Theme`): режим (авто / тёмная / светлая), палитра (Material You, графит,
+//! контрастная, своя) и свой цвет текста капсулы. Любая палитра проходит `M3::enforce`, а цвета капсул —
+//! `Capsule`: контраст текста к фону не ниже 4,5 : 1 (WCAG AA), основного текста — 7 : 1.
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 use material_colors::color::Rgb;
+use crate::config::Theme;
 use material_colors::dynamic_color::{DynamicScheme, MaterialDynamicColors as C, Variant};
 use std::str::FromStr;
 
@@ -43,8 +48,12 @@ const fn hex(v: u32) -> Color32 {
 
 impl M3 {
     pub fn build(seed: &str, dark: bool) -> Self {
+        Self::variant(seed, dark, Variant::TonalSpot)
+    }
+
+    fn variant(seed: &str, dark: bool, variant: Variant) -> Self {
         let seed = Rgb::from_str(seed).unwrap_or_else(|_| Rgb::new(0x3F, 0x51, 0xB5));
-        let s = DynamicScheme::by_variant(seed, &Variant::TonalSpot, dark, None);
+        let s = DynamicScheme::by_variant(seed, &variant, dark, None);
         let g = |col| c(s.get_rgb(col));
         let pick = |d: u32, l: u32| hex(if dark { d } else { l });
         Self {
@@ -71,6 +80,192 @@ impl M3 {
             io: pick(0x6DD5E8, 0x00838F),
             low: pick(0x8AB4F8, 0x1A57C9),
         }
+    }
+
+    /// Палитра по теме оформления. `dark` — режим, уже выбранный с учётом «Авто»; у своей палитры
+    /// режим задаёт её фон.
+    pub fn themed(t: &Theme, dark: bool) -> Self {
+        let mut m = match t.palette.as_str() {
+            "graphite" => {
+                // поверхности и текст — нейтральные серые, акцент — из seed-цвета
+                let mut m = Self::build(&t.seed, dark);
+                let g = Self::variant(&t.seed, dark, Variant::Monochrome);
+                m.surface = g.surface;
+                m.surface_container_low = g.surface_container_low;
+                m.surface_container = g.surface_container;
+                m.surface_container_high = g.surface_container_high;
+                m.surface_container_highest = g.surface_container_highest;
+                m.on_surface = g.on_surface;
+                m.on_surface_variant = g.on_surface_variant;
+                m.outline = g.outline;
+                m.outline_variant = g.outline_variant;
+                m.secondary_container = g.secondary_container;
+                m.on_secondary_container = g.on_secondary_container;
+                m
+            }
+            "contrast" => {
+                let mut m = Self::build(&t.seed, dark);
+                let (bg, fg) = if dark { (Color32::BLACK, Color32::WHITE) } else { (Color32::WHITE, Color32::BLACK) };
+                m.surface = bg;
+                m.surface_container_low = mix(bg, fg, 0.04);
+                m.surface_container = mix(bg, fg, 0.07);
+                m.surface_container_high = mix(bg, fg, 0.10);
+                m.surface_container_highest = mix(bg, fg, 0.14);
+                m.on_surface = fg;
+                m.on_surface_variant = mix(fg, bg, 0.12);
+                m.outline = mix(fg, bg, 0.2);
+                m.outline_variant = mix(fg, bg, 0.45);
+                m.secondary_container = mix(bg, m.primary, 0.35);
+                m.on_secondary_container = fg;
+                m
+            }
+            "custom" => Self::custom(t),
+            _ => Self::build(&t.seed, dark),
+        };
+        m.enforce();
+        m
+    }
+
+    /// Своя палитра из пяти цветов; негодный HEX — как в палитре по умолчанию.
+    fn custom(t: &Theme) -> Self {
+        let d = crate::config::CustomPalette::default();
+        let c = &t.custom;
+        let bg = parse_hex(&c.background).unwrap_or_else(|| parse_hex(&d.background).unwrap());
+        let dark = luminance(bg) < 0.25;
+        let mut m = Self::build(&t.seed, dark);
+        let fg = parse_hex(&c.text).unwrap_or(m.on_surface);
+        let accent = parse_hex(&c.accent).unwrap_or(m.primary);
+        m.surface = bg;
+        m.surface_container_low = mix(bg, fg, 0.03);
+        m.surface_container = mix(bg, fg, 0.06);
+        m.surface_container_high = mix(bg, fg, 0.09);
+        m.surface_container_highest = mix(bg, fg, 0.13);
+        m.on_surface = fg;
+        m.on_surface_variant = parse_hex(&c.muted).unwrap_or(mix(fg, bg, 0.3));
+        m.outline_variant = parse_hex(&c.border).unwrap_or(mix(bg, fg, 0.25));
+        m.outline = mix(m.on_surface_variant, bg, 0.25);
+        m.primary = accent;
+        m.on_primary = if contrast(Color32::WHITE, accent) >= contrast(Color32::BLACK, accent) { Color32::WHITE } else { Color32::BLACK };
+        m.tertiary = mix(accent, fg, 0.35);
+        m.secondary_container = mix(bg, accent, 0.28);
+        m.on_secondary_container = fg;
+        m
+    }
+
+    /// Минимальный контраст ролей к поверхностям, на которых они рисуются: текст — 7 : 1, подписи,
+    /// акцент и цвета состояний — 4,5 : 1, контуры элементов управления — 3 : 1.
+    pub fn enforce(&mut self) {
+        let surfaces = [self.surface, self.surface_container_high, self.surface_container_highest];
+        let fix = |c: Color32, min: f32| surfaces.iter().fold(c, |c, bg| ensure_contrast(c, *bg, min));
+        self.on_surface = fix(self.on_surface, 7.0);
+        self.on_surface_variant = fix(self.on_surface_variant, 4.5);
+        self.primary = fix(self.primary, 4.5);
+        self.tertiary = fix(self.tertiary, 4.5);
+        self.outline = fix(self.outline, 3.0);
+        self.outline_variant = ensure_contrast(self.outline_variant, self.surface_container_high, 1.6);
+        for c in [&mut self.good, &mut self.warn, &mut self.bad] {
+            *c = fix(*c, 4.5);
+        }
+        self.on_primary = ensure_contrast(self.on_primary, self.primary, 4.5);
+        self.on_secondary_container = ensure_contrast(self.on_secondary_container, self.secondary_container, 4.5);
+    }
+}
+
+/// Тёмная ли палитра для режима темы: «Авто» — как панель задач Windows.
+pub fn dark_mode(t: &Theme, taskbar_light: bool) -> bool {
+    match t.mode.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => !taskbar_light,
+    }
+}
+
+pub fn parse_hex(s: &str) -> Option<Color32> {
+    let s = s.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    (s.len() == 6).then(|| Color32::from_hex(&format!("#{s}")).ok()).flatten()
+}
+
+pub fn to_hex(c: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+/// Относительная яркость sRGB по WCAG 2.x.
+pub fn luminance(c: Color32) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+}
+
+/// Контраст двух непрозрачных цветов (1 … 21).
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Смесь цветов: `k` = 0 — `a`, 1 — `b` (непрозрачный результат).
+pub fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
+    let k = k.clamp(0.0, 1.0);
+    let ch = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
+    Color32::from_rgb(ch(a.r(), b.r()), ch(a.g(), b.g()), ch(a.b(), b.b()))
+}
+
+/// Цвет `fg`, сдвинутый к белому или чёрному (куда контраст выше) настолько, чтобы контраст к `bg`
+/// был не меньше `min`. Уже достаточный цвет не меняется — оттенок палитры сохраняется.
+pub fn ensure_contrast(fg: Color32, bg: Color32, min: f32) -> Color32 {
+    if contrast(fg, bg) >= min {
+        return fg;
+    }
+    let target = if contrast(Color32::WHITE, bg) >= contrast(Color32::BLACK, bg) { Color32::WHITE } else { Color32::BLACK };
+    (1..=40).map(|i| mix(fg, target, i as f32 / 40.0)).find(|c| contrast(*c, bg) >= min).unwrap_or(target)
+}
+
+/// Цвета капсулы: фон и четыре уровня текста — все читаются на фоне.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capsule {
+    pub bg: Color32,
+    /// Числа и время — не меньше 7 : 1.
+    pub fg: Color32,
+    /// Дата, вторая строка блока.
+    pub dim: Color32,
+    /// Подписи блоков («CPU»).
+    pub label: Color32,
+    /// Тихий текст (тег пояса, единицы) — тоже не меньше 4,5 : 1.
+    pub quiet: Color32,
+    /// Обводка подложки (плавающая капсула).
+    pub border: Color32,
+    /// Непрозрачность подложки (плавающая капсула; в панели задач подложки нет — 1).
+    pub opacity: f32,
+}
+
+impl Capsule {
+    fn on(bg: Color32, fg: Color32, border: Color32, opacity: f32) -> Self {
+        let fg = ensure_contrast(fg, bg, 7.0);
+        let level = |k: f32, min: f32| ensure_contrast(mix(bg, fg, k), bg, min);
+        Self { bg, fg, dim: level(0.85, 5.5), label: level(0.75, 4.5), quiet: level(0.66, 4.5), border, opacity }
+    }
+
+    /// Капсула в панели задач: текст как у часов панели (или свой цвет), фон — цвет панели.
+    pub fn taskbar(t: &Theme, light: bool, accent: Option<[u8; 3]>) -> Self {
+        let bg = taskbar_backdrop(light, accent);
+        let fg = parse_hex(&t.capsule_text).unwrap_or_else(|| taskbar_fg(light));
+        Self::on(bg, fg, Color32::TRANSPARENT, 1.0)
+    }
+
+    /// Плавающая капсула: своя подложка по теме. Прозрачность не опускается ниже той, при которой
+    /// текст ещё читается на любом фоне под капсулой (белое окно, чёрное, серое).
+    pub fn floating(m: &M3, opacity: f32) -> Self {
+        let bg = m.surface_container;
+        let fg = ensure_contrast(m.on_surface, bg, 7.0);
+        let border = ensure_contrast(m.outline_variant, bg, 1.8);
+        let legible = |a: f32| [Color32::WHITE, Color32::BLACK, Color32::from_gray(128)].iter().all(|under| contrast(fg, mix(*under, bg, a)) >= 4.5);
+        let mut a = opacity.clamp(0.0, 1.0);
+        while a < 1.0 && !legible(a) {
+            a = (a + 0.02).min(1.0);
+        }
+        Self::on(bg, fg, border, a)
     }
 }
 
@@ -196,6 +391,87 @@ mod tests {
             assert_eq!(s.visuals.dark_mode, dark);
             assert_eq!(s.visuals.hyperlink_color, m.primary);
             assert_eq!(s.spacing.interact_size.y, 30.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod theme_tests {
+    use super::*;
+    use crate::config::Theme;
+
+    fn theme(palette: &str, seed: &str) -> Theme {
+        Theme { palette: palette.into(), seed: seed.into(), ..Theme::default() }
+    }
+
+    #[test]
+    fn every_palette_keeps_contrast() {
+        for palette in ["material", "graphite", "contrast", "custom"] {
+            for seed in ["#3F51B5", "#FFB300", "#00FF00", "#C2185B"] {
+                for dark in [true, false] {
+                    let m = M3::themed(&theme(palette, seed), dark);
+                    for bg in [m.surface, m.surface_container_high, m.surface_container_highest] {
+                        assert!(contrast(m.on_surface, bg) >= 7.0, "{palette} {seed} {dark}: текст");
+                        for (name, c) in [("подписи", m.on_surface_variant), ("акцент", m.primary), ("предупреждение", m.warn), ("авария", m.bad)] {
+                            assert!(contrast(c, bg) >= 4.5, "{palette} {seed} {dark}: {name} {:.2}", contrast(c, bg));
+                        }
+                    }
+                    assert!(contrast(m.on_primary, m.primary) >= 4.5);
+                    assert!(contrast(m.on_secondary_container, m.secondary_container) >= 4.5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn modes_and_custom_palette() {
+        let mut t = Theme::default();
+        assert!(dark_mode(&t, false) && !dark_mode(&t, true));
+        t.mode = "light".into();
+        assert!(!dark_mode(&t, false));
+        t.mode = "dark".into();
+        assert!(dark_mode(&t, true));
+        // своя палитра: тёмная или светлая — по фону; плохой текст подтягивается до читаемого
+        t.palette = "custom".into();
+        t.custom.background = "#FAFAFA".into();
+        t.custom.text = "#DDDDDD".into();
+        let m = M3::themed(&t, true);
+        assert!(!m.dark && m.surface == Color32::from_rgb(0xFA, 0xFA, 0xFA));
+        assert!(contrast(m.on_surface, m.surface) >= 7.0);
+        t.custom.background = "не цвет".into();
+        assert!(M3::themed(&t, false).dark, "негодный фон — как по умолчанию (тёмный)");
+        assert_eq!(parse_hex("12abEF"), Some(Color32::from_rgb(0x12, 0xAB, 0xEF)));
+        assert_eq!(parse_hex("#12ab"), None);
+        assert_eq!(to_hex(Color32::from_rgb(1, 2, 255)), "#0102FF");
+        assert!((contrast(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn capsule_text_is_readable_everywhere() {
+        let mut t = Theme::default();
+        for light in [true, false] {
+            for accent in [None, Some([255, 200, 0]), Some([0, 60, 160]), Some([128, 128, 128])] {
+                for text in ["", "#808080", "#FFFF00"] {
+                    t.capsule_text = text.into();
+                    let c = Capsule::taskbar(&t, light, accent);
+                    // на серой панели 7 : 1 недостижимо — тогда лучший из возможных (чёрный или белый)
+                    let best = contrast(Color32::WHITE, c.bg).max(contrast(Color32::BLACK, c.bg));
+                    assert!(contrast(c.fg, c.bg) >= 7.0f32.min(best) - 0.01, "{light} {accent:?} {text}");
+                    for x in [c.dim, c.label, c.quiet] {
+                        assert!(contrast(x, c.bg) >= 4.5, "{light} {accent:?} {text}");
+                    }
+                }
+            }
+        }
+        // плавающая: прозрачность поднимается до читаемой на любом фоне, высокая — не трогается
+        for dark in [true, false] {
+            let m = M3::themed(&Theme::default(), dark);
+            let low = Capsule::floating(&m, 0.2);
+            assert!(low.opacity > 0.2);
+            for under in [Color32::WHITE, Color32::BLACK] {
+                assert!(contrast(low.fg, mix(under, low.bg, low.opacity)) >= 4.5);
+            }
+            assert_eq!(Capsule::floating(&m, 1.0).opacity, 1.0);
         }
     }
 }

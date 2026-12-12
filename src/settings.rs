@@ -41,6 +41,8 @@ mod ic {
     pub const SENSORS: char = '\u{E9D9}';
     pub const CALENDAR: char = '\u{E787}';
     pub const PALETTE: char = '\u{E790}';
+    /// «Тема» (Segoe Fluent: Personalize / контраст).
+    pub const THEME: char = '\u{E771}';
     pub const SETTINGS: char = '\u{E713}';
     pub const GHOST: char = '\u{E7B3}';
     pub const TUNE: char = '\u{E9E9}';
@@ -274,14 +276,15 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
     p.rect_filled(rect, CornerRadius::same(10), if m.dark { Color32::from_rgb(52, 60, 84) } else { Color32::from_rgb(178, 190, 214) });
     let x = rect.min.x + ((w - pill.x * cols - 32.0 * (cols - 1.0)) / 2.0).max(8.0);
     let r = crate::view::radius(pill);
-    let fg = theme::taskbar_fg(own.light);
+    let pal = theme::Capsule::floating(m, f.opacity / 100.0);
+    let fg = pal.fg;
     let base = p.clone();
     let draw = |left: f32, top: f32, opacity: f32| {
         let mut p = p.clone();
         p.set_opacity(opacity);
         let rect = egui::Rect::from_min_size(pos2(left, top), pill);
-        p.rect_filled(rect, r, alpha(m.surface_container_high, f.opacity / 100.0));
-        p.rect_stroke(rect, r, Stroke::new(1.0, alpha(m.outline_variant, 0.6 * f.opacity / 100.0)), egui::StrokeKind::Inside);
+        p.rect_filled(rect, r, alpha(pal.bg, pal.opacity));
+        p.rect_stroke(rect, r, Stroke::new(1.0, alpha(pal.border, pal.opacity)), egui::StrokeKind::Inside);
         let at = egui::emath::TSTransform::new(vec2(left, top), k);
         p.extend(scene.shapes.iter().cloned().map(|mut s| {
             s.transform(at);
@@ -887,8 +890,89 @@ fn calendar_page(ui: &mut Ui, app: &mut App, m: &M3) {
     });
 }
 
+/// Строка с цветом: поле HEX и образец, по щелчку — палитра egui. Негодный HEX показывается `fallback`.
+fn color_row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, value: &mut String, fallback: Color32) {
+    row(ui, m, label, hint, |ui| {
+        let r = ui.add(egui::TextEdit::singleline(value).desired_width(84.0));
+        labelled(ui, r);
+        let mut c = theme::parse_hex(value).unwrap_or(fallback);
+        ui.spacing_mut().interact_size = vec2(46.0, 30.0);
+        let b = egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque);
+        if labelled(ui, b).changed() {
+            *value = theme::to_hex(c);
+        }
+    });
+}
+
+/// Тема оформления: режим, палитра, свои цвета и проверка контраста.
+fn theme_section(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::THEME, "Тема оформления", Some("Окна, карточки и плавающая капсула. Контраст текста подстраивается сам — не ниже 4,5 : 1"), |ui| {
+        let th = &mut app.cfg.theme;
+        let custom = th.palette == "custom";
+        let hint = if custom { "У своей палитры тёмная она или светлая, решает цвет фона" } else { "Авто — как панель задач Windows" };
+        row(ui, m, "Режим", Some(hint), |ui| {
+            ui.add_enabled_ui(!custom, |ui| {
+                seg(ui, m, &mut th.mode, &str_items(&[("auto", "Авто"), ("dark", "Тёмная"), ("light", "Светлая")]));
+            });
+        });
+        row(ui, m, "Палитра", None, |ui| {
+            seg(ui, m, &mut th.palette, &str_items(&[("material", "Material You"), ("graphite", "Графит"), ("contrast", "Контрастная"), ("custom", "Своя")]));
+        });
+        if custom {
+            let c = &mut th.custom;
+            color_row(ui, m, "Фон", None, &mut c.background, m.surface);
+            color_row(ui, m, "Текст", None, &mut c.text, m.on_surface);
+            color_row(ui, m, "Подписи", Some("Пояснения, второстепенный текст"), &mut c.muted, m.on_surface_variant);
+            color_row(ui, m, "Границы", None, &mut c.border, m.outline_variant);
+            color_row(ui, m, "Акцент", Some("Кнопки, выбранное, графики"), &mut c.accent, m.primary);
+            if ui.button(t("Сбросить свои цвета")).clicked() {
+                *c = crate::config::CustomPalette::default();
+            }
+        }
+        // образцы ролей и итоговый контраст — видно, что получится
+        ui.horizontal_wrapped(|ui| {
+            for c in [m.surface, m.surface_container_high, m.on_surface, m.on_surface_variant, m.outline_variant, m.primary, m.tertiary, m.good, m.warn, m.bad] {
+                let (r, _) = ui.allocate_exact_size(vec2(34.0, 22.0), Sense::hover());
+                ui.painter().rect(r, CornerRadius::same(6), c, Stroke::new(1.0, m.outline_variant), egui::StrokeKind::Inside);
+            }
+        });
+        let bg = m.surface_container_high;
+        let ratio = |c| theme::contrast(c, bg);
+        ui.label(RichText::new(format!("{}: {} {:.1} : 1 · {} {:.1} : 1 · {} {:.1} : 1", t("Контраст"), t("текст"), ratio(m.on_surface), t("подписи"), ratio(m.on_surface_variant), t("акцент"), ratio(m.primary))).size(12.5).color(m.on_surface_variant));
+    });
+}
+
+/// Цвета капсул: текст в панели задач и подложка плавающей.
+fn capsule_colors(ui: &mut Ui, app: &mut App, m: &M3) {
+    section(ui, m, ic::TASKBAR, "Цвета капсул", Some("Текст всегда подстраивается под фон, чтобы читаться"), |ui| {
+        let tb = crate::taskbar::state();
+        let th = &mut app.cfg.theme;
+        let mut own = if th.capsule_text.is_empty() { "auto".to_string() } else { "custom".to_string() };
+        row(ui, m, "Текст капсулы в панели задач", Some("Авто — как часы панели задач"), |ui| {
+            if seg(ui, m, &mut own, &str_items(&[("auto", "Авто"), ("custom", "Свой")])) {
+                th.capsule_text = if own == "custom" { theme::to_hex(theme::taskbar_fg(tb.light)) } else { String::new() };
+            }
+        });
+        if !th.capsule_text.is_empty() {
+            let fallback = theme::taskbar_fg(tb.light);
+            color_row(ui, m, "Цвет текста", None, &mut th.capsule_text, fallback);
+        }
+        let pal = theme::Capsule::floating(m, app.cfg.floating.opacity / 100.0);
+        let pct = (pal.opacity * 100.0).round();
+        let note = if pal.opacity > app.cfg.floating.opacity / 100.0 + 0.005 {
+            format!("{} {pct} %", t("Подложка плавающей капсулы — из темы. Прозрачность поднята до читаемой:"))
+        } else {
+            t("Подложка плавающей капсулы — из темы, прозрачность — в разделе «Поверх окон»")
+        };
+        ui.label(RichText::new(note).size(12.5).color(m.on_surface_variant));
+    });
+}
+
 fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::PALETTE, "Цвет Material You", Some("Из одного цвета строится вся палитра карточек, монитора и планировщика. Текст капсулы в панели задач следует теме Windows"), |ui| {
+    live_preview(ui, app, m);
+    theme_section(ui, app, m);
+    capsule_colors(ui, app, m);
+    section(ui, m, ic::PALETTE, "Цвет Material You", Some("Акцент всех палитр; у палитры Material You из него строятся и поверхности"), |ui| {
         ui.horizontal(|ui| {
             for (name, hex) in SEEDS {
                 let color = Color32::from_hex(hex).unwrap_or(m.primary);
@@ -912,13 +996,6 @@ fn look_page(ui: &mut Ui, app: &mut App, m: &M3) {
             ui.spacing_mut().interact_size = vec2(46.0, 30.0);
             if egui::widgets::color_picker::color_edit_button_srgba(ui, &mut c, egui::widgets::color_picker::Alpha::Opaque).changed() {
                 app.cfg.theme.seed = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
-            }
-        });
-        // образцы ролей — видно, что получится
-        ui.horizontal(|ui| {
-            for c in [m.primary, m.tertiary, m.secondary_container, m.surface_container_high, m.good, m.warn, m.bad] {
-                let (r, _) = ui.allocate_exact_size(vec2(46.0, 22.0), Sense::hover());
-                ui.painter().rect_filled(r, CornerRadius::same(6), c);
             }
         });
     });

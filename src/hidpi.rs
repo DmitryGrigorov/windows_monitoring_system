@@ -203,3 +203,62 @@ fn floating_capsule_stays_on_a_smaller_screen() {
     // мониторов не знаем — место как есть
     assert_eq!(crate::app::keep_on_screen(egui::pos2(2300.0, 16.0), size, m, &[]), egui::pos2(2300.0, 16.0));
 }
+
+/// Темы оформления: каждая палитра в светлом и тёмном режиме (на светлой и тёмной панели задач) — без
+/// наездов и обрезанных подписей. `MHUD_THEME_SHOTS=<папка>` — ещё и PNG окон.
+#[test]
+fn every_theme_lays_out() {
+    let _l = crate::i18n::lock_lang("ru");
+    let _t = crate::taskbar::test_hooks::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let m = testkit::metrics();
+    let area = egui::vec2(1280.0, 800.0);
+    let mut report = vec![];
+    type Show = fn(&egui::Context, &mut App, &mut bool);
+    let pages: [(&str, &str, Show); 5] = [
+        ("settings", "look", crate::settings::show),
+        ("settings", "floating", crate::settings::show),
+        ("planner", "calendar", crate::planner::show),
+        ("monitor", "cpu", crate::monitor::show),
+        ("monitor", "ram", crate::monitor::show),
+    ];
+    for palette in ["material", "graphite", "contrast", "custom"] {
+        for light in [true, false] {
+            crate::taskbar::test_hooks::set_state(crate::taskbar::TaskbarState { light, thickness: 48.0, ..Default::default() });
+            for (window, tab, show) in pages {
+                // свою палитру хватит снять один раз — её режим задаёт фон
+                if palette == "custom" && light {
+                    continue;
+                }
+                let mut app = testkit::app();
+                app.cfg.theme.palette = palette.into();
+                app.cfg.theme.mode = if light { "light" } else { "dark" }.into();
+                app.cfg.floating.enabled = true;
+                app.cfg.floating.opacity = 60.0;
+                match window {
+                    "settings" => app.settings_tab = tab.into(),
+                    "monitor" => app.cfg.monitor.tab = tab.into(),
+                    _ => app.cfg.planner_tab = tab.into(),
+                }
+                app.m3 = crate::theme::M3::themed(&app.cfg.theme, crate::theme::dark_mode(&app.cfg.theme, light));
+                app.set_metrics(Some(m.clone()), testkit::history(&m, 120));
+                let mut h = harness(app, area, 1.0, move |ui, app| {
+                    crate::theme::apply_settings_style(ui.ctx(), &app.m3);
+                    let mut open = true;
+                    show(ui.ctx(), app, &mut open);
+                });
+                let case = format!("{palette} {} {window}/{tab}", if light { "light" } else { "dark" });
+                for p in problems(&h, area) {
+                    report.push(format!("{case}: {p}"));
+                }
+                if let Ok(dir) = std::env::var("MHUD_THEME_SHOTS") {
+                    if let Ok(img) = h.render() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        img.save(std::path::Path::new(&dir).join(format!("{}.png", case.replace([' ', '/'], "-")))).unwrap();
+                    }
+                }
+            }
+        }
+    }
+    crate::taskbar::test_hooks::set_state(crate::taskbar::TaskbarState::default());
+    assert!(report.is_empty(), "{} ошибок:\n{}", report.len(), report.join("\n"));
+}
