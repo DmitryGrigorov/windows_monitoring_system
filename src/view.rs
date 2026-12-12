@@ -511,18 +511,19 @@ fn time_corner(c: &Ctx, i: &Input, tag_size: f32) -> (Cell, Corner) {
     let ts = c.em * 1.2;
     let time_h = c.galley(&time, ts, 600).size().y;
     let below = (cell.top.height - time_h) / 2.0 + c.ink(&time, ts, 600).0;
-    let tag = zone_tag(i);
-    // в углу тег должен читаться сразу (автор: «вообще не видно») — полужирный и почти как дата
-    let item = c.text(&tag, tag_size, 700, c.pal.dim, 0.0, false);
-    (cell, Corner { item, ink: c.ink(&tag, tag_size, 700), below })
+    // в углу места хватает на буквенный код пояса («МСК», «NYC», «UTC+2»; просил автор), без кода — смещение
+    let tag = if i.zone.code.is_empty() { zone_tag(i) } else { i.zone.code.clone() };
+    // мелкий и аккуратный (автор: «буквы меньше и аккуратнее»), но читаемый — цветом подписи блока
+    let item = c.text(&tag, tag_size, 600, c.pal.label, 0.0, false);
+    (cell, Corner { item, ink: c.ink(&tag, tag_size, 600), below })
 }
 
 /// Отступ тега от левого края блока.
 const CORNER_EDGE: f32 = 2.0;
 /// Отступ тега от верха капсулы.
-const CORNER_TOP: f32 = 1.0;
+const CORNER_TOP: f32 = 2.0;
 /// Размеры тега в углу (в em), от крупного к мелкому: берётся самый крупный, что помещается над цифрами.
-const CORNER_SIZES: [f32; 4] = [1.0, 0.9, 0.8, 0.72];
+const CORNER_SIZES: [f32; 3] = [0.75, 0.7, 0.65];
 
 pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     // На панели задач капсула не шире свободного места (`TaskbarState::room`): много значков по
@@ -560,7 +561,9 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
                 let fits = CORNER_SIZES.iter().map(|k| time_corner(&c, i, c.em * k)).find(|(cell, tag)| {
                     let height = cell.top.height + cell.bottom.as_ref().map_or(0.0, |b| b.height);
                     let digits_top = ((thickness - height) / 2.0).round() + tag.below;
-                    CORNER_TOP + (tag.ink.1 - tag.ink.0) + 1.0 <= digits_top
+                    // и по ширине не вылезает из блока времени
+                    let width = cell.top.width().max(cell.bottom.as_ref().map_or(0.0, |b| b.width())) + TIME_PAD * 2.0;
+                    CORNER_TOP + (tag.ink.1 - tag.ink.0) + 2.0 <= digits_top && CORNER_EDGE + tag.item.size.x <= width - CORNER_EDGE
                 });
                 if let Some((cell, tag)) = fits {
                     let (inner, lift) = (tag.item.draw, CORNER_TOP - tag.ink.0);
