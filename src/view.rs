@@ -140,6 +140,26 @@ impl Ctx<'_> {
         Item { size: vec2(w, h), ink, dx, draw: Box::new(move |p, out| out.push(Shape::galley_with_override_text_color(p + vec2(dx, 0.0), g.clone(), color))) }
     }
 
+    /// Верх и низ «чернил» текста (сами глифы, без межстрочных полей) от верха галереи.
+    fn ink(&self, text: &str, size: f32, weight: u32) -> (f32, f32) {
+        let g = self.galley(text, size, weight);
+        let (mut top, mut bottom) = (f32::MAX, f32::MIN);
+        for r in &g.rows {
+            for gl in &r.row.glyphs {
+                if gl.uv_rect.size.y > 0.0 {
+                    let y = r.pos.y + gl.pos.y + gl.uv_rect.offset.y;
+                    top = top.min(y);
+                    bottom = bottom.max(y + gl.uv_rect.size.y);
+                }
+            }
+        }
+        if top > bottom {
+            (0.0, g.size().y)
+        } else {
+            (top, bottom)
+        }
+    }
+
     /// Ширина образца в цифрах — резерв под самое длинное значение («100%»: знак % шире цифры).
     fn chars(&self, sample: &str, size: f32, weight: u32) -> f32 {
         self.galley(sample, size, weight).size().x / self.ch(size, weight)
@@ -467,6 +487,36 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     }
 }
 
+/// Тег пояса в левом верхнем углу блока времени (просил автор): над цифрами, у самого края.
+struct Corner {
+    item: Item,
+    /// Верх и низ чернил тега внутри его элемента.
+    ink: (f32, f32),
+    /// Верх чернил времени от верха ячейки — тег должен закончиться выше.
+    below: f32,
+}
+
+/// Блок времени без тега в строке и сам тег для угла (только в две строки и не в столбике).
+fn time_corner(c: &Ctx, i: &Input) -> (Cell, Corner) {
+    let tb = &i.cfg.taskbar;
+    let now = &i.zone.wall;
+    let time = fmt::time_text(now, tb.hour12, tb.show_seconds);
+    let mut cell = time_cell(c, i, false);
+    // убрать тег из строки времени
+    cell.top.items.truncate(1);
+    let ts = c.em * 1.2;
+    let time_h = c.galley(&time, ts, 600).size().y;
+    let below = (cell.top.height - time_h) / 2.0 + c.ink(&time, ts, 600).0;
+    let tag = zone_tag(i);
+    let tag_size = c.em * 0.72;
+    let quiet = alpha(c.fg, 0.6);
+    let item = c.text(&tag, tag_size, 600, quiet, 0.0, false);
+    (cell, Corner { item, ink: c.ink(&tag, tag_size, 600), below })
+}
+
+/// Отступ тега от края блока и зазор до цифр времени.
+const CORNER_EDGE: f32 = 2.0;
+
 pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     // На панели задач капсула не шире свободного места (`TaskbarState::room`): много значков по
     // центру — блоки убираются с конца ленты, время остаётся. Иначе капсула ложилась на значки.
@@ -493,8 +543,23 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
     let ch = c.ch(c.em, 400);
 
     let mut cells: Vec<(SensorId, Cell)> = vec![];
+    let mut corner: Option<Item> = None;
     for slot in tb.sensors.iter().filter(|s| s.shown(i.floating) && !skip.contains(&s.id)) {
         let cell = match slot.id {
+            SensorId::Time if !one_line && !i.vertical && !i.floating => {
+                // тег — в угол, если над цифрами хватает места; иначе остаётся справа от времени.
+                // У плавающей капсулы угол скруглён — там тег всегда справа.
+                let (cell, tag) = time_corner(&c, i);
+                let height = cell.top.height + cell.bottom.as_ref().map_or(0.0, |b| b.height);
+                let digits_top = ((thickness - height) / 2.0).round() + tag.below;
+                if CORNER_EDGE + (tag.ink.1 - tag.ink.0) + 1.0 <= digits_top {
+                    let (inner, lift) = (tag.item.draw, CORNER_EDGE - tag.ink.0);
+                    corner = Some(Item { size: tag.item.size, ink: tag.item.ink, dx: 0.0, draw: Box::new(move |p, out| inner(p + vec2(0.0, lift), out)) });
+                    Some(cell)
+                } else {
+                    Some(time_cell(&c, i, false))
+                }
+            }
             SensorId::Time => Some(time_cell(&c, i, one_line)),
             SensorId::Pomodoro => Some(pomo_cell(&c, i)),
             id => sensor_cell(&c, id, i),
@@ -547,6 +612,11 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
             (None, _) => cell.top.draw(origin, width, cell.spread, &mut shapes),
         }
         let zone = Rect::from_min_size(pos2(x, 0.0), vec2(width + pad * 2.0, thickness));
+        if id == SensorId::Time {
+            if let Some(tag) = corner.take() {
+                (tag.draw)(pos2(x + CORNER_EDGE, 0.0), &mut shapes);
+            }
+        }
         zones.push((zone, id));
         x = zone.max.x + if n + 1 < count { ROOT_GAP } else { 0.0 };
     }
