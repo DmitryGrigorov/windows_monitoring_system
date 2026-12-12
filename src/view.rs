@@ -433,17 +433,22 @@ fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
     Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
 }
 
-/// Мини-тег пояса у времени — смещение от UTC («+3», «−5», «+5:30»): тихий мелкий текст, не плашка.
-/// Раньше справа от времени стоял код («МСК»), и под ним, правее даты, оставалась пустота (заметил автор).
+/// Подпись пояса у времени: мелкий тихий текст у верха цифр, не плашка.
 fn zone_tag(i: &Input) -> String {
-    crate::zones::offset_tag(i.zone.offset_min)
+    zone_label(i, &i.zone.code, i.zone.offset_min)
+}
+
+/// Подпись пояса у времени: буквенный код («МСК», «NYC», «UTC+2»; просил автор), в узком столбике и у
+/// поясов без кода — смещение «+3».
+fn zone_label(i: &Input, code: &str, offset_min: i32) -> String {
+    if i.vertical || code.is_empty() { crate::zones::offset_tag(offset_min) } else { code.to_string() }
 }
 
 /// Резерв под тег в цифрах: самое широкое смещение среди поясов из списка часов (колесо мыши над
 /// временем листает только их) и текущего — блок не меняет ширину под курсором.
 fn tag_ch(c: &Ctx, i: &Input, size: f32) -> f32 {
     let now = chrono::Utc::now();
-    i.cfg.clocks.zones.iter().map(|z| crate::zones::offset_tag(crate::zones::at(z, now).offset_min)).chain([zone_tag(i)]).map(|s| c.chars(&s, size, 600)).fold(0.0, f32::max)
+    i.cfg.clocks.zones.iter().map(|z| crate::zones::at(z, now)).map(|z| zone_label(i, &z.code, z.offset_min)).chain([zone_tag(i)]).map(|s| c.chars(&s, size, 600)).fold(0.0, f32::max)
 }
 
 /// Блок времени: «09:43» с мини-тегом пояса «+3» у верхнего края цифр, под ним дата.
@@ -460,9 +465,10 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     } else {
         5.0
     };
-    let quiet = c.pal.quiet;
     let dim = c.pal.dim;
-    let tag_size = c.em * 0.72;
+    // мелко и аккуратно, цветом подписей блоков («CPU»): код не спорит с цифрами
+    let tag_size = c.em * 0.64;
+    let quiet = c.pal.label;
     if one_line {
         let mut items = vec![c.text(&time, c.em, 600, c.fg, time_ch, false), c.text(&tag, tag_size, 600, quiet, tag_ch(c, i, tag_size), false)];
         if tb.show_date {
@@ -474,56 +480,25 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     let time_item = c.text(&time, ts, 600, c.fg, time_ch, false);
     let mut small = c.text(&tag, tag_size, 600, quiet, tag_ch(c, i, tag_size), false);
     if !i.vertical {
-        // надстрочный: высота как у времени (строка ставит элементы по центру), текст — у верха цифр
-        let (inner, lift) = (small.draw, (ts - tag_size) * 0.2);
+        // надстрочный: высота как у времени (строка ставит оба по центру одинаково), верх букв — ровно
+        // на уровне верха цифр (по чернилам глифов)
+        let (inner, lift) = (small.draw, c.ink(&time, ts, 600).0 - c.ink(&tag, tag_size, 600).0);
         small.size.y = time_item.size.y;
         small.draw = Box::new(move |p, out| inner(p + vec2(0.0, lift), out));
     }
     let mut bottom = vec![];
     if tb.show_date {
-        bottom.push(c.text(&fmt::date_text(now, tb.show_seconds || i.vertical), c.em * 0.92, 400, dim, 0.0, false));
+        bottom.push(c.text(&fmt::date_text(now, tb.show_seconds || i.vertical), c.bottom_size(), 400, dim, 0.0, false));
     }
+    // строки — той же высоты, что у датчиков (`Ctx::top` / `Ctx::bottom`): дата стоит на одной линии с
+    // «58°» и «5.3 ГБ», а крупные цифры времени — на одной высоте с процентами
     Cell {
-        top: Line { items: vec![time_item, small], gap: 3.0, height: ts * LINE_K },
-        bottom: (!bottom.is_empty()).then(|| Line { items: bottom, gap: 6.0, height: c.em * 0.92 * LINE_K }),
+        top: Line { items: vec![time_item, small], gap: 3.0, height: c.em * 1.08 * LINE_K },
+        bottom: (!bottom.is_empty()).then(|| Line { items: bottom, gap: 6.0, height: c.em * 0.9 * LINE_K }),
         min_w: 0.0,
         spread: false,
     }
 }
-
-/// Тег пояса в правом верхнем углу блока времени (просил автор): над цифрами, у самого края.
-struct Corner {
-    item: Item,
-    /// Верх и низ чернил тега внутри его элемента.
-    ink: (f32, f32),
-    /// Верх чернил времени от верха ячейки — тег должен закончиться выше.
-    below: f32,
-}
-
-/// Блок времени без тега в строке и сам тег для угла (только в две строки и не в столбике).
-fn time_corner(c: &Ctx, i: &Input, tag_size: f32) -> (Cell, Corner) {
-    let tb = &i.cfg.taskbar;
-    let now = &i.zone.wall;
-    let time = fmt::time_text(now, tb.hour12, tb.show_seconds);
-    let mut cell = time_cell(c, i, false);
-    // убрать тег из строки времени
-    cell.top.items.truncate(1);
-    let ts = c.em * 1.2;
-    let time_h = c.galley(&time, ts, 600).size().y;
-    let below = (cell.top.height - time_h) / 2.0 + c.ink(&time, ts, 600).0;
-    // в углу места хватает на буквенный код пояса («МСК», «NYC», «UTC+2»; просил автор), без кода — смещение
-    let tag = if i.zone.code.is_empty() { zone_tag(i) } else { i.zone.code.clone() };
-    // мелкий и аккуратный (автор: «буквы меньше и аккуратнее»), но читаемый — цветом подписи блока
-    let item = c.text(&tag, tag_size, 600, c.pal.label, 0.0, false);
-    (cell, Corner { item, ink: c.ink(&tag, tag_size, 600), below })
-}
-
-/// Отступ тега от правого края блока.
-const CORNER_EDGE: f32 = 2.0;
-/// Отступ тега от верха капсулы.
-const CORNER_TOP: f32 = 2.0;
-/// Размеры тега в углу (в em), от крупного к мелкому: берётся самый крупный, что помещается над цифрами.
-const CORNER_SIZES: [f32; 3] = [0.75, 0.7, 0.65];
 
 pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     // На панели задач капсула не шире свободного места (`TaskbarState::room`): много значков по
@@ -552,27 +527,8 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
     let ch = c.ch(c.em, 400);
 
     let mut cells: Vec<(SensorId, Cell)> = vec![];
-    let mut corner: Option<Item> = None;
     for slot in tb.sensors.iter().filter(|s| s.shown(i.floating) && !skip.contains(&s.id)) {
         let cell = match slot.id {
-            SensorId::Time if !one_line && !i.vertical && !i.floating => {
-                // тег — в угол, если над цифрами хватает места; иначе остаётся справа от времени.
-                // У плавающей капсулы угол скруглён — там тег всегда справа.
-                let fits = CORNER_SIZES.iter().map(|k| time_corner(&c, i, c.em * k)).find(|(cell, tag)| {
-                    let height = cell.top.height + cell.bottom.as_ref().map_or(0.0, |b| b.height);
-                    let digits_top = ((thickness - height) / 2.0).round() + tag.below;
-                    // и по ширине не вылезает из блока времени
-                    let width = cell.top.width().max(cell.bottom.as_ref().map_or(0.0, |b| b.width())) + TIME_PAD * 2.0;
-                    CORNER_TOP + (tag.ink.1 - tag.ink.0) + 2.0 <= digits_top && CORNER_EDGE + tag.item.size.x <= width - CORNER_EDGE
-                });
-                if let Some((cell, tag)) = fits {
-                    let (inner, lift) = (tag.item.draw, CORNER_TOP - tag.ink.0);
-                    corner = Some(Item { size: tag.item.size, ink: tag.item.ink, dx: 0.0, draw: Box::new(move |p, out| inner(p + vec2(0.0, lift), out)) });
-                    Some(cell)
-                } else {
-                    Some(time_cell(&c, i, false))
-                }
-            }
             SensorId::Time => Some(time_cell(&c, i, one_line)),
             SensorId::Pomodoro => Some(pomo_cell(&c, i)),
             id => sensor_cell(&c, id, i),
@@ -625,12 +581,6 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
             (None, _) => cell.top.draw(origin, width, cell.spread, &mut shapes),
         }
         let zone = Rect::from_min_size(pos2(x, 0.0), vec2(width + pad * 2.0, thickness));
-        if id == SensorId::Time {
-            if let Some(tag) = corner.take() {
-                // правый верхний угол блока (просил автор): текст прижат к правому краю
-                (tag.draw)(pos2(zone.max.x - CORNER_EDGE - tag.size.x, 0.0), &mut shapes);
-            }
-        }
         zones.push((zone, id));
         x = zone.max.x + if n + 1 < count { ROOT_GAP } else { 0.0 };
     }
@@ -917,7 +867,8 @@ mod tests {
         }
     }
 
-    /// Тег пояса мелкий: даже самое длинное смещение в списке часов почти не расширяет блок времени.
+    /// Код пояса мелкий: даже самый длинный код в списке часов («UTC+12» рядом с «МСК») расширяет блок
+    /// времени не больше чем на 16 точек.
     #[test]
     fn time_block_fits_the_codes_in_use() {
         let ctx = crate::fonts::test_context();
@@ -928,7 +879,7 @@ mod tests {
         let short = fx.scene(&ctx, None, false, false).size.x;
         fx.cfg.clocks.zones.push(crate::config::ClockZone { id: "z-p12".into(), time_zone: "Etc/GMT-12".into(), label: String::new() });
         let long = fx.scene(&ctx, None, false, false).size.x;
-        assert!(long >= short && long < short + 10.0, "{short} {long}");
+        assert!(long >= short && long < short + 16.0, "{short} {long}");
     }
 
     #[test]
