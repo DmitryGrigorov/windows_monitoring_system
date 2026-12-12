@@ -261,9 +261,13 @@ PawnIO без изменений: `AMDFamily17` и `IntelMSR` из
 ## Also inside: calendar, Pomodoro, world clocks
 
 The Planner section of the main window (double-click the clock or Pomodoro in the capsule, or pick it
-in the tray menu): a calendar (Year, Month and Week views) and tasks with reminders, Pomodoro (click the
-ring in the capsule to start / pause, the mouse wheel for ± minutes) and world clocks — the capsule
-shows the main zone, the mouse wheel on the clock switches it.
+in the tray menu): a calendar (Year, Month and Week views), meetings and tasks typed in one line
+("Call with @Anna tomorrow 3pm 45 min CET !high — agenda"), a day timeline you can click, drag and
+resize with the mouse, a task card for editing, a Kanban board, Outlook-style invites and `.ics`,
+recurring busy time (lunch, gym — every day, on weekdays, on chosen days every N weeks, monthly),
+Pomodoro (click the ring in the capsule to start / pause, the mouse wheel for ± minutes) and world
+clocks — the capsule shows the main zone's code in the corner of the time, the mouse wheel on the clock
+switches it.
 
 ![Planner: calendar](docs/planner-en.png)
 
@@ -273,12 +277,17 @@ shows the main zone, the mouse wheel on the clock switches it.
 
 - The Settings section of the main window: a side menu (capsules, mini apps, the app) and a live preview
   of both capsules.
+- Themes: Auto (follows the Windows taskbar), Dark or Light; Material You, Graphite, High contrast or
+  your own five colours. Contrast is kept automatically — main text at least 7 : 1, everything else at
+  least 4.5 : 1, in the capsules too.
 - A new-version notice (notification only, checks GitHub releases); tray icon and menu (also on
   right-click on the capsule), single instance, autostart, Russian / English.
 - If the app stops unexpectedly (for example when the graphics driver resets during a game), it
   restarts itself; `%APPDATA%\com.materialhud.native\log.txt` records why it stopped.
 
-![Settings](docs/settings-en.png)
+![Settings: appearance, dark theme](docs/settings-en.png)
+
+![Settings: appearance, light theme](docs/settings-light-en.png)
 
 ## Not ported yet
 

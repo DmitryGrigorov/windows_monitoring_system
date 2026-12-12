@@ -208,8 +208,9 @@ fn floating_capsule_stays_on_a_smaller_screen() {
 /// наездов и обрезанных подписей. `MHUD_THEME_SHOTS=<папка>` — ещё и PNG окон.
 #[test]
 fn every_theme_lays_out() {
-    let _l = crate::i18n::lock_lang("ru");
+    // порядок как у остальных тестов: сначала панель задач, потом язык — иначе взаимоблокировка
     let _t = crate::taskbar::test_hooks::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _l = crate::i18n::lock_lang("ru");
     let m = testkit::metrics();
     let area = egui::vec2(1280.0, 800.0);
     let mut report = vec![];
