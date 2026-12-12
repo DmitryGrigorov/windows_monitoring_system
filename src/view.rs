@@ -501,7 +501,7 @@ struct Corner {
 }
 
 /// Блок времени без тега в строке и сам тег для угла (только в две строки и не в столбике).
-fn time_corner(c: &Ctx, i: &Input) -> (Cell, Corner) {
+fn time_corner(c: &Ctx, i: &Input, tag_size: f32) -> (Cell, Corner) {
     let tb = &i.cfg.taskbar;
     let now = &i.zone.wall;
     let time = fmt::time_text(now, tb.hour12, tb.show_seconds);
@@ -512,14 +512,17 @@ fn time_corner(c: &Ctx, i: &Input) -> (Cell, Corner) {
     let time_h = c.galley(&time, ts, 600).size().y;
     let below = (cell.top.height - time_h) / 2.0 + c.ink(&time, ts, 600).0;
     let tag = zone_tag(i);
-    let tag_size = c.em * 0.72;
-    let quiet = c.pal.quiet;
-    let item = c.text(&tag, tag_size, 600, quiet, 0.0, false);
-    (cell, Corner { item, ink: c.ink(&tag, tag_size, 600), below })
+    // в углу тег должен читаться сразу (автор: «вообще не видно») — полужирный и почти как дата
+    let item = c.text(&tag, tag_size, 700, c.pal.dim, 0.0, false);
+    (cell, Corner { item, ink: c.ink(&tag, tag_size, 700), below })
 }
 
-/// Отступ тега от края блока и зазор до цифр времени.
+/// Отступ тега от левого края блока.
 const CORNER_EDGE: f32 = 2.0;
+/// Отступ тега от верха капсулы.
+const CORNER_TOP: f32 = 1.0;
+/// Размеры тега в углу (в em), от крупного к мелкому: берётся самый крупный, что помещается над цифрами.
+const CORNER_SIZES: [f32; 4] = [1.0, 0.9, 0.8, 0.72];
 
 pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     // На панели задач капсула не шире свободного места (`TaskbarState::room`): много значков по
@@ -554,11 +557,13 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
             SensorId::Time if !one_line && !i.vertical && !i.floating => {
                 // тег — в угол, если над цифрами хватает места; иначе остаётся справа от времени.
                 // У плавающей капсулы угол скруглён — там тег всегда справа.
-                let (cell, tag) = time_corner(&c, i);
-                let height = cell.top.height + cell.bottom.as_ref().map_or(0.0, |b| b.height);
-                let digits_top = ((thickness - height) / 2.0).round() + tag.below;
-                if CORNER_EDGE + (tag.ink.1 - tag.ink.0) + 1.0 <= digits_top {
-                    let (inner, lift) = (tag.item.draw, CORNER_EDGE - tag.ink.0);
+                let fits = CORNER_SIZES.iter().map(|k| time_corner(&c, i, c.em * k)).find(|(cell, tag)| {
+                    let height = cell.top.height + cell.bottom.as_ref().map_or(0.0, |b| b.height);
+                    let digits_top = ((thickness - height) / 2.0).round() + tag.below;
+                    CORNER_TOP + (tag.ink.1 - tag.ink.0) + 1.0 <= digits_top
+                });
+                if let Some((cell, tag)) = fits {
+                    let (inner, lift) = (tag.item.draw, CORNER_TOP - tag.ink.0);
                     corner = Some(Item { size: tag.item.size, ink: tag.item.ink, dx: 0.0, draw: Box::new(move |p, out| inner(p + vec2(0.0, lift), out)) });
                     Some(cell)
                 } else {
