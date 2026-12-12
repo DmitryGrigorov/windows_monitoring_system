@@ -491,7 +491,7 @@ fn time_cell(c: &Ctx, i: &Input, one_line: bool) -> Cell {
     }
 }
 
-/// Тег пояса в левом верхнем углу блока времени (просил автор): над цифрами, у самого края.
+/// Тег пояса в правом верхнем углу блока времени (просил автор): над цифрами, у самого края.
 struct Corner {
     item: Item,
     /// Верх и низ чернил тега внутри его элемента.
@@ -518,7 +518,7 @@ fn time_corner(c: &Ctx, i: &Input, tag_size: f32) -> (Cell, Corner) {
     (cell, Corner { item, ink: c.ink(&tag, tag_size, 600), below })
 }
 
-/// Отступ тега от левого края блока.
+/// Отступ тега от правого края блока.
 const CORNER_EDGE: f32 = 2.0;
 /// Отступ тега от верха капсулы.
 const CORNER_TOP: f32 = 2.0;
@@ -627,7 +627,8 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
         let zone = Rect::from_min_size(pos2(x, 0.0), vec2(width + pad * 2.0, thickness));
         if id == SensorId::Time {
             if let Some(tag) = corner.take() {
-                (tag.draw)(pos2(x + CORNER_EDGE, 0.0), &mut shapes);
+                // правый верхний угол блока (просил автор): текст прижат к правому краю
+                (tag.draw)(pos2(zone.max.x - CORNER_EDGE - tag.size.x, 0.0), &mut shapes);
             }
         }
         zones.push((zone, id));
