@@ -85,6 +85,12 @@ fn bold(text: impl Into<String>, size: f32) -> RichText {
 fn section(ui: &mut Ui, m: &M3, glyph: char, title: &str, subtitle: Option<&str>, add: impl FnOnce(&mut Ui)) {
     Frame::new().fill(m.surface_container_low).stroke(Stroke::new(1.0, m.outline_variant)).corner_radius(CornerRadius::same(16)).inner_margin(Margin::same(18)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // без заголовка — только содержимое (образцы капсул говорят сами за себя)
+        if title.is_empty() {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            add(ui);
+            return;
+        }
         ui.horizontal(|ui| {
             icon(ui, glyph, 20.0, m.primary);
             ui.add_space(4.0);
@@ -304,9 +310,9 @@ fn floating_preview(ui: &mut Ui, app: &App, m: &M3, with_ghost: bool) {
     }
 }
 
-/// Live Preview обеих капсул с подписями: в панели задач и плавающей (выключенная — подпись тусклая).
+/// Образцы обеих капсул с подписями: в панели задач и плавающей (выключенная — подпись тусклая).
 fn live_preview(ui: &mut Ui, app: &App, m: &M3) {
-    section(ui, m, ic::OPACITY, "Live Preview", Some("Так выглядят обе капсулы — с текущими данными"), |ui| {
+    section(ui, m, ic::OPACITY, "", None, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
         let label = |ui: &mut Ui, text: &str, on: bool| {
             let mut s = t(text);
@@ -335,7 +341,7 @@ fn taskbar_page(ui: &mut Ui, app: &mut App, m: &M3) {
         });
         slider_row(ui, m, "Отступ", None, &mut tb.offset, 0.0..=64.0, 1.0, " px", true);
     });
-    section(ui, m, ic::TUNE, "Разделители", Some("Тонкие линии между блоками капсулы"), |ui| {
+    section(ui, m, ic::TUNE, "Разделители", None, |ui| {
         switch_row(ui, m, "Линии между блоками", None, &mut tb.dividers);
         let on = tb.dividers;
         switch_row_if(ui, m, "И по внешним краям капсулы", None, &mut tb.edge_dividers, on);
@@ -345,7 +351,7 @@ fn taskbar_page(ui: &mut Ui, app: &mut App, m: &M3) {
 }
 
 fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::WINDOW, "Плавающая капсула", Some("Отдельная капсула с теми же блоками поверх всех окон"), |ui| {
+    section(ui, m, ic::WINDOW, "Плавающая капсула", None, |ui| {
         let f = &mut app.cfg.floating;
         switch_row(ui, m, "Капсула поверх всех окон", Some("То же — в меню значка в трее"), &mut f.enabled);
         switch_row_if(ui, m, "Поверх игр", Some("Не прятать капсулу, пока открыта полноэкранная игра или приложение"), &mut f.over_games, f.enabled);
@@ -362,11 +368,16 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
     });
     let on = app.cfg.floating.enabled;
     let hint = match (app.cfg.floating.ghost_on(), app.cfg.floating.vertical) {
-        (false, _) => "С текущими данными",
-        (true, false) => "С текущими данными; ниже — она же в тусклом состоянии призрака",
-        (true, true) => "С текущими данными; справа — она же в тусклом состоянии призрака",
+        (false, _) => None,
+        (true, false) => Some("Ниже — она же в состоянии призрака"),
+        (true, true) => Some("Справа — она же в состоянии призрака"),
     };
-    section(ui, m, ic::OPACITY, "Live Preview", Some(hint), |ui| floating_preview(ui, app, m, true));
+    section(ui, m, ic::OPACITY, "", None, |ui| {
+        if let Some(h) = hint {
+            caption(ui, m, h);
+        }
+        floating_preview(ui, app, m, true);
+    });
     section(ui, m, ic::OPACITY, "Вид", None, |ui| {
         let f = &mut app.cfg.floating;
         ui.add_enabled_ui(on, |ui| {
@@ -379,7 +390,7 @@ fn floating_page(ui: &mut Ui, app: &mut App, m: &M3) {
                 });
             }
         });
-        slider_row(ui, m, "Непрозрачность подложки", Some("Текст и графики остаются чёткими"), &mut f.opacity, 30.0..=100.0, 1.0, " %", on);
+        slider_row(ui, m, "Непрозрачность подложки", None, &mut f.opacity, 30.0..=100.0, 1.0, " %", on);
     });
     section(ui, m, ic::GHOST, "Призрак", Some("Капсула становится прозрачной и не мешает видеть то, что под ней"), |ui| {
         let f = &mut app.cfg.floating;
@@ -906,7 +917,7 @@ fn color_row(ui: &mut Ui, m: &M3, label: &str, hint: Option<&str>, value: &mut S
 
 /// Тема оформления: режим, палитра, свои цвета и проверка контраста.
 fn theme_section(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::THEME, "Тема оформления", Some("Окна, карточки и плавающая капсула. Контраст текста подстраивается сам — не ниже 4,5 : 1"), |ui| {
+    section(ui, m, ic::THEME, "Тема оформления", Some("Окна, карточки и плавающая капсула"), |ui| {
         let th = &mut app.cfg.theme;
         let custom = th.palette == "custom";
         let hint = if custom { "У своей палитры тёмная она или светлая, решает цвет фона" } else { "Авто — как панель задач Windows" };
@@ -929,7 +940,7 @@ fn theme_section(ui: &mut Ui, app: &mut App, m: &M3) {
                 *c = crate::config::CustomPalette::default();
             }
         }
-        // образцы ролей и итоговый контраст — видно, что получится
+        // образцы ролей; контраст в цифрах — только у своей палитры, где цвета подбирает человек
         ui.horizontal_wrapped(|ui| {
             for c in [m.surface, m.surface_container_high, m.on_surface, m.on_surface_variant, m.outline_variant, m.primary, m.tertiary, m.good, m.warn, m.bad] {
                 let (r, _) = ui.allocate_exact_size(vec2(34.0, 22.0), Sense::hover());
@@ -938,13 +949,15 @@ fn theme_section(ui: &mut Ui, app: &mut App, m: &M3) {
         });
         let bg = m.surface_container_high;
         let ratio = |c| theme::contrast(c, bg);
-        ui.label(RichText::new(format!("{}: {} {:.1} : 1 · {} {:.1} : 1 · {} {:.1} : 1", t("Контраст"), t("текст"), ratio(m.on_surface), t("подписи"), ratio(m.on_surface_variant), t("акцент"), ratio(m.primary))).size(12.5).color(m.on_surface_variant));
+        if custom {
+            ui.label(RichText::new(format!("{}: {} {:.1} : 1 · {} {:.1} : 1 · {} {:.1} : 1", t("Контраст"), t("текст"), ratio(m.on_surface), t("подписи"), ratio(m.on_surface_variant), t("акцент"), ratio(m.primary))).size(12.5).color(m.on_surface_variant));
+        }
     });
 }
 
 /// Цвета капсул: текст в панели задач и подложка плавающей.
 fn capsule_colors(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::TASKBAR, "Цвета капсул", Some("Текст всегда подстраивается под фон, чтобы читаться"), |ui| {
+    section(ui, m, ic::TASKBAR, "Цвета капсул", None, |ui| {
         let tb = crate::taskbar::state();
         let th = &mut app.cfg.theme;
         let mut own = if th.capsule_text.is_empty() { "auto".to_string() } else { "custom".to_string() };
@@ -959,12 +972,11 @@ fn capsule_colors(ui: &mut Ui, app: &mut App, m: &M3) {
         }
         let pal = theme::Capsule::floating(m, app.cfg.floating.opacity / 100.0);
         let pct = (pal.opacity * 100.0).round();
-        let note = if pal.opacity > app.cfg.floating.opacity / 100.0 + 0.005 {
-            format!("{} {pct} %", t("Подложка плавающей капсулы — из темы. Прозрачность поднята до читаемой:"))
-        } else {
-            t("Подложка плавающей капсулы — из темы, прозрачность — в разделе «Поверх окон»")
-        };
-        ui.label(RichText::new(note).size(12.5).color(m.on_surface_variant));
+        // только когда настройка не действует как задана: иначе ползунок «не работает» без объяснения
+        if pal.opacity > app.cfg.floating.opacity / 100.0 + 0.005 {
+            let note = format!("{} {pct} %", t("Непрозрачность плавающей капсулы на этом фоне — не меньше"));
+            ui.label(RichText::new(note).size(12.5).color(m.on_surface_variant));
+        }
     });
 }
 
@@ -1294,14 +1306,14 @@ mod tests {
             assert_eq!(h.state().cfg.floating.ghost, mode);
             assert!(has_text(&h, hint), "{mode}");
         }
-        assert!(has_text(&h, "С текущими данными"));
+        assert!(!has_text(&h, "в состоянии призрака"));
         click(&mut h, Role::Switch, "Щелчки сквозь капсулу");
         assert!(h.state().cfg.floating.click_through);
         assert!(has_text(&h, "Значок в углу нажимается и без Ctrl"));
         // призрак у столбика — справа
-        assert!(has_text(&h, "справа — она же в тусклом состоянии"));
+        assert!(has_text(&h, "Справа — она же в состоянии призрака"));
         click(&mut h, Role::Button, "В строку");
-        assert!(has_text(&h, "ниже — она же в тусклом состоянии"));
+        assert!(has_text(&h, "Ниже — она же в состоянии призрака"));
     }
 
     #[test]

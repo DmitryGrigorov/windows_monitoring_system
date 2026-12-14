@@ -30,11 +30,14 @@ fn dict() -> &'static HashMap<&'static str, &'static str> {
 }
 
 /// Перевод строки. Если перевода нет — возвращается сам ключ.
+/// Ключ может нести уточнение после `||` («Низкий||задача»): одно русское слово с разными переводами.
+/// По-русски уточнение не показывается.
 pub fn t(key: &str) -> String {
+    let shown = key.split("||").next().unwrap_or(key);
     if is_en() {
-        dict().get(key).map(|s| s.to_string()).unwrap_or_else(|| key.to_string())
+        dict().get(key).map(|s| s.to_string()).unwrap_or_else(|| shown.to_string())
     } else {
-        key.to_string()
+        shown.to_string()
     }
 }
 
@@ -344,7 +347,6 @@ const EN: &[(&str, &str)] = &[
     ("Данные", "Data"),
     ("Приложение", "App"),
     ("Так капсула выглядит в панели задач — с текущими данными", "This is how the capsule looks in the taskbar, with live data"),
-    ("Так выглядят обе капсулы — с текущими данными", "How both capsules look, with live data"),
     ("выключена", "off"),
     ("Часы", "Clocks"),
     ("Часы и часовые пояса", "Clocks and time zones"),
@@ -366,13 +368,9 @@ const EN: &[(&str, &str)] = &[
     ("Палитра или #RRGGBB", "Picker or #RRGGBB"),
     ("В панели задач", "In the taskbar"),
     ("Поверх всех окон", "On top of all windows"),
-    ("С текущими данными; ниже — она же в тусклом состоянии призрака", "With live data; below, the same capsule dimmed by ghost mode"),
-    ("С текущими данными; справа — она же в тусклом состоянии призрака", "With live data; on the right, the same capsule dimmed by ghost mode"),
-    ("С текущими данными", "With live data"),
     ("Поверх окон", "On top"),
     ("Авто: у левого края, когда значки Windows 11 по центру, иначе перед треем", "Auto: at the left edge when Windows 11 icons are centred, otherwise before the tray"),
     ("Отступ", "Offset"),
-    ("Тонкие линии между блоками капсулы", "Thin lines between the capsule's blocks"),
     ("Непрозрачность", "Opacity"),
     ("Длина", "Length"),
     ("Доля высоты капсулы", "Share of the capsule's height"),
@@ -382,7 +380,6 @@ const EN: &[(&str, &str)] = &[
     ("Вернуть в угол", "Back to the corner"),
     ("Вид", "Look"),
     ("Непрозрачность подложки", "Backing opacity"),
-    ("Текст и графики остаются чёткими", "Text and graphs stay crisp"),
     ("Призрак", "Ghost"),
     ("Расположение блоков", "Block layout"),
     ("Столбиком — блоки друг под другом, карточка открывается сбоку", "Column: blocks one under another, cards open to the side"),
@@ -505,7 +502,6 @@ const EN: &[(&str, &str)] = &[
     ("Системный диск", "System disk"),
     ("Гбит/с", "Gbps"),
     ("Мбит/с", "Mbps"),
-    ("Отдельная капсула с теми же блоками поверх всех окон", "A separate capsule with the same blocks on top of all windows"),
     ("Поверх игр", "Over games"),
     ("Не прятать капсулу, пока открыта полноэкранная игра или приложение", "Keep the capsule visible while a full-screen game or app is open"),
     ("В игре выберите режим «Без рамки» или «Оконный полноэкранный»: в эксклюзивном полноэкранном режиме Windows не показывает поверх игры другие окна. Чтобы капсула не перехватывала мышь, включите ниже «Щелчки сквозь капсулу».", "In the game, choose Borderless or Windowed fullscreen: in exclusive fullscreen Windows shows no other windows over the game. To keep the capsule from catching the mouse, turn on Click through the capsule below."),
@@ -581,6 +577,11 @@ const EN: &[(&str, &str)] = &[
     ("Рабочий пояс", "Work time zone"),
     ("Свободные окна:", "Free slots:"),
     ("Средний", "Medium"),
+    ("Ниже — она же в состоянии призрака", "Below, the same capsule in ghost mode"),
+    ("Справа — она же в состоянии призрака", "On the right, the same capsule in ghost mode"),
+    ("Непрозрачность плавающей капсулы на этом фоне — не меньше", "On this background the floating capsule's opacity is at least"),
+    ("Окна, карточки и плавающая капсула", "Windows, cards and the floating capsule"),
+    ("Низкий||задача", "Low"),
     ("Статус", "Status"),
     ("Участники", "Attendees"),
     ("Цель", "Goal"),
@@ -661,7 +662,6 @@ const EN: &[(&str, &str)] = &[
     ("Начало обеда", "Lunch start"),
     ("Конец обеда", "Lunch end"),
     ("Тема оформления", "Theme"),
-    ("Окна, карточки и плавающая капсула. Контраст текста подстраивается сам — не ниже 4,5 : 1", "Windows, cards and the floating capsule. Text contrast adjusts itself and never drops below 4.5 : 1"),
     ("У своей палитры тёмная она или светлая, решает цвет фона", "A custom palette is dark or light depending on its background"),
     ("Авто — как панель задач Windows", "Auto follows the Windows taskbar"),
     ("Режим", "Mode"),
@@ -685,18 +685,26 @@ const EN: &[(&str, &str)] = &[
     ("подписи", "secondary"),
     ("акцент", "accent"),
     ("Цвета капсул", "Capsule colours"),
-    ("Текст всегда подстраивается под фон, чтобы читаться", "Text always adapts to its background to stay readable"),
     ("Текст капсулы в панели задач", "Taskbar capsule text"),
     ("Авто — как часы панели задач", "Auto matches the taskbar clock"),
     ("Свой", "Custom"),
     ("Цвет текста", "Text colour"),
-    ("Подложка плавающей капсулы — из темы. Прозрачность поднята до читаемой:", "The floating capsule background comes from the theme. Transparency is raised to stay readable:"),
-    ("Подложка плавающей капсулы — из темы, прозрачность — в разделе «Поверх окон»", "The floating capsule background comes from the theme; transparency is set under “On top”"),
     ("Акцент всех палитр; у палитры Material You из него строятся и поверхности", "The accent of every palette; the Material You palette also builds its surfaces from it"),
 ];
 
 #[cfg(test)]
 mod tests {
+    /// Одно русское слово — два перевода: «Низкий» у задачи — Low, у процесса — Idle; по-русски уточнения не видно.
+    #[test]
+    fn context_keys() {
+        use crate::tasks::Priority;
+        let _l = super::lock_lang("en");
+        assert_eq!(super::t(Priority::Low.label()), "Low");
+        assert_eq!(super::t("Низкий"), "Idle");
+        super::set_lang("ru");
+        assert_eq!(super::t(Priority::Low.label()), "Низкий");
+    }
+
     /// Каждая строка `t("…")` из исходников переведена: иначе английский интерфейс покажет русский текст.
     #[test]
     fn every_ui_string_has_an_english_translation() {

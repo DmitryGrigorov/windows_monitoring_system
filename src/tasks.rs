@@ -69,7 +69,7 @@ impl Priority {
         match self {
             Priority::High => "Высокий",
             Priority::Medium => "Средний",
-            Priority::Low => "Низкий",
+            Priority::Low => "Низкий||задача",
         }
     }
 }
