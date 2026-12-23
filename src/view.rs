@@ -363,13 +363,23 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
                     spread: false,
                 });
             }
-            let mark = |s: &str, size: f32| if id == SensorId::Net { c.text(s, size, 400, c.pal.label, 1.0, false) } else { c.text(s, c.em * 0.78, 700, c.pal.label, 1.2, false) };
+            let net = id == SensorId::Net;
+            let mark = |s: &str, size: f32| if net { c.text(s, size, 400, c.pal.label, 0.0, false) } else { c.text(s, c.em * 0.78, 700, c.pal.label, 1.2, false) };
             // место под самую длинную скорость из трёх значащих цифр («99.9 МБ/с», «999 КБ/с»)
             let widest = fmt::speed_short_widest();
             let reserve = |size: f32, weight: u32| widest.iter().map(|w| c.chars(w, size, weight)).fold(0.0, f32::max);
+            // Сужаем только сеть. Резерв измеряем тем же шрифтом, которым рисуем скорость.
+            let scale = if net { 0.92 } else { 1.0 };
+            let (ts, bs) = (ts * scale, bs * scale);
+            let mut top = c.top(vec![mark(la, ts), c.text(&a, ts, 600, c.fg, reserve(ts, 600), false)]);
+            let mut bottom = c.bottom(vec![mark(lb, bs), c.text(&b, bs, 400, dim, reserve(bs, 400), false)]);
+            if net {
+                top.gap = 2.0;
+                bottom.gap = 2.0;
+            }
             Cell {
-                top: c.top(vec![mark(la, ts), c.text(&a, ts, 600, c.fg, reserve(ts, 600), false)]),
-                bottom: Some(c.bottom(vec![mark(lb, bs), c.text(&b, bs, 400, dim, reserve(bs, 400), false)])),
+                top,
+                bottom: Some(bottom),
                 min_w: 0.0,
                 spread: false,
             }
@@ -504,7 +514,11 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
         if tb.dividers && n > 0 {
             divider(&mut x, &mut shapes);
         }
-        let pad = if id == SensorId::Time { TIME_PAD } else { SENSOR_PAD };
+        let pad = match id {
+            SensorId::Time => TIME_PAD,
+            SensorId::Net => 3.0,
+            _ => SENSOR_PAD,
+        };
         let (width, height) = match (&cell.bottom, one_line) {
             (Some(b), true) => (cell.top.width() + 6.0 + b.width(), cell.top.height.max(b.height)),
             (Some(b), false) => (cell.top.width().max(b.width()), cell.top.height + b.height),
@@ -762,6 +776,29 @@ mod tests {
             fx.tb.thickness = 30.0;
             same_layout(&fx.scene(&ctx, Some(&low()), false, false), &fx.scene(&ctx, Some(&high()), false, false));
         }
+        }
+    }
+
+    #[test]
+    fn compact_network_keeps_both_rows_stable() {
+        let ctx = crate::fonts::windows_context();
+        for lang in ["ru", "en"] {
+            let _lang = crate::i18n::lock_lang(lang);
+            let mut fx = Fx::new();
+            fx.cfg.taskbar.sensors.retain(|s| s.id == SensorId::Net);
+            for thickness in [30.0, 48.0] {
+                fx.tb.thickness = thickness;
+                let mut m = low();
+                m.net.rx_bps = 4096.0;
+                m.net.tx_bps = 560.0;
+                let base = fx.scene(&ctx, Some(&m), false, false);
+                assert_eq!(ids(&base), vec![SensorId::Net]);
+                for speed in [999.0 * 1024.0, 99.94 * fmt::MB, 999.0 * fmt::MB, 9.9 * fmt::GB] {
+                    m.net.rx_bps = speed;
+                    m.net.tx_bps = speed;
+                    same_layout(&base, &fx.scene(&ctx, Some(&m), false, false));
+                }
+            }
         }
     }
 
