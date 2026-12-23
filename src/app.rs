@@ -8,8 +8,7 @@ use crate::i18n;
 use crate::metrics::model::Metrics;
 use crate::metrics::Collector;
 use crate::monitor::{self, MonitorUi};
-use crate::planner::{self, Notice, NoticeAction, NoticeKind, PlannerUi, PomoCmd};
-use crate::pomodoro;
+use crate::planner::{self, Notice, NoticeAction, NoticeKind, PlannerUi};
 use crate::tasks;
 use crate::update;
 use crate::zones;
@@ -246,7 +245,7 @@ fn tab_of(kind: SensorId) -> &'static str {
         SensorId::Net => "net",
         SensorId::Disk => "disk",
         SensorId::Power => "power",
-        SensorId::Time | SensorId::Pomodoro => "processes",
+        SensorId::Time => "processes",
     }
 }
 
@@ -276,9 +275,7 @@ pub struct App {
     pub section: String,
     /// Окно нужно вывести вперёд (его открыли повторно — из трея, двойным щелчком, вторым запуском).
     window_focus: bool,
-    /// Pomodoro (состояние и история) и задачи планировщика; пишутся на диск при изменении.
-    pomo: pomodoro::Store,
-    pomo_saved: pomodoro::State,
+    /// Задачи планировщика; пишутся на диск при изменении.
     tasks: tasks::Store,
     tasks_saved: tasks::Store,
     planner: PlannerUi,
@@ -336,7 +333,6 @@ impl App {
             });
         }
         let tray = Tray::new(cc.egui_ctx.clone());
-        let pomo = pomodoro::Store::load();
         let update_enabled = Arc::new(AtomicBool::new(cfg.system.updates.check));
         let update_tx = update::spawn(cc.egui_ctx.clone(), update_enabled.clone());
         let tasks = tasks::Store::load();
@@ -364,8 +360,6 @@ impl App {
             window_open: settings.is_some() || monitor.is_some() || planner_tab.is_some(),
             section: if settings.is_some() { "settings" } else if planner_tab.is_some() { "planner" } else { "monitor" }.into(),
             window_focus: false,
-            pomo_saved: pomo.state.clone(),
-            pomo,
             tasks_saved: tasks.clone(),
             tasks,
             planner: PlannerUi::default(),
@@ -456,9 +450,7 @@ impl App {
         let s = self.shared.lock().unwrap();
         let utc = chrono::Utc::now();
         let zone = zones::at(&zones::active(&self.cfg.clocks), utc);
-        let (st, ms) = (&self.pomo.state, utc.timestamp_millis());
-        let pomo = view::Pomo { idle: st.phase == pomodoro::Phase::Idle, running: st.running, is_break: st.phase.is_break(), progress: st.progress(ms), text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)) };
-        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, tb, zone: &zone, pomo: &pomo, floating, vertical: floating && self.cfg.floating.vertical })
+        view::build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), cpu_hist: &s.hist.cpu, tb, zone: &zone, floating, vertical: floating && self.cfg.floating.vertical })
     }
 
     pub fn sync_tray_autostart(&self) {
@@ -481,7 +473,7 @@ impl App {
         if !version.is_empty() && self.update_notified != version {
             self.update_notified = version.clone();
             let notes = st.notes.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{} {}", i18n::t("Сейчас установлена"), st.current));
-            self.notices.push(Notice { kind: NoticeKind::Update(version.clone()), title: format!("Windows Monitoring System {version} — {}", i18n::t("новая версия")), text: notes, at: Instant::now() });
+            self.notices.push(Notice { kind: NoticeKind::Update(version.clone()), title: format!("Windows Monitoring System {version} — {}", i18n::t("новая версия")), text: notes });
         }
     }
 
@@ -496,7 +488,7 @@ impl App {
         match missing {
             Some(true) => {
                 self.cfg.system.sensors_hint_shown = true;
-                self.notices.push(Notice { kind: NoticeKind::Sensors, title: i18n::t("Подключим датчики процессора?"), text: i18n::t("Покажем, как их включить, — по желанию"), at: Instant::now() });
+                self.notices.push(Notice { kind: NoticeKind::Sensors, title: i18n::t("Подключим датчики процессора?"), text: i18n::t("Покажем, как их включить, — по желанию") });
             }
             // источник есть — подсказка не нужна и в будущем: пользователь уже знает, откуда данные
             Some(false) => self.cfg.system.sensors_hint_shown = true,
@@ -510,10 +502,6 @@ impl App {
 
     pub fn tasks_mut(&mut self) -> &mut tasks::Store {
         &mut self.tasks
-    }
-
-    pub fn pomo(&self) -> &pomodoro::Store {
-        &self.pomo
     }
 
     pub fn take_planner(&mut self) -> PlannerUi {
@@ -537,71 +525,14 @@ impl App {
         self.open_section("planner");
     }
 
-    /// «3 сессии · 75 мин фокуса» за сегодня.
-    pub fn pomo_today(&self) -> String {
-        let midnight = chrono::Local::now().date_naive().and_hms_opt(0, 0, 0).and_then(|d| d.and_local_timezone(chrono::Local).single()).map(|d| d.timestamp_millis()).unwrap_or(0);
-        let (n, min) = self.pomo.stats_since(midnight);
-        format!("{}: {n} · {min} {}", i18n::t("Сессий фокуса"), i18n::t("мин"))
-    }
-
-    /// Команда Pomodoro из капсулы, карточки или планировщика.
-    pub fn pomo_cmd(&mut self, cmd: PomoCmd) {
-        let now = chrono::Utc::now().timestamp_millis();
-        let cfg = self.cfg.pomodoro.clone();
-        let event = match cmd {
-            PomoCmd::Toggle => {
-                self.pomo.state.toggle(&cfg, now);
-                None
-            }
-            PomoCmd::Reset => {
-                self.pomo.state.reset();
-                None
-            }
-            PomoCmd::Plus => {
-                self.pomo.state.adjust(true, now);
-                None
-            }
-            PomoCmd::Minus => {
-                self.pomo.state.adjust(false, now);
-                None
-            }
-            // пропуск фазы: следующая начинается, но незаконченный фокус в историю не идёт
-            PomoCmd::Skip => self.pomo.state.advance(&cfg, now, false, &mut self.pomo.history),
-        };
-        // о пропуске сообщать незачем — пользователь сам нажал кнопку
-        let _ = event;
-    }
-
-    fn pomo_event(&mut self, ev: pomodoro::Event) {
-        let p = pomodoro::profile(&self.cfg.pomodoro.profile_id);
-        let (title, text) = match ev {
-            pomodoro::Event::WorkDone(next) => (i18n::t("Фокус завершён"), format!("{} · {} {}", i18n::t(next.label()), if next == pomodoro::Phase::Long { p.long } else { p.short }, i18n::t("мин"))),
-            pomodoro::Event::BreakDone => (i18n::t("Перерыв закончился"), i18n::t("Пора вернуться к фокусу")),
-        };
-        self.notices.retain(|n| n.kind != NoticeKind::Pomo);
-        self.notices.push(Notice { kind: NoticeKind::Pomo, title, text, at: Instant::now() });
-        if self.cfg.pomodoro.sound {
-            platform::chime();
-        }
-    }
-
-    /// Раз в такт: конец фазы Pomodoro, напоминания о задачах, запись изменений на диск.
+    /// Раз в такт: напоминания о задачах, запись изменений на диск.
     fn tick_planner(&mut self, ctx: &egui::Context) {
-        let now = chrono::Utc::now().timestamp_millis();
-        let cfg = self.cfg.pomodoro.clone();
-        if let Some(ev) = self.pomo.state.tick(&cfg, now, &mut self.pomo.history) {
-            self.pomo_event(ev);
-        }
-        if self.pomo.state != self.pomo_saved {
-            self.pomo_saved = self.pomo.state.clone();
-            self.pomo.save(now);
-        }
         if self.cfg.notifications.enabled {
             let local = chrono::Local::now().naive_local();
             let due = self.tasks.due(local, self.cfg.notifications.minutes_before);
             for t in self.tasks.tasks.iter().filter(|t| due.contains(&t.id)) {
                 let time = t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default();
-                self.notices.push(Notice { kind: NoticeKind::Task(t.id), title: t.title.clone(), text: format!("{} {time}", i18n::t("Сегодня в")), at: Instant::now() });
+                self.notices.push(Notice { kind: NoticeKind::Task(t.id), title: t.title.clone(), text: format!("{} {time}", i18n::t("Сегодня в")) });
                 platform::chime();
             }
         }
@@ -609,8 +540,6 @@ impl App {
             self.tasks.save();
             self.tasks_saved = self.tasks.clone();
         }
-        // сообщение Pomodoro закрывается само, напоминание о задаче ждёт ответа
-        self.notices.retain(|n| n.kind != NoticeKind::Pomo || n.at.elapsed() < Duration::from_secs(12));
         if self.notices.len() > 4 {
             let extra = self.notices.len() - 4;
             self.notices.drain(..extra);
@@ -621,9 +550,6 @@ impl App {
             if self.notify_hwnd == 0 {
                 ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
             }
-            ctx.request_repaint_after(Duration::from_secs(1));
-        }
-        if self.pomo.state.running {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
@@ -771,7 +697,6 @@ impl App {
     fn save_all(&mut self) {
         config::save(&self.cfg);
         self.tasks.save();
-        self.pomo.save(chrono::Utc::now().timestamp_millis());
     }
 
     fn tray_action(&mut self, a: TrayAction) {
@@ -919,7 +844,7 @@ impl App {
         let Some(c) = &self.card else { return };
         let scene = {
             let s = self.shared.lock().unwrap();
-            // время, остальные пояса, задачи на сегодня и Pomodoro — для карточек времени и Pomodoro
+            // время, остальные пояса и задачи на сегодня — для карточки времени
             let utc = chrono::Utc::now();
             let active = zones::active(&self.cfg.clocks);
             let zone = zones::at(&active, utc);
@@ -939,19 +864,7 @@ impl App {
             let agenda: Vec<(String, String)> = self.tasks.on(today).iter().filter(|t| !t.done).map(|t| (t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default(), t.title.clone())).collect();
             let tasks = &self.tasks;
             let busy = |d: chrono::NaiveDate| tasks.has_open(d);
-            let ms = utc.timestamp_millis();
-            let st = &self.pomo.state;
-            let pomo = card::PomoCard {
-                idle: st.phase == pomodoro::Phase::Idle,
-                running: st.running,
-                is_break: st.phase.is_break(),
-                progress: st.progress(ms),
-                text: pomodoro::clock(pomodoro::display_ms(st, &self.cfg.pomodoro, ms)),
-                phase: i18n::t(st.phase.label()),
-                today: self.pomo_today(),
-                profile: i18n::t(pomodoro::profile(&self.cfg.pomodoro.profile_id).name),
-            };
-            card::build(ctx, &card::Input { kind: c.kind, cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), hist: &s.hist, cores: &c.cores, procs: &c.rows, zone: &zone, others: &others, agenda: &agenda, busy: &busy, pomo: &pomo, pinned: c.pinned })
+            card::build(ctx, &card::Input { kind: c.kind, cfg: &self.cfg, m3: &self.m3, metrics: s.metrics.as_ref(), hist: &s.hist, cores: &c.cores, procs: &c.rows, zone: &zone, others: &others, agenda: &agenda, busy: &busy, pinned: c.pinned })
         };
         // Место: по центру своего блока, над нижней панелью задач (под верхней), в пределах рабочей
         // области. Позиция и размер идут через ViewportBuilder: egui шлёт команды окну только при изменении.
@@ -1008,7 +921,6 @@ impl App {
         let m3 = self.m3.clone();
         let mut toggle_pin = false;
         let mut open_monitor = false;
-        let mut card_action = None;
         let mut close = false;
         let pinned = c.pinned;
         let kind = c.kind;
@@ -1035,7 +947,7 @@ impl App {
                 painter.circle_filled(pin_rect.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             toggle_pin = resp.clicked();
-            let planner_card = matches!(kind, SensorId::Time | SensorId::Pomodoro);
+            let planner_card = kind == SensorId::Time;
             let open_label = i18n::t(if planner_card { "Открыть планировщик" } else { "Подробнее в Системном мониторе" });
             let resp = ui.interact(open_rect, ui.scope_id().with("open"), Sense::click()).on_hover_text(&open_label);
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &open_label));
@@ -1043,23 +955,6 @@ impl App {
                 painter.circle_filled(open_rect.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             open_monitor = resp.clicked();
-            for (k, (r, a)) in scene.actions.iter().enumerate() {
-                let r = &r.translate(o);
-                let resp = ui.interact(*r, ui.scope_id().with(("act", k)), Sense::click());
-                // кнопки нарисованы в сцене карточки — диктору их название
-                let name = match a {
-                    card::Action::PomoToggle => i18n::t("Старт / пауза"),
-                    card::Action::PomoSkip => i18n::t("Пропустить"),
-                    card::Action::PomoReset => i18n::t("Сброс"),
-                };
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
-                if resp.hovered() {
-                    painter.rect_filled(*r, CornerRadius::same(16), alpha(m3.on_surface, 0.08));
-                }
-                if resp.clicked() {
-                    card_action = Some(*a);
-                }
-            }
         });
         let Some(c) = &mut self.card else { return };
         if toggle_pin {
@@ -1083,17 +978,10 @@ impl App {
                 ctx.request_repaint(); // следующий кадр покажет окно
             }
         }
-        match card_action {
-            Some(card::Action::PomoToggle) => self.pomo_cmd(PomoCmd::Toggle),
-            Some(card::Action::PomoSkip) => self.pomo_cmd(PomoCmd::Skip),
-            Some(card::Action::PomoReset) => self.pomo_cmd(PomoCmd::Reset),
-            None => {}
-        }
         if open_monitor {
             self.close_card("opened a window");
             match kind {
                 SensorId::Time => self.open_planner(Some("calendar")),
-                SensorId::Pomodoro => self.open_planner(Some("pomodoro")),
                 _ => self.open_monitor(Some(tab_of(kind))),
             }
         } else if close {
@@ -1139,31 +1027,24 @@ impl App {
                 self.close_card("double click");
                 match id {
                     SensorId::Time => self.open_planner(Some("calendar")),
-                    SensorId::Pomodoro => self.open_planner(Some("pomodoro")),
-                    _ => self.open_monitor(Some(tab_of(id))),
+                        _ => self.open_monitor(Some(tab_of(id))),
                 }
                 return;
             }
         }
-        // колесо мыши: на времени — следующий пояс, на Pomodoro — ± минуты
+        // колесо мыши на времени — следующий пояс
         let wheel: f32 = ctx.input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 }).sum());
         if wheel != 0.0 {
             match hover.and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))).map(|(_, id)| *id) {
                 Some(SensorId::Time) => self.cfg.clocks.active_id = zones::next_id(&self.cfg.clocks, if wheel < 0.0 { 1 } else { -1 }),
-                Some(SensorId::Pomodoro) => self.pomo_cmd(if wheel > 0.0 { PomoCmd::Plus } else { PomoCmd::Minus }),
                 _ => {}
             }
         }
-        // щелчок по блоку — его карточка; по кольцу Pomodoro — старт / пауза
+        // щелчок по блоку — его карточка
         if click_ok && ctx.input(|i| i.pointer.primary_clicked()) {
             let pos = ctx.input(|i| i.pointer.interact_pos()).filter(|p| ours(*p));
             if let Some((zone, id)) = pos.and_then(|p| scene.zones.iter().find(|(r, _)| r.contains(p))) {
-                let on_ring = *id == SensorId::Pomodoro && pos.is_some_and(|p| p.x < zone.min.x + 6.0 + view::POMO_RING + 3.0);
-                if on_ring {
-                    self.pomo_cmd(PomoCmd::Toggle);
-                } else {
-                    self.toggle_card(*id, *zone, origin);
-                }
+                self.toggle_card(*id, *zone, origin);
             }
         }
         // правый щелчок в любом месте капсулы — меню трея прямо здесь
@@ -1394,8 +1275,6 @@ impl App {
             window_open: false,
             section: "monitor".into(),
             window_focus: false,
-            pomo_saved: pomodoro::State::default(),
-            pomo: pomodoro::Store::default(),
             tasks_saved: tasks::Store::default(),
             tasks: tasks::Store::default(),
             planner: PlannerUi::default(),
@@ -1713,35 +1592,6 @@ mod tests {
     }
 
     #[test]
-    fn pomodoro_block_and_card() {
-        let _t = guard();
-        let _l = i18n::lock_lang("ru");
-        let mut h = app_harness(|_| {});
-        let z = zone(&h, SensorId::Pomodoro);
-        // щелчок по кольцу — старт, по времени рядом — карточка
-        click_at(&mut h, egui::pos2(z.min.x + 10.0, z.center().y), egui::PointerButton::Primary);
-        assert!(h.state().pomo.state.running);
-        let d = h.state().pomo.state.duration;
-        h.hover_at(z.center());
-        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, 1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: WHEEL });
-        h.run_ok();
-        assert!(h.state().pomo.state.duration > d, "колесо вверх — плюс минуты");
-        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE, source: WHEEL });
-        h.run_ok();
-        assert_eq!(h.state().pomo.state.duration, d);
-        click_at(&mut h, egui::pos2(z.max.x - 6.0, z.center().y), egui::PointerButton::Primary);
-        assert_eq!(h.state().card.as_ref().map(|c| c.kind), Some(SensorId::Pomodoro));
-        for label in ["Старт / пауза", "Пропустить", "Сброс"] {
-            h.get_by_role_and_label(Role::Button, label).click();
-            h.run_ok();
-        }
-        assert_eq!(h.state().pomo.state.phase, pomodoro::Phase::Idle);
-        h.get_by_role_and_label(Role::Button, "Открыть планировщик").click();
-        h.run_ok();
-        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
-    }
-
-    #[test]
     fn wheel_and_double_click() {
         let _t = guard();
         let _l = i18n::lock_lang("ru");
@@ -1920,17 +1770,12 @@ mod tests {
         h.get_by_role_and_label(Role::Button, "Пропустить версию").click();
         h.run_ok();
         assert_eq!(h.state().cfg.system.updates.skipped, "9.9.9");
-        // Pomodoro: конец фазы — сообщение, звук; больше четырёх карточек не бывает
+        // больше четырёх карточек не бывает
         for _ in 0..6 {
-            h.state_mut().notices.push(Notice { kind: NoticeKind::Task(0), title: "x".into(), text: "y".into(), at: Instant::now() });
+            h.state_mut().notices.push(Notice { kind: NoticeKind::Task(0), title: "x".into(), text: "y".into() });
         }
-        h.state_mut().pomo.state = pomodoro::State { phase: pomodoro::Phase::Work, running: true, started_at: 0, accumulated: 0, duration: 60_000, completed_in_set: 0 };
         h.run_ok();
         assert!(h.state().notices.len() <= 4);
-        assert!(h.state().notices.iter().any(|n| n.kind == NoticeKind::Pomo));
-        h.state_mut().cfg.pomodoro.sound = false;
-        h.state_mut().pomo.state = pomodoro::State { phase: pomodoro::Phase::Short, running: true, started_at: 0, accumulated: 0, duration: 60_000, completed_in_set: 0 };
-        h.run_ok();
         while !h.state().notices.is_empty() {
             h.get_all_by_role_and_label(Role::Button, "Закрыть").next().unwrap().click();
             h.run_ok();
@@ -2082,7 +1927,7 @@ mod tests {
             a.cfg.floating.y = Some(5000.0);
             a.cfg.floating.x = Some(100.0);
             a.started = Instant::now() - Duration::from_secs(60);
-            a.notices.push(Notice { kind: NoticeKind::Pomo, title: "t".into(), text: "x".into(), at: Instant::now() });
+            a.notices.push(Notice { kind: NoticeKind::Sensors, title: "t".into(), text: "x".into() });
         });
         assert_eq!(h.state().float_hwnd, float_win.raw());
         assert_eq!(h.state().notify_hwnd, notify_win.raw());
@@ -2145,10 +1990,11 @@ mod tests {
         test_hooks::set_state(saved);
         h.run_ok();
         assert_eq!(h.state().float_hwnd, float_win.raw(), "вернулась после полноэкранного приложения");
-        // двойной щелчок по Pomodoro — его вкладка планировщика
-        let pz = zone(&h, SensorId::Pomodoro);
-        double_click_at(&mut h, egui::pos2(pz.max.x - 4.0, pz.center().y));
-        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
+        // двойной щелчок по времени — календарь планировщика
+        h.state_mut().cfg.planner_tab = "zones".into();
+        let tz = zone(&h, SensorId::Time);
+        double_click_at(&mut h, egui::pos2(tz.max.x - 4.0, tz.center().y));
+        assert_eq!(h.state().cfg.planner_tab, "calendar");
         // крестик: окна закрываются, капсулу закрыть нельзя
         h.state_mut().open_section("monitor");
         { let p = zone(&h, SensorId::Gpu).center(); click_at(&mut h, p, egui::PointerButton::Primary); }

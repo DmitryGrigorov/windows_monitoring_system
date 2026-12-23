@@ -119,7 +119,7 @@ Delete, с подтверждением) или поменять приорит�
 ## In the taskbar
 
 - **Capsule in the Windows taskbar**: CPU, GPU, RAM, power, disk and network blocks, time with a
-  quiet zone code and a Pomodoro ring, optional dividers. Widths are reserved, so nothing jumps. It
+  quiet zone code, optional dividers. Widths are reserved, so nothing jumps. It
   sits in the free space of the taskbar (UI Automation), follows auto-hide, hides for full-screen
   apps and survives an Explorer restart.
 - **A card per block**: click a block for a two-minute graph and details — a core heat map and the
@@ -258,20 +258,19 @@ PawnIO без изменений: `AMDFamily17` и `IntelMSR` из
 
 </details>
 
-## Also inside: calendar, Pomodoro, world clocks
+## Also inside: calendar and world clocks
 
-The Planner section of the main window (double-click the clock or Pomodoro in the capsule, or pick it
+The Planner section of the main window (double-click the clock in the capsule, or pick it
 in the tray menu): a calendar (Year, Month and Week views), meetings and tasks typed in one line
 ("Call with @Anna tomorrow 3pm 45 min CET !high — agenda"), a day timeline you can click, drag and
 resize with the mouse, a task card for editing, a Kanban board, Outlook-style invites and `.ics`,
-recurring busy time (lunch, gym — every day, on weekdays, on chosen days every N weeks, monthly),
-Pomodoro (click the ring in the capsule to start / pause, the mouse wheel for ± minutes) and world
-clocks — the capsule shows the main zone's code in the corner of the time, the mouse wheel on the clock
+recurring busy time (lunch, gym — every day, on weekdays, on chosen days every N weeks, monthly) and
+world clocks — the capsule shows the main zone's code in the corner of the time, the mouse wheel on the clock
 switches it.
 
 ![Planner: calendar](docs/planner-en.png)
 
-![Planner: Pomodoro](docs/planner-pomodoro-en.png) ![Planner: world clocks](docs/planner-clocks-en.png)
+![Planner: world clocks](docs/planner-clocks-en.png)
 
 ## Settings and the rest
 
@@ -292,7 +291,7 @@ switches it.
 ## Not ported yet
 
 Per-process network traffic and GPU load, CPU affinity and the process inspector, FPS, .ics
-subscriptions and holiday calendars, custom Pomodoro profiles and ambient sounds, the floating
+subscriptions and holiday calendars, the floating
 overlay, hotkeys, a vertical taskbar.
 
 ## Build

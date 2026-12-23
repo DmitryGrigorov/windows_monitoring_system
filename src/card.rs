@@ -67,31 +67,7 @@ pub struct Input<'a> {
     pub agenda: &'a [(String, String)],
     /// Дни с несделанными задачами — точки в календаре.
     pub busy: &'a dyn Fn(NaiveDate) -> bool,
-    pub pomo: &'a PomoCard,
     pub pinned: bool,
-}
-
-/// Pomodoro для карточки.
-#[derive(Clone, Debug, Default)]
-pub struct PomoCard {
-    pub idle: bool,
-    pub running: bool,
-    pub is_break: bool,
-    pub progress: f32,
-    /// «24:15».
-    pub text: String,
-    /// Подпись фазы и строка «сегодня».
-    pub phase: String,
-    pub today: String,
-    pub profile: String,
-}
-
-/// Кнопки внутри карточки.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    PomoToggle,
-    PomoSkip,
-    PomoReset,
 }
 
 pub struct Scene {
@@ -100,10 +76,8 @@ pub struct Scene {
     pub size: Vec2,
     /// Кнопка «закрепить» в координатах окна.
     pub pin: Rect,
-    /// Кнопка «открыть окно»: Системный монитор у датчиков, планировщик у времени и Pomodoro.
+    /// Кнопка «открыть окно»: Системный монитор у датчиков, планировщик у времени.
     pub open: Rect,
-    /// Кнопки внутри карточки (Pomodoro).
-    pub actions: Vec<(Rect, Action)>,
 }
 
 pub fn width(kind: SensorId) -> f32 {
@@ -111,7 +85,6 @@ pub fn width(kind: SensorId) -> f32 {
         SensorId::Cpu => 360.0,
         SensorId::Gpu | SensorId::Ram | SensorId::Net => 340.0,
         SensorId::Time | SensorId::Disk | SensorId::Power => 320.0,
-        SensorId::Pomodoro => 300.0,
     }
 }
 
@@ -124,13 +97,11 @@ pub struct Col<'a> {
     pub w: f32,
     pub y: f32,
     pub out: Vec<Shape>,
-    /// Кнопки, нарисованные столбцом.
-    pub actions: Vec<(Rect, Action)>,
 }
 
 impl<'a> Col<'a> {
     pub fn new(egui: &'a egui::Context, m: &'a M3, x: f32, y: f32, w: f32) -> Self {
-        Col { egui, m, x, w, y, out: vec![], actions: vec![] }
+        Col { egui, m, x, w, y, out: vec![] }
     }
 
     pub fn galley(&self, text: &str, size: f32, weight: u32) -> Arc<Galley> {
@@ -571,53 +542,6 @@ pub fn gb_text(bytes: u64, digits: usize) -> String {
     format!("{}\u{a0}{}", fmt::gb(bytes, digits), t("ГБ"))
 }
 
-/// Карточка Pomodoro: большое кольцо со временем, фаза, кнопки и итог за сегодня.
-fn pomo_content(c: &mut Col, p: &PomoCard) {
-    let m = c.m;
-    let color = if p.is_break { m.tertiary } else { m.primary };
-    c.line("Pomodoro", 15.0, 600, m.on_surface, 1.4);
-    c.line(&p.profile, 12.0, 400, m.on_surface_variant, 1.4);
-    c.space(10.0);
-    let (r, center) = (58.0, pos2(c.x + c.w / 2.0, c.y + 66.0));
-    c.out.push(Shape::circle_stroke(center, r, Stroke::new(8.0, if p.idle { alpha(m.on_surface, 0.12) } else { alpha(color, 0.22) })));
-    if !p.idle && p.progress > 0.0 {
-        let n = ((p.progress * 120.0).ceil() as usize).max(2);
-        let pts: Vec<Pos2> = (0..=n).map(|k| {
-            let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * p.progress * k as f32 / n as f32;
-            center + vec2(a.cos(), a.sin()) * r
-        }).collect();
-        c.out.push(Shape::Path(PathShape::line(pts, PathStroke::new(8.0, if p.running { color } else { alpha(color, 0.55) }))));
-    }
-    let gt = c.galley(&p.text, 28.0, 400);
-    c.put(center - gt.size() / 2.0 - vec2(0.0, 6.0), &gt, m.on_surface);
-    let gp = c.elided(&p.phase, 11.5, 400, r * 1.7);
-    c.put(pos2(center.x - gp.size().x / 2.0, center.y + 14.0), &gp, if p.idle { m.on_surface_variant } else { color });
-    c.y += 132.0;
-    c.space(14.0);
-    // кнопки одной строкой, равной ширины: подписи разной длины не двигают соседей
-    let labels = [(if p.idle { t("Старт") } else if p.running { t("Пауза") } else { t("Продолжить") }, Action::PomoToggle, true), (t("Пропустить"), Action::PomoSkip, !p.idle), (t("Сброс"), Action::PomoReset, !p.idle)];
-    let (gap, h) = (8.0, 32.0);
-    let bw = (c.w - gap * 2.0) / 3.0;
-    for (k, (label, action, enabled)) in labels.into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(c.x + k as f32 * (bw + gap), c.y), vec2(bw, h));
-        let primary = action == Action::PomoToggle;
-        if primary {
-            c.out.push(Shape::rect_filled(r, CornerRadius::same(16), color));
-        } else {
-            c.out.push(Shape::rect_stroke(r, CornerRadius::same(16), Stroke::new(1.0, alpha(m.outline, if enabled { 1.0 } else { 0.4 })), StrokeKind::Inside));
-        }
-        let g = c.elided(&label, 12.5, 600, bw - 12.0);
-        let fg = if primary { m.on_primary } else if enabled { m.on_surface } else { alpha(m.on_surface, 0.38) };
-        c.put(r.center() - g.size() / 2.0, &g, fg);
-        if enabled {
-            c.actions.push((r, action));
-        }
-    }
-    c.y += h;
-    c.space(12.0);
-    c.line(&p.today, 12.0, 400, m.on_surface_variant, 1.4);
-}
-
 fn content(c: &mut Col, i: &Input) {
     let (m3, cfg, h) = (i.m3, i.cfg, i.hist);
     if i.kind == SensorId::Time {
@@ -661,10 +585,6 @@ fn content(c: &mut Col, i: &Input) {
         }
         return;
     }
-    if i.kind == SensorId::Pomodoro {
-        pomo_content(c, i.pomo);
-        return;
-    }
     let Some(m) = i.metrics else {
         c.line(&t("Ждём данные датчиков…"), 12.5, 400, m3.on_surface, 1.6);
         return;
@@ -672,7 +592,7 @@ fn content(c: &mut Col, i: &Input) {
     let w = format!("\u{a0}{}", t("Вт"));
     let g = m.gpu.as_ref();
     match i.kind {
-        SensorId::Time | SensorId::Pomodoro => {}
+        SensorId::Time => {}
         SensorId::Cpu => {
             let b = m.cpu.total_breakdown;
             let has = m.sensors.lhm;
@@ -807,7 +727,6 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
         Shape::rect_filled(card, CornerRadius::same(12), m.surface_container),
         Shape::rect_stroke(card, CornerRadius::same(12), Stroke::new(1.0, alpha(m.outline_variant, 0.7)), StrokeKind::Inside),
     ];
-    let actions = std::mem::take(&mut col.actions);
     shapes.extend(col.out);
 
     // кнопка «закрепить»: закреплённая карточка не закрывается, когда курсор уходит
@@ -820,7 +739,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let g = ctx.fonts_mut(|f| f.layout_no_wrap('\u{E8A7}'.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
     shapes.push(Shape::galley_with_override_text_color(open.center() - g.size() / 2.0, g, m.on_surface_variant));
 
-    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open, actions }
+    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open }
 }
 
 #[cfg(test)]
@@ -903,7 +822,6 @@ mod tests {
         zone: crate::zones::ZoneTime,
         others: Vec<(String, String, String, String)>,
         agenda: Vec<(String, String)>,
-        pomo: PomoCard,
         pinned: bool,
     }
 
@@ -920,18 +838,17 @@ mod tests {
                 zone: zone(14),
                 others: vec![],
                 agenda: vec![],
-                pomo: PomoCard { idle: true, text: "25:00".into(), phase: "Фокус".into(), today: "Сегодня: 0".into(), profile: "Классика".into(), ..Default::default() },
                 pinned: false,
             }
         }
 
         fn scene(&self, ctx: &egui::Context, kind: SensorId, m: Option<&Metrics>) -> Scene {
             let busy = |d: NaiveDate| d.day() % 5 == 0;
-            build(ctx, &Input { kind, cfg: &self.cfg, m3: &self.m3, metrics: m, hist: &self.hist, cores: &self.cores, procs: &self.procs, zone: &self.zone, others: &self.others, agenda: &self.agenda, busy: &busy, pomo: &self.pomo, pinned: self.pinned })
+            build(ctx, &Input { kind, cfg: &self.cfg, m3: &self.m3, metrics: m, hist: &self.hist, cores: &self.cores, procs: &self.procs, zone: &self.zone, others: &self.others, agenda: &self.agenda, busy: &busy, pinned: self.pinned })
         }
     }
 
-    const ALL: [SensorId; 8] = crate::config::SENSOR_IDS;
+    const ALL: [SensorId; 7] = crate::config::SENSOR_IDS;
 
     #[test]
     fn every_card_fits_its_window() {
@@ -993,10 +910,6 @@ mod tests {
         let feb = fx.scene(&ctx, SensorId::Time, None);
         fx.zone.wall = NaiveDate::from_ymd_opt(2026, 8, 31).unwrap().and_hms_opt(23, 0, 0).unwrap();
         assert_eq!(feb.size, fx.scene(&ctx, SensorId::Time, None).size);
-        // Pomodoro: кнопки и подписи не меняют высоту
-        let idle = fx.scene(&ctx, SensorId::Pomodoro, None);
-        fx.pomo = PomoCard { running: true, progress: 0.7, text: "7:30".into(), phase: "Перерыв".into(), ..fx.pomo.clone() };
-        assert_eq!(idle.size, fx.scene(&ctx, SensorId::Pomodoro, None).size);
     }
 
     #[test]
@@ -1018,28 +931,6 @@ mod tests {
         fx.agenda.truncate(4);
         let four = fx.scene(&ctx, SensorId::Time, None).size.y;
         assert!(many > four && four > three);
-    }
-
-    #[test]
-    fn pomodoro_buttons_follow_state() {
-        let ctx = crate::fonts::test_context();
-        let _l = crate::i18n::lock_lang("ru");
-        let mut fx = Fx::new();
-        let actions = |fx: &Fx| fx.scene(&ctx, SensorId::Pomodoro, None).actions.iter().map(|a| a.1).collect::<Vec<_>>();
-        // в покое пропускать и сбрасывать нечего
-        assert_eq!(actions(&fx), vec![Action::PomoToggle]);
-        fx.pomo.idle = false;
-        fx.pomo.running = true;
-        fx.pomo.progress = 0.4;
-        assert_eq!(actions(&fx), vec![Action::PomoToggle, Action::PomoSkip, Action::PomoReset]);
-        fx.pomo.running = false;
-        fx.pomo.is_break = true;
-        let s = fx.scene(&ctx, SensorId::Pomodoro, None);
-        assert_eq!(s.actions.len(), 3);
-        // кнопки одной ширины, в одну строку, не накрывают друг друга
-        let w = s.actions[0].0.width();
-        assert!(s.actions.iter().all(|(r, _)| (r.width() - w).abs() < 0.01 && r.min.y == s.actions[0].0.min.y));
-        assert!(s.actions.windows(2).all(|p| p[0].0.max.x < p[1].0.min.x));
     }
 
     #[test]

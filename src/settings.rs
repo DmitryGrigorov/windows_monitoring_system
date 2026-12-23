@@ -15,11 +15,10 @@ use crate::update;
 use egui::{pos2, vec2, Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea, Sense, Slider, Stroke, Ui};
 
 /// Разделы: id (он же аргумент `--settings`), значок, название в меню, заголовок страницы.
-const PAGES: [(&str, char, &str, &str); 9] = [
+const PAGES: [(&str, char, &str, &str); 8] = [
     ("taskbar", ic::TASKBAR, "Панель задач", "Капсула в панели задач"),
     ("floating", ic::WINDOW, "Поверх окон", "Плавающая капсула"),
     ("blocks", ic::LAYOUT, "Блоки", "Блоки и датчики"),
-    ("pomodoro", ic::TIMER, "Pomodoro", "Pomodoro"),
     ("clocks", ic::GLOBE, "Часы", "Часы и часовые пояса"),
     ("calendar", ic::CALENDAR, "Календарь", "Календарь и задачи"),
     ("sources", ic::SENSORS, "Источники", "Источники данных"),
@@ -27,9 +26,9 @@ const PAGES: [(&str, char, &str, &str); 9] = [
     ("system", ic::SETTINGS, "Система", "Система и обновления"),
 ];
 /// Меню слева — три группы разделов из `PAGES`.
-const GROUPS: [(&str, &[&str]); 3] = [("Капсулы", &["taskbar", "floating", "blocks"]), ("Мини-приложения", &["pomodoro", "clocks", "calendar"]), ("Приложение", &["sources", "look", "system"])];
+const GROUPS: [(&str, &[&str]); 3] = [("Капсулы", &["taskbar", "floating", "blocks"]), ("Мини-приложения", &["clocks", "calendar"]), ("Приложение", &["sources", "look", "system"])];
 
-pub const TABS: [&str; 9] = ["taskbar", "floating", "blocks", "pomodoro", "clocks", "calendar", "sources", "look", "system"];
+pub const TABS: [&str; 8] = ["taskbar", "floating", "blocks", "clocks", "calendar", "sources", "look", "system"];
 
 const SEEDS: [(&str, &str); 6] = [("Indigo", "#3F51B5"), ("Teal", "#009688"), ("Emerald", "#2E7D5B"), ("Deep Purple", "#673AB7"), ("Amber", "#FFB300"), ("Rose", "#C2185B")];
 
@@ -50,7 +49,6 @@ mod ic {
     pub const OPACITY: char = '\u{E81E}';
     pub const FONT: char = '\u{E8D2}';
     pub const GLOBE: char = '\u{E774}';
-    pub const TIMER: char = '\u{E916}';
     pub const POWER: char = '\u{E7E8}';
     pub const SYNC: char = '\u{E895}';
     pub const FOLDER: char = '\u{E8B7}';
@@ -61,7 +59,6 @@ mod ic {
 fn sensor_label(id: SensorId) -> String {
     match id {
         SensorId::Time => t("Время и дата"),
-        SensorId::Pomodoro => t("Pomodoro: кольцо и время"),
         SensorId::Cpu => t("CPU: загрузка, °C, микро-график"),
         SensorId::Gpu => t("GPU: загрузка, °C, видеопамять"),
         SensorId::Ram => t("RAM: занято / всего + давление памяти"),
@@ -605,26 +602,6 @@ fn sources_page(ui: &mut Ui, app: &mut App, m: &M3) {
 
 /* ───────────────────────────── мини-приложения ───────────────────────────── */
 
-fn pomodoro_page(ui: &mut Ui, app: &mut App, m: &M3) {
-    section(ui, m, ic::TIMER, "Pomodoro", Some("Щелчок по кольцу в капсуле — старт / пауза, колесо мыши — ± минуты, двойной щелчок — окно Pomodoro"), |ui| {
-        let p = &mut app.cfg.pomodoro;
-        ui.label(RichText::new(t("Профиль: фокус / перерыв / длинный перерыв")).size(14.0));
-        ui.spacing_mut().item_spacing.y = 6.0;
-        for prof in &crate::pomodoro::PROFILES {
-            ui.radio_value(&mut p.profile_id, prof.id.to_string(), format!("{} — {} / {} / {} {}", t(prof.name), prof.work, prof.short, prof.long, t("мин")));
-        }
-        ui.add_space(6.0);
-        switch_row(ui, m, "Перерыв начинается сам", None, &mut p.auto_start_breaks);
-        switch_row(ui, m, "Фокус после перерыва начинается сам", None, &mut p.auto_start_work);
-        switch_row(ui, m, "Звук в конце фазы", None, &mut p.sound);
-        row(ui, m, "Таймер и история сессий", None, |ui| {
-            if ui.button(t("Открыть Pomodoro")).clicked() {
-                app.open_planner(Some("pomodoro"));
-            }
-        });
-    });
-}
-
 fn clocks_page(ui: &mut Ui, app: &mut App, m: &M3) {
     section(ui, m, ic::GLOBE, "Часовые пояса", Some("Капсула показывает время главного пояса; колесо мыши на времени — следующий пояс"), |ui| {
         let now = chrono::Utc::now();
@@ -1064,7 +1041,7 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
         }
     });
     section(ui, m, ic::FOLDER, "Файлы", None, |ui| {
-        row(ui, m, "Папка настроек", Some("config.json, задачи, Pomodoro и журнал log.txt"), |ui| {
+        row(ui, m, "Папка настроек", Some("config.json, задачи и журнал log.txt"), |ui| {
             if ui.button(t("Открыть")).clicked() {
                 crate::platform::open_folder(&crate::config::data_dir());
             }
@@ -1109,7 +1086,6 @@ pub fn body(ui: &mut egui::Ui, app: &mut App) {
                         "floating" => floating_page(ui, app, &m),
                         "blocks" => blocks_page(ui, app, &m),
                         "sources" => sources_page(ui, app, &m),
-                        "pomodoro" => pomodoro_page(ui, app, &m),
                         "clocks" => clocks_page(ui, app, &m),
                         "calendar" => calendar_page(ui, app, &m),
                         "look" => look_page(ui, app, &m),
@@ -1197,7 +1173,7 @@ fn rail_footer(ui: &mut Ui, app: &mut App, m: &M3) {
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
-    use crate::testkit::{self, click, click_label, has, has_text, harness};
+    use crate::testkit::{self, click, has, has_text, harness};
     use egui::Role;
 
     fn settings<'a>(app: App) -> egui_kittest::Harness<'a, App> {
@@ -1422,15 +1398,7 @@ mod tests {
     #[test]
     fn mini_app_pages_open_the_planner() {
         let _l = crate::i18n::lock_lang("ru");
-        let mut h = on("pomodoro");
-        click_label(&mut h, &format!("{} — 50 / 10 / 30 {}", t("Глубокая работа 50/10"), t("мин")));
-        assert_eq!(h.state().cfg.pomodoro.profile_id, "deep50");
-        click(&mut h, Role::Switch, "Звук в конце фазы");
-        assert!(!h.state().cfg.pomodoro.sound);
-        click(&mut h, Role::Button, "Открыть Pomodoro");
-        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
-
-        click(&mut h, Role::Tab, "Часы");
+        let mut h = on("clocks");
         click(&mut h, Role::Button, "Сделать главным");
         assert_eq!(h.state().cfg.clocks.active_id, "z-moscow");
         click(&mut h, Role::Switch, "12-часовой формат");

@@ -15,7 +15,6 @@ mod metrics;
 mod monitor;
 mod planner;
 mod platform;
-mod pomodoro;
 mod procman;
 mod procs;
 mod settings;
@@ -70,11 +69,11 @@ impl log::Log for AppLog {
 /// Окна, которые аргументы просят открыть сразу.
 #[derive(Debug, PartialEq)]
 struct Windows {
-    /// `--settings [раздел]` (taskbar, floating, blocks, pomodoro, clocks, calendar, sources, look, system).
+    /// `--settings [раздел]` (taskbar, floating, blocks, clocks, calendar, sources, look, system).
     settings: Option<Option<String>>,
     /// `--monitor [раздел]` (cpu, gpu, ram, net, disk, power, processes).
     monitor: Option<Option<String>>,
-    /// `--planner [вкладка]` (calendar, pomodoro, zones).
+    /// `--planner [вкладка]` (calendar, board, zones).
     planner_tab: Option<Option<String>>,
     /// `--filter <текст>` — начальный фильтр списка процессов (для проверок).
     filter: String,

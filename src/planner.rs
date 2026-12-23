@@ -1,8 +1,8 @@
-//! Окно «Планировщик» (immediate viewport внутри `App::ui`): календарь с задачами дня, Pomodoro
+//! Окно «Планировщик» (immediate viewport внутри `App::ui`): календарь с задачами дня, доска
 //! и мировые часы. И здесь же — карточки напоминаний в правом нижнем углу рабочей области.
 //!
 //! Перенесено из версии на Tauri в урезанном виде: без подписок .ics, производственного
-//! календаря, разбора задач на естественном языке, фоновых звуков и своих профилей Pomodoro.
+//! календаря и разбора задач на естественном языке.
 use crate::agenda::{self, Draft, Intent, Issue, Slot};
 use crate::app::App;
 use crate::calendar::{self, Calendar};
@@ -10,15 +10,13 @@ use crate::config::ClockZone;
 use crate::fonts::ui_bold;
 use crate::format as fmt;
 use crate::i18n::t;
-use crate::pomodoro::{self, Phase};
 use crate::theme::{alpha, M3};
 use crate::zones;
 use crate::tasks::{Kind, Priority, Status, Task};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Timelike, Utc};
-use egui::epaint::{PathShape, PathStroke};
-use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
-pub const TABS: [&str; 4] = ["calendar", "board", "pomodoro", "zones"];
+pub const TABS: [&str; 3] = ["calendar", "board", "zones"];
 pub const NOTIFY_TITLE: &str = "Material HUD notify";
 
 /// Состояние окна, которое не хранится в конфиге.
@@ -42,24 +40,12 @@ impl PlannerUi {
     }
 }
 
-/// Команды Pomodoro из любого окна.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PomoCmd {
-    Toggle,
-    Skip,
-    Reset,
-    Plus,
-    Minus,
-}
-
 /* ───────────────────────────── напоминания ───────────────────────────── */
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum NoticeKind {
     /// Напоминание о задаче (идентификатор).
     Task(u64),
-    /// Сообщение Pomodoro — закрывается само.
-    Pomo,
     /// Вышла новая версия (её номер).
     Update(String),
     /// Нет источника датчиков процессора — предложение скачать LibreHardwareMonitor.
@@ -71,7 +57,6 @@ pub struct Notice {
     pub kind: NoticeKind,
     pub title: String,
     pub text: String,
-    pub at: std::time::Instant,
 }
 
 /// Что пользователь сделал с карточкой.
@@ -104,7 +89,7 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
         p.add(egui::epaint::Shadow { offset: [0, 3], blur: 10, spread: 0, color: Color32::from_black_alpha(90) }.as_shape(r, CornerRadius::same(12)));
         p.rect_filled(r, CornerRadius::same(12), m3.surface_container_high);
         p.rect_stroke(r, CornerRadius::same(12), Stroke::new(1.0, alpha(m3.outline_variant, 0.7)), StrokeKind::Inside);
-        let accent = if n.kind == NoticeKind::Pomo { m3.tertiary } else { m3.primary };
+        let accent = m3.primary;
         p.rect_filled(Rect::from_min_size(r.min + vec2(12.0, 14.0), vec2(3.0, 34.0)), CornerRadius::same(2), accent);
         let text_w = CARD_W - 24.0 - 12.0 - 30.0;
         let elide = |text: &str, font: FontId, color: Color32| {
@@ -129,7 +114,6 @@ pub fn notify_ui(ui: &mut Ui, m3: &M3, notices: &[Notice]) -> Option<NoticeActio
             NoticeKind::Task(_) => vec![(t("Готово"), 0), (t("Отложить на 10 минут"), 1)],
             NoticeKind::Update(_) => vec![(t("Что нового"), 2), (t("Пропустить версию"), 3)],
             NoticeKind::Sensors => vec![(t("Как подключить"), 4), (t("Не сейчас"), 5)],
-            NoticeKind::Pomo => vec![],
         };
         {
             let mut x = r.min.x + 24.0;
@@ -1566,73 +1550,6 @@ fn zone_picker(ui: &mut Ui, app: &mut App) {
     ui.label(RichText::new(t("Рабочий пояс")).color(muted));
 }
 
-/* ───────────────────────────── pomodoro ───────────────────────────── */
-
-fn pomodoro_tab(ui: &mut Ui, app: &mut App, m3: &M3) {
-    let now = Utc::now().timestamp_millis();
-    let s = app.pomo().state.clone();
-    let color = if s.phase.is_break() { m3.tertiary } else { m3.primary };
-    let idle = s.phase == Phase::Idle;
-    let mut cmd = None;
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(260.0);
-            let (rect, ring) = ui.allocate_exact_size(vec2(260.0, 220.0), Sense::hover());
-            let clock = pomodoro::clock(pomodoro::display_ms(&s, &app.cfg.pomodoro, now));
-            // циферблат нарисован фигурами: диктору — текстом
-            ring.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("{clock} · {}", t(s.phase.label()))));
-            let (c, r) = (rect.center(), 92.0);
-            let p = ui.painter();
-            p.circle_stroke(c, r, Stroke::new(10.0, if idle { alpha(m3.on_surface, 0.12) } else { alpha(color, 0.22) }));
-            let progress = s.progress(now);
-            if !idle && progress > 0.0 {
-                let n = ((progress * 160.0).ceil() as usize).max(2);
-                let pts: Vec<Pos2> = (0..=n).map(|k| {
-                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * progress * k as f32 / n as f32;
-                    c + vec2(a.cos(), a.sin()) * r
-                }).collect();
-                p.add(Shape::Path(PathShape::line(pts, PathStroke::new(10.0, if s.running { color } else { alpha(color, 0.55) }))));
-            }
-            p.text(c - vec2(0.0, 8.0), Align2::CENTER_CENTER, clock, FontId::proportional(40.0), m3.on_surface);
-            p.text(c + vec2(0.0, 26.0), Align2::CENTER_CENTER, t(s.phase.label()), FontId::proportional(13.0), if idle { m3.on_surface_variant } else { color });
-            ui.horizontal(|ui| {
-                ui.add_space(6.0);
-                let label = if idle { t("Старт") } else if s.running { t("Пауза") } else { t("Продолжить") };
-                if ui.add_sized(vec2(96.0, 32.0), egui::Button::new(RichText::new(label).strong())).clicked() {
-                    cmd = Some(PomoCmd::Toggle);
-                }
-                if ui.add_enabled(!idle, egui::Button::new(t("Пропустить")).min_size(vec2(0.0, 32.0))).clicked() {
-                    cmd = Some(PomoCmd::Skip);
-                }
-                if ui.add_enabled(!idle, egui::Button::new(t("Сброс")).min_size(vec2(0.0, 32.0))).clicked() {
-                    cmd = Some(PomoCmd::Reset);
-                }
-            });
-        });
-        ui.add_space(24.0);
-        ui.vertical(|ui| {
-            ui.label(RichText::new(t("Профиль")).strong());
-            for p in &pomodoro::PROFILES {
-                ui.radio_value(&mut app.cfg.pomodoro.profile_id, p.id.to_string(), format!("{} — {} / {} / {} {}", t(p.name), p.work, p.short, p.long, t("мин")));
-            }
-            ui.add_space(10.0);
-            ui.checkbox(&mut app.cfg.pomodoro.auto_start_breaks, t("Перерыв начинается сам"));
-            ui.checkbox(&mut app.cfg.pomodoro.auto_start_work, t("Фокус после перерыва начинается сам"));
-            ui.checkbox(&mut app.cfg.pomodoro.sound, t("Звук в конце фазы"));
-            ui.add_space(10.0);
-            ui.label(RichText::new(t("Сегодня")).strong());
-            ui.label(app.pomo_today());
-            let done = s.completed_in_set;
-            ui.label(RichText::new(format!("{}: {} / {}", t("До длинного перерыва"), done, pomodoro::profile(&app.cfg.pomodoro.profile_id).cycles)).color(m3.on_surface_variant));
-            ui.add_space(10.0);
-            ui.label(RichText::new(t("В капсуле: щелчок по кольцу — старт / пауза, колесо мыши — ± минуты.")).color(m3.on_surface_variant));
-        });
-    });
-    if let Some(c) = cmd {
-        app.pomo_cmd(c);
-    }
-}
-
 /* ───────────────────────────── пояса ───────────────────────────── */
 
 fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
@@ -1711,7 +1628,7 @@ pub fn body(ui: &mut egui::Ui, app: &mut App) {
     }
     egui::Panel::top("planner-tabs").frame(egui::Frame::new().fill(m3.surface_container_low).inner_margin(egui::Margin::symmetric(12, 8))).show(ui, |ui| {
         ui.horizontal(|ui| {
-            for (id, label) in [("calendar", "Календарь и задачи"), ("board", "Доска"), ("pomodoro", "Pomodoro"), ("zones", "Часовые пояса")] {
+            for (id, label) in [("calendar", "Календарь и задачи"), ("board", "Доска"), ("zones", "Часовые пояса")] {
                 if ui.selectable_label(tab == id, RichText::new(t(label)).size(14.0)).clicked() {
                     tab = id.to_string();
                 }
@@ -1722,7 +1639,6 @@ pub fn body(ui: &mut egui::Ui, app: &mut App) {
         });
     });
     egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(16)).show(ui, |ui| match tab.as_str() {
-        "pomodoro" => pomodoro_tab(ui, app, &m3),
         "zones" => zones_tab(ui, app, &mut st, &m3),
         "board" => board_tab(ui, app, &mut st, &m3),
         _ => calendar_tab(ui, app, &mut st, &m3),
@@ -1764,8 +1680,8 @@ mod tests {
         testkit::request_close(&mut h);
         h.run();
         assert_eq!(h.state().cfg.planner_tab, "calendar");
-        click(&mut h, Role::Button, "Pomodoro");
-        assert_eq!(h.state().cfg.planner_tab, "pomodoro");
+        click(&mut h, Role::Button, "Доска");
+        assert_eq!(h.state().cfg.planner_tab, "board");
         click(&mut h, Role::Button, "Часовые пояса");
         assert_eq!(h.state().cfg.planner_tab, "zones");
         click(&mut h, Role::Button, "Календарь и задачи");
@@ -2054,25 +1970,6 @@ mod tests {
     }
 
     #[test]
-    fn pomodoro_buttons_drive_the_timer() {
-        let _l = crate::i18n::lock_lang("ru");
-        let mut h = planner("pomodoro");
-        assert!(has(&h, "25:00 · Готов к фокусу"));
-        click(&mut h, Role::Button, "Старт");
-        assert!(h.state().pomo().state.running);
-        click(&mut h, Role::Button, "Пауза");
-        assert!(!h.state().pomo().state.running);
-        click(&mut h, Role::Button, "Продолжить");
-        click(&mut h, Role::Button, "Пропустить");
-        assert!(h.state().pomo().state.phase.is_break());
-        click(&mut h, Role::Button, "Сброс");
-        assert_eq!(h.state().pomo().state.phase, Phase::Idle);
-        click(&mut h, Role::CheckBox, "Перерыв начинается сам");
-        assert!(!h.state().cfg.pomodoro.auto_start_breaks);
-        assert!(has_text(&h, "До длинного перерыва: 0 / 4"));
-    }
-
-    #[test]
     fn zones_add_rename_and_remove() {
         let _l = crate::i18n::lock_lang("ru");
         let mut h = planner("zones");
@@ -2101,15 +1998,14 @@ mod tests {
         let _l = crate::i18n::lock_lang("ru");
         let m3 = M3::build("#3F51B5", true);
         let notices = vec![
-            Notice { kind: NoticeKind::Task(7), title: "Созвон".into(), text: "Сегодня в 14:30".into(), at: std::time::Instant::now() },
-            Notice { kind: NoticeKind::Update("9.9.9".into()), title: "Windows Monitoring System 9.9.9".into(), text: "".into(), at: std::time::Instant::now() },
-            Notice { kind: NoticeKind::Sensors, title: "Нет датчиков".into(), text: "".into(), at: std::time::Instant::now() },
-            Notice { kind: NoticeKind::Pomo, title: "Фокус завершён".into(), text: "".into(), at: std::time::Instant::now() },
+            Notice { kind: NoticeKind::Task(7), title: "Созвон".into(), text: "Сегодня в 14:30".into() },
+            Notice { kind: NoticeKind::Update("9.9.9".into()), title: "Windows Monitoring System 9.9.9".into(), text: "".into() },
+            Notice { kind: NoticeKind::Sensors, title: "Нет датчиков".into(), text: "".into() },
         ];
         let size = notify_size(notices.len());
         assert_eq!(size.x, CARD_W + PAD * 2.0);
         let mut got: Vec<String> = vec![];
-        for (label, n) in [("Готово", 0), ("Отложить на 10 минут", 0), ("Что нового", 0), ("Пропустить версию", 0), ("Как подключить", 0), ("Не сейчас", 0), ("Закрыть", 3)] {
+        for (label, n) in [("Готово", 0), ("Отложить на 10 минут", 0), ("Что нового", 0), ("Пропустить версию", 0), ("Как подключить", 0), ("Не сейчас", 0), ("Закрыть", 1)] {
             let action = std::cell::Cell::new(None);
             let mut h = egui_kittest::Harness::builder().with_size(size).allow_missing_glyphs().build_ui(|ui| {
                 if let Some(a) = notify_ui(ui, &m3, &notices) {
@@ -2128,6 +2024,6 @@ mod tests {
             h.run();
             got.push(action.take().unwrap_or_default());
         }
-        assert_eq!(got, ["done 0", "snooze 0", "open 1", "skip 1", "sensors 2", "dismiss 2", "dismiss 3"]);
+        assert_eq!(got, ["done 0", "snooze 0", "open 1", "skip 1", "sensors 2", "dismiss 2", "dismiss 1"]);
     }
 }

@@ -111,13 +111,6 @@ pub fn click(h: &mut Harness<'_, App>, role: Role, label: &str) {
     h.run();
 }
 
-pub fn click_label(h: &mut Harness<'_, App>, label: &str) {
-    h.get_all_by_label(label).next().unwrap_or_else(|| panic!("нет «{label}»")).scroll_to_me();
-    h.run();
-    h.get_all_by_label(label).next().unwrap_or_else(|| panic!("нет «{label}»")).click();
-    h.run();
-}
-
 /// Щелчок по `n`-му элементу с такой ролью и подписью.
 pub fn click_nth(h: &mut Harness<'_, App>, role: Role, label: &str, n: usize) {
     h.get_all_by_role_and_label(role, label).nth(n).unwrap_or_else(|| panic!("нет «{label}» №{n}")).scroll_to_me();

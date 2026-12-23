@@ -26,27 +26,11 @@ pub struct Input<'a> {
     pub tb: &'a TaskbarState,
     /// Время в главном поясе виджета.
     pub zone: &'a crate::zones::ZoneTime,
-    pub pomo: &'a Pomo,
     /// Сцена плавающей капсулы: свой набор блоков (`SensorSlot::floating`).
     pub floating: bool,
     /// Столбик: блоки друг под другом, разделители горизонтальные (только плавающая капсула).
     pub vertical: bool,
 }
-
-/// Состояние Pomodoro для кольца в капсуле.
-#[derive(Clone, Debug, Default)]
-pub struct Pomo {
-    pub idle: bool,
-    pub running: bool,
-    pub is_break: bool,
-    /// 0..1.
-    pub progress: f32,
-    /// «24:15».
-    pub text: String,
-}
-
-/// Ширина кольца Pomodoro в блоке: щелчок по нему — старт / пауза, по остальному блоку — карточка.
-pub const POMO_RING: f32 = 22.0;
 
 pub struct Scene {
     pub shapes: Vec<Shape>,
@@ -135,7 +119,7 @@ impl Ctx<'_> {
     /// Текст с зарезервированной шириной `min_ch` (в цифрах), при `right` прижат вправо.
     fn text(&self, text: &str, size: f32, weight: u32, color: Color32, min_ch: f32, right: bool) -> Item {
         let g = self.galley(text, size, weight);
-        // любой непрозрачный текст капсулы читается на её фоне (предупреждения, акцент Pomodoro)
+        // любой непрозрачный текст капсулы читается на её фоне (предупреждения)
         let color = if color.a() == 255 { ensure_contrast(color, self.pal.bg, 4.5) } else { color };
         let w = g.size().x.max(min_ch * self.ch(size, weight));
         let dx = if right { w - g.size().x } else { 0.0 };
@@ -261,7 +245,7 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
     // подписи скрыты. До первого замера считаем, что источник есть, — чтобы блок не прыгал.
     let cpu_sensors = m.is_none_or(|m| m.sensors.lhm || m.cpu.temp_c.is_some());
     Some(match id {
-        SensorId::Time | SensorId::Pomodoro => return None,
+        SensorId::Time => return None,
         SensorId::Cpu => {
             let mut bottom = vec![];
             if cfg.taskbar.show_temps && cpu_sensors {
@@ -393,46 +377,6 @@ fn sensor_cell(c: &Ctx, id: SensorId, i: &Input) -> Option<Cell> {
     })
 }
 
-/// Кольцо Pomodoro: покой — контур с ▶, фокус — primary, перерыв — tertiary, пауза — приглушено с ‖.
-fn pomo_ring(p: &Pomo, color: Color32, fg: Color32) -> Item {
-    let (size, r) = (POMO_RING, 9.0);
-    let (idle, running, progress) = (p.idle, p.running, p.progress);
-    Item::new(
-        vec2(size, size),
-        Box::new(move |pos, out| {
-            let c = pos + vec2(size / 2.0, size / 2.0);
-            out.push(Shape::circle_stroke(c, r, egui::Stroke::new(2.2, if idle { alpha(fg, 0.35) } else { alpha(color, 0.25) })));
-            if !idle && progress > 0.0 {
-                let n = ((progress * 48.0).ceil() as usize).max(2);
-                let pts: Vec<Pos2> = (0..=n).map(|k| {
-                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * progress * k as f32 / n as f32;
-                    c + vec2(a.cos(), a.sin()) * r
-                }).collect();
-                out.push(Shape::Path(PathShape::line(pts, PathStroke::new(2.2, if running { color } else { alpha(color, 0.55) }))));
-            }
-            if running {
-                return; // состояние видно по цвету; значок появляется только когда таймер стоит
-            }
-            if idle {
-                out.push(Shape::convex_polygon(vec![c + vec2(-2.4, -3.8), c + vec2(3.8, 0.0), c + vec2(-2.4, 3.8)], fg, egui::Stroke::NONE));
-            } else {
-                for dx in [-2.8, 0.8] {
-                    out.push(Shape::rect_filled(Rect::from_min_size(c + vec2(dx, -3.5), vec2(2.0, 7.0)), CornerRadius::same(1), color));
-                }
-            }
-        }),
-    )
-}
-
-/// Блок Pomodoro: кольцо и время одной строкой. Подписи нет: значок показывает состояние, цвет — фазу.
-fn pomo_cell(c: &Ctx, i: &Input) -> Cell {
-    let p = i.pomo;
-    let color = if p.is_break { i.m3.tertiary } else { i.m3.primary };
-    let text_color = if !p.idle && p.running { color } else { c.pal.label };
-    let items = vec![pomo_ring(p, color, c.fg), c.text(&p.text, c.top_size(), 600, text_color, 5.0, false)];
-    Cell { top: Line { items, gap: 6.0, height: POMO_RING }, bottom: None, min_w: 0.0, spread: false }
-}
-
 /// Подпись пояса у времени: мелкий тихий текст у верха цифр, не плашка.
 fn zone_tag(i: &Input) -> String {
     zone_label(i, &i.zone.code, i.zone.offset_min)
@@ -530,7 +474,6 @@ fn layout(ctx: &egui::Context, i: &Input, skip: &[SensorId]) -> Scene {
     for slot in tb.sensors.iter().filter(|s| s.shown(i.floating) && !skip.contains(&s.id)) {
         let cell = match slot.id {
             SensorId::Time => Some(time_cell(&c, i, one_line)),
-            SensorId::Pomodoro => Some(pomo_cell(&c, i)),
             id => sensor_cell(&c, id, i),
         };
         if let Some(cell) = cell {
@@ -752,7 +695,6 @@ mod tests {
         m3: M3,
         tb: TaskbarState,
         zone: crate::zones::ZoneTime,
-        pomo: Pomo,
         hist: Vec<f32>,
     }
 
@@ -762,11 +704,11 @@ mod tests {
             for s in &mut cfg.taskbar.sensors {
                 s.visible = true;
             }
-            Fx { cfg, m3: M3::build("#3F51B5", true), tb: TaskbarState::default(), zone: zone(), pomo: Pomo { idle: true, text: "25:00".into(), ..Default::default() }, hist: (0..80).map(|i| (i * 7 % 100) as f32).collect() }
+            Fx { cfg, m3: M3::build("#3F51B5", true), tb: TaskbarState::default(), zone: zone(), hist: (0..80).map(|i| (i * 7 % 100) as f32).collect() }
         }
 
         fn scene(&self, ctx: &egui::Context, m: Option<&Metrics>, floating: bool, vertical: bool) -> Scene {
-            build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: m, cpu_hist: &self.hist, tb: &self.tb, zone: &self.zone, pomo: &self.pomo, floating, vertical })
+            build(ctx, &Input { cfg: &self.cfg, m3: &self.m3, metrics: m, cpu_hist: &self.hist, tb: &self.tb, zone: &self.zone, floating, vertical })
         }
     }
 
@@ -838,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn time_and_pomodoro_keep_their_width() {
+    fn time_keeps_its_width() {
         for ctx in [crate::fonts::test_context(), crate::fonts::windows_context()] {
         let _l = crate::i18n::lock_lang("ru");
         let mut fx = Fx::new();
@@ -853,10 +795,8 @@ mod tests {
         for ((h12, sec), long) in [(false, false), (true, false), (false, true), (true, true)].into_iter().flat_map(|v| [(v, "UTC+12"), (v, "UTC−11")]) {
             fx.cfg.taskbar.hour12 = h12;
             fx.cfg.taskbar.show_seconds = sec;
-            fx.pomo = Pomo { idle: true, text: "25:00".into(), ..Default::default() };
             fx.zone.code = long.into();
             let a = fx.scene(&ctx, None, false, false);
-            fx.pomo = Pomo { running: true, progress: 0.5, text: "1:00".into(), ..Default::default() };
             fx.zone.code = "МСК".into();
             fx.zone.wall = fx.zone.wall.with_hour(1).unwrap();
             let b = fx.scene(&ctx, None, false, false);
@@ -915,7 +855,7 @@ mod tests {
         let _l = crate::i18n::lock_lang("ru");
         let fx = Fx::new();
         // до первого замера место зарезервировано под все блоки
-        assert_eq!(fx.scene(&ctx, None, false, false).zones.len(), 8);
+        assert_eq!(fx.scene(&ctx, None, false, false).zones.len(), crate::config::SENSOR_IDS.len());
         let mut m = low();
         m.gpu = None;
         m.sensors.lhm = false;
@@ -1019,24 +959,6 @@ mod tests {
         assert_eq!(radius(vec2(200.0, 44.0)), CornerRadius::same(22));
         assert_eq!(radius(vec2(50.0, 300.0)), CornerRadius::same(14));
         assert_eq!(radius(vec2(2000.0, 1000.0)), CornerRadius::same(255));
-    }
-
-    #[test]
-    fn pomodoro_ring_shows_state() {
-        let ctx = crate::fonts::test_context();
-        let _l = crate::i18n::lock_lang("ru");
-        let mut fx = Fx::new();
-        fx.cfg.taskbar.sensors = vec![SensorSlot { id: SensorId::Pomodoro, visible: true, floating: None }];
-        let count = |fx: &Fx| fx.scene(&ctx, None, false, false).shapes.len();
-        // покой: контур, ▶, текст
-        let idle = count(&fx);
-        // идёт: контур, дуга, текст — без значка
-        fx.pomo = Pomo { running: true, progress: 0.3, text: "17:00".into(), ..Default::default() };
-        let running = count(&fx);
-        // пауза перерыва: контур, дуга, ‖ (две палочки), текст
-        fx.pomo = Pomo { is_break: true, progress: 0.3, text: "03:00".into(), ..Default::default() };
-        let paused = count(&fx);
-        assert_eq!((idle, running, paused), (3, 3, 5));
     }
 
     #[test]

@@ -391,7 +391,7 @@ pub fn open_folder(path: &std::path::Path) {
 #[cfg(test)]
 pub static SIDE_EFFECTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-/// Короткий системный звук: конец фазы Pomodoro, напоминание.
+/// Короткий системный звук: напоминание о задаче.
 pub fn chime() {
     #[cfg(test)]
     SIDE_EFFECTS.lock().unwrap().push("chime".into());

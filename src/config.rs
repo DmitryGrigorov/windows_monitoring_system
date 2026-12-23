@@ -11,7 +11,6 @@ pub const APP_ID: &str = "com.materialhud.native";
 #[serde(rename_all = "camelCase")]
 pub enum SensorId {
     Time,
-    Pomodoro,
     Cpu,
     Gpu,
     Ram,
@@ -20,7 +19,7 @@ pub enum SensorId {
     Disk,
 }
 
-pub const SENSOR_IDS: [SensorId; 8] = [SensorId::Time, SensorId::Pomodoro, SensorId::Cpu, SensorId::Gpu, SensorId::Ram, SensorId::Power, SensorId::Disk, SensorId::Net];
+pub const SENSOR_IDS: [SensorId; 7] = [SensorId::Time, SensorId::Cpu, SensorId::Gpu, SensorId::Ram, SensorId::Power, SensorId::Disk, SensorId::Net];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +40,13 @@ impl SensorSlot {
             self.visible
         }
     }
+}
+
+/// Блоки ленты из файла; неизвестные (удалённый в 0.3.26 Pomodoro, блоки будущих версий) пропускаются,
+/// а не ломают разбор всего конфига.
+fn known_sensors<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<SensorSlot>, D::Error> {
+    let raw = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(raw.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +148,7 @@ pub struct Taskbar {
     pub position: String,
     /// Отступ от края / трея, логические пиксели.
     pub offset: f32,
+    #[serde(deserialize_with = "known_sensors")]
     pub sensors: Vec<SensorSlot>,
     /// Микро-график CPU рядом с числом: "breakdown" | "spark" | "none".
     pub cpu_graph: String,
@@ -256,23 +263,6 @@ pub struct Clocks {
 impl Default for Clocks {
     fn default() -> Self {
         Self { zones: vec![ClockZone::local(), ClockZone { id: "z-moscow".into(), time_zone: "Europe/Moscow".into(), label: String::new() }], active_id: "z-local".into() }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Pomodoro {
-    /// Встроенный профиль: "classic" | "deep50" | "deep90".
-    pub profile_id: String,
-    pub auto_start_breaks: bool,
-    pub auto_start_work: bool,
-    /// Звук в конце фазы.
-    pub sound: bool,
-}
-
-impl Default for Pomodoro {
-    fn default() -> Self {
-        Self { profile_id: "classic".into(), auto_start_breaks: true, auto_start_work: false, sound: true }
     }
 }
 
@@ -425,10 +415,9 @@ pub struct AppConfig {
     pub floating: Floating,
     pub monitor: Monitor,
     pub clocks: Clocks,
-    pub pomodoro: Pomodoro,
     pub notifications: Notifications,
     pub work_day: WorkDay,
-    /// Открытая вкладка планировщика: "calendar" | "board" | "pomodoro" | "zones".
+    /// Открытая вкладка планировщика: "calendar" | "board" | "zones".
     pub planner_tab: String,
     /// Режим календаря планировщика: "year" | "month" | "week" (пусто — месяц).
     pub planner_view: String,
@@ -576,6 +565,15 @@ mod tests {
         assert_eq!(cfg.taskbar.sensors.len(), SENSOR_IDS.len());
         assert_eq!(cfg.taskbar.sensors[0], SensorSlot { id: SensorId::Cpu, visible: true, floating: None });
         assert!(!cfg.taskbar.sensors.iter().find(|s| s.id == SensorId::Time).unwrap().visible);
+    }
+
+    /// Конфиг до 0.3.26: блок Pomodoro в ленте и его настройки. Блок пропадает, остальное читается.
+    #[test]
+    fn removed_pomodoro_block_is_dropped() {
+        let cfg = AppConfig::from_json(r#"{"pomodoro":{"sound":false},"plannerTab":"pomodoro","taskbar":{"dividers":true,"sensors":[{"id":"time","visible":true},{"id":"pomodoro","visible":true},{"id":"cpu","visible":false}]}}"#).unwrap();
+        assert!(cfg.taskbar.dividers);
+        assert_eq!(cfg.taskbar.sensors.len(), SENSOR_IDS.len());
+        assert_eq!(cfg.taskbar.sensors[..2], [SensorSlot { id: SensorId::Time, visible: true, floating: None }, SensorSlot { id: SensorId::Cpu, visible: false, floating: None }]);
     }
 
     #[test]
