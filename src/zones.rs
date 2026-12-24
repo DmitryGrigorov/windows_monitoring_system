@@ -55,6 +55,11 @@ pub fn is_local(z: &ClockZone) -> bool {
     z.time_zone == "local"
 }
 
+/// Consistent day/night cue in the widget and the comparison view.
+pub fn daylight(wall: &NaiveDateTime) -> bool {
+    (7..19).contains(&chrono::Timelike::hour(wall))
+}
+
 fn parse(tz: &str) -> Option<Tz> {
     tz.parse::<Tz>().ok()
 }

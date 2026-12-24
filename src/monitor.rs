@@ -20,7 +20,8 @@ use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Key, Rect, RichTex
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
-pub const TABS: [&str; 7] = ["cpu", "gpu", "ram", "net", "disk", "power", "processes"];
+mod health;
+pub const TABS: [&str; 8] = ["cpu", "gpu", "ram", "net", "disk", "power", "health", "processes"];
 const GAP: f32 = 16.0;
 const ROW_H: f32 = 26.0;
 /// Строк в списках «кто нагружает» на страницах монитора.
@@ -187,7 +188,8 @@ fn all_processes(ui: &mut Ui, panel: Rect) -> bool {
 fn corner_button(ui: &mut Ui, panel: Rect, text: String) -> bool {
     let w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(12.5), Color32::WHITE).size().x + 2.0 * ui.spacing().button_padding.x + 4.0;
     let r = Rect::from_min_size(pos2(panel.max.x - w - 10.0, panel.min.y + 7.0), vec2(w, 24.0));
-    ui.put(r, egui::Button::new(RichText::new(text).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked()
+    // Overlay the button without rewinding the layout cursor into this panel.
+    ui.place(r, egui::Button::new(RichText::new(text).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked()
 }
 
 /// «Да» / «Нет» для флагов («Системный диск», «Файл подкачки»).
@@ -377,7 +379,6 @@ fn cpu_page(ui: &mut Ui, p: &Page) -> Option<Nav> {
             c.stats(&items);
         });
     }
-    // кнопки списка — последними: `ui.put` переносит курсор раскладки к кнопке, и панель после неё легла бы поверх
     top_actions(ui, p, hits, rects[1], "cpu")
 }
 
@@ -848,6 +849,7 @@ fn rail(ui: &mut Ui, m3: &M3, m: Option<&Metrics>, h: &History, tab: &mut String
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(line.shrink2(vec2(8.0, 0.0)), CornerRadius::ZERO, m3.outline_variant);
     ui.add_space(6.0);
+    go(ui, "health", "Здоровье", m.map(health::summary).unwrap_or_else(dash), None);
     go(ui, "processes", "Процессы", m.map(|m| format!("{} {}", m.cpu.processes, t("процессов"))).unwrap_or_else(dash), None);
     if let Some(m) = m {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -1094,7 +1096,8 @@ fn processes(ui: &mut Ui, app: &mut App, st: &mut MonitorUi, m: Option<&Metrics>
     }
     // панель инструментов; в узком окне переносится на вторую строку, а не уезжает за край
     ui.horizontal_wrapped(|ui| {
-        let edit = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t("Поиск: имя, PID, пользователь, команда")).desired_width(240.0)).on_hover_text(t("Несколько слов через пробел — должны совпасть все. F3 или Ctrl+F"));
+        let edit = ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(t("Поиск процессов")).desired_width(240.0))
+            .on_hover_text(format!("{}\n{}", t("Поиск: имя, PID, пользователь, команда"), t("Несколько слов через пробел — должны совпасть все. F3 или Ctrl+F")));
         edit.widget_info(|| {
             let mut info = egui::WidgetInfo::text_edit(true, "", &st.filter, t("Поиск: имя, PID, пользователь, команда"));
             info.label = Some(t("Поиск"));
@@ -1472,7 +1475,7 @@ pub fn body(ui: &mut egui::Ui, app: &mut App) {
             ui.label(RichText::new(t("Ждём данные датчиков…")).color(m3.on_surface_variant));
             return;
         };
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(("resource", &tab)).auto_shrink([false, false]).show(ui, |ui| {
             // содержимое не шире 1100 и по центру, как страница
             let avail = ui.available_width();
             let w = (avail - 48.0).min(1100.0);
@@ -1488,6 +1491,7 @@ pub fn body(ui: &mut egui::Ui, app: &mut App) {
                         "ram" => ram_page(ui, &page),
                         "net" => rates_page(ui, &page, true),
                         "disk" => rates_page(ui, &page, false),
+                        "health" => { health::show(ui, &page); None },
                         _ => power_page(ui, &page),
                     };
                 });
@@ -1573,11 +1577,27 @@ mod ui_tests {
     }
 
     #[test]
+    fn corner_buttons_leave_room_for_the_next_adapter() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = harness(testkit::app(), |ui, app| {
+            for width in [580., 1000.] {
+                let first = panel(ui, app.m3(), width, |c| c.space(260.));
+                let bottom = ui.cursor().min.y;
+                corner_button(ui, first, t("Открыть параметры"));
+                assert_eq!(bottom, ui.cursor().min.y);
+                let next = panel(ui, app.m3(), width, |c| c.space(40.));
+                assert!(next.top() >= first.bottom());
+            }
+        });
+        h.run();
+    }
+
+    #[test]
     fn resource_pages_and_rail() {
         let _l = crate::i18n::lock_lang("ru");
         let mut h = monitor("nonsense", true);
         assert_eq!(h.state().cfg.monitor.tab, "processes");
-        for (id, title) in [("cpu", "Процессор"), ("gpu", "Видеокарта"), ("ram", "Память"), ("net", "Сеть"), ("disk", "Диск"), ("power", "Потребление"), ("processes", "Процессы")] {
+        for (id, title) in [("cpu", "Процессор"), ("gpu", "Видеокарта"), ("ram", "Память"), ("net", "Сеть"), ("disk", "Диск"), ("power", "Потребление"), ("health","Здоровье"), ("processes", "Процессы")] {
             click(&mut h, Role::Tab, title);
             assert_eq!(h.state().cfg.monitor.tab, id);
         }

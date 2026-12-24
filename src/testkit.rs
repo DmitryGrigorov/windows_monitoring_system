@@ -47,8 +47,8 @@ pub fn metrics() -> Metrics {
     m.memory.nonpaged_pool = 700 << 20;
     m.memory.info = crate::metrics::model::MemInfo { kind: "DDR5".into(), speed_mts: Some(6000), slots_used: 2, slots_total: Some(4), form_factor: "DIMM".into(), installed: 64 << 30, reserved: 90 << 20 };
     m.disk.disks = vec![
-        crate::metrics::model::DiskDevice { index: 0, letters: "C:".into(), model: "Samsung SSD 990 PRO 2TB".into(), kind: "SSD (NVMe)".into(), capacity: 2_000_000_000_000, formatted: 1_999_000_000_000, system: true, pagefile: true, active_pct: 7.0, response_ms: 0.3, read_bps: 1.1e8, write_bps: 3.0e6 },
-        crate::metrics::model::DiskDevice { index: 1, letters: "D:".into(), model: "WD Blue 4TB".into(), kind: "HDD (SATA)".into(), capacity: 4_000_000_000_000, formatted: 3_999_000_000_000, system: false, pagefile: false, active_pct: 1.0, response_ms: 6.5, read_bps: 1.0e7, write_bps: 1.0e6 },
+        crate::metrics::model::DiskDevice { health: Default::default(), index: 0, letters: "C:".into(), model: "Samsung SSD 990 PRO 2TB".into(), kind: "SSD (NVMe)".into(), capacity: 2_000_000_000_000, formatted: 1_999_000_000_000, system: true, pagefile: true, active_pct: 7.0, response_ms: 0.3, read_bps: 1.1e8, write_bps: 3.0e6 },
+        crate::metrics::model::DiskDevice { health: Default::default(), index: 1, letters: "D:".into(), model: "WD Blue 4TB".into(), kind: "HDD (SATA)".into(), capacity: 4_000_000_000_000, formatted: 3_999_000_000_000, system: false, pagefile: false, active_pct: 1.0, response_ms: 6.5, read_bps: 1.0e7, write_bps: 1.0e6 },
     ];
     m.net.adapters = vec![
         crate::metrics::model::NetAdapter { name: "Ethernet".into(), description: "Intel(R) Ethernet Controller I226-V".into(), kind: "Ethernet".into(), rx_bps: 2.4e6, tx_bps: 2.9e5, ipv4: vec!["192.168.1.20".into()], ipv6: vec!["fe80::1%7".into()], dns_suffix: "lan".into(), ssid: None, signal_pct: None, link_mbps: Some(2500), location_needed: false },

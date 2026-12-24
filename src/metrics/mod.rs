@@ -3,6 +3,7 @@
 
 pub mod gpu;
 pub mod hw;
+pub mod health;
 pub mod net;
 pub mod aida;
 pub mod builtin;
@@ -251,6 +252,7 @@ impl Collector {
                 model: st.model,
                 kind: st.kind,
                 capacity: st.capacity,
+                health: st.health,
                 formatted,
                 system: system.is_some_and(|s| chars.contains(&s)),
                 pagefile: chars.iter().any(|c| self.pagefile.contains(c)),

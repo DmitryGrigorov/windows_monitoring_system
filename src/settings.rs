@@ -707,6 +707,8 @@ fn blocks_editor(ui: &mut Ui, m: &M3, blocks: &mut Vec<crate::config::Block>) {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 let label = REPEATS.iter().find(|(r, _)| *r == b.repeat).map(|(_, l)| t(l)).unwrap_or_default();
+                let mut enabled = !b.disabled;
+                if ui.checkbox(&mut enabled, t("Включено")).changed() { b.disabled = !enabled; }
                 let before = b.repeat;
                 let resp = egui::ComboBox::from_id_salt(format!("block-repeat-{k}"))
                     .selected_text(label)
@@ -808,7 +810,7 @@ fn blocks_editor(ui: &mut Ui, m: &M3, blocks: &mut Vec<crate::config::Block>) {
     }
     if ui.button(format!("+ {}", t("Добавить промежуток"))).clicked() {
         let wd = today.weekday().num_days_from_monday() as u8;
-        blocks.push(Block { title: String::new(), start: 10 * 60, end: 11 * 60, repeat: Repeat::Weekly, days: vec![wd.min(4)], every: 1, day: today.day(), since: today });
+        blocks.push(Block { disabled: false, title: String::new(), start: 10 * 60, end: 11 * 60, repeat: Repeat::Weekly, days: vec![wd.min(4)], every: 1, day: today.day(), since: today });
     }
 }
 

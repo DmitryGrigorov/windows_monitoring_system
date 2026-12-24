@@ -116,6 +116,44 @@ fn shot(h: &mut Harness<'_, App>, name: &str) {
     }
 }
 
+#[test]
+fn comparison_and_health_layout() {
+    use crate::metrics::health::{DiskHealth, Nvme};
+    use crate::config::ClockZone;
+    let _l = crate::i18n::lock_lang("ru");
+    for tab in ["zones", "health"] {
+        let mut app = testkit::app();
+        let mut m = testkit::metrics();
+        m.disk.disks[0].health = DiskHealth {
+            windows: Some(0), firmware: "DEMO".into(),
+            nvme: Some(Nvme {
+                temp_c: Some(41), spare: Some(100), threshold: Some(10), used: 6,
+                read_bytes: Some(44_000_000_000_000), written_bytes: Some(21_000_000_000_000),
+                cycles: Some(520), hours: Some(1650), unsafe_shutdowns: Some(2), media_errors: Some(0),
+                ..Default::default()
+            }), ..Default::default()
+        };
+        m.disk.disks[1].health.windows = Some(0);
+        m.disk.disks[1].health.temp_c = Some(34);
+        m.disk.disks[1].health.hours = Some(6500);
+        app.set_metrics(Some(m.clone()), testkit::history(&m, 5));
+        app.cfg.clocks.zones = ["Europe/Moscow","Europe/Helsinki","America/New_York"].iter().map(|tz| ClockZone {
+            id: tz.to_string(), time_zone: tz.to_string(), label: String::new(),
+        }).collect();
+        app.cfg.clocks.active_id = "Europe/Moscow".into();
+        app.cfg.work_day.zone = "Europe/Moscow".into();
+        if tab == "zones" { app.open_planner(Some(tab)); } else { app.open_monitor(Some(tab)); }
+        let size = egui::vec2(1310.,850.);
+        let mut h = harness(app, size, 1., |ui, app| {
+            crate::theme::apply_settings_style(ui.ctx(), app.m3());
+            crate::window::show(ui.ctx(), app, &mut true, false);
+        });
+        let issues = problems(&h,size);
+        shot(&mut h, tab);
+        assert!(issues.is_empty(), "{tab}: {issues:?}");
+    }
+}
+
 /// Все случаи: окно × раздел × экран (и наименьший размер окна). Возвращает найденные ошибки.
 fn run_all(lang: &str) -> Vec<String> {
     let _l = crate::i18n::lock_lang(lang);

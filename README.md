@@ -38,6 +38,17 @@ top. Double-click a block in the capsule, press the button on its card or pick S
 tray menu, and the window opens on that resource; if it is already open, it comes to the front. On the
 left, a rail with every resource and its live graph; on the right, the resource in detail.
 
+The toolbar opens Health and World clocks directly. Use Alt+Left / Alt+Right for screen history,
+Ctrl+1 / 2 / 3 for the main sections, Ctrl+, for Settings and Ctrl+Shift+L to change light/dark mode.
+With a custom palette the theme button opens its editor. Every capsule card has a Settings button.
+
+**Health** reads the [NVMe SMART log](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices)
+once a minute on supported drives. The estimate of life left is 100% minus reported wear, floored at zero.
+The app flags wear at 90%, low spare or media errors. A critical device warning overrides that estimate.
+Other drives show [Windows health](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-physicaldisk)
+and any available [reliability counters](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-storagereliabilitycounter).
+A dash indicates unavailable data. CPU/GPU temperatures and memory pressure describe current conditions.
+
 - **Processor**: load and temperature over two minutes, every logical core with user / kernel /
   IO split, clock, power, processes, threads, handles, uptime and load average; the specifications
   — base speed, sockets, cores, logical processors, virtualization, L1 / L2 / L3 cache; the
@@ -86,6 +97,21 @@ right-click menu.
 вкладками сверху. Двойной щелчок по блоку капсулы, кнопка на его карточке или пункт «Системный монитор»
 в меню трея открывают окно на нужном ресурсе; если окно уже открыто, оно выходит на передний план. Слева —
 список ресурсов с живыми графиками, справа — выбранный ресурс подробно.
+
+**Здоровье** показывает состояние дисков, данные SMART для поддерживаемых NVMe и доступные
+счётчики Windows. При износе от 90%, нехватке резервных блоков или ошибках носителя появится
+предупреждение. Остаток ресурса — оценка по износу. Она не позволяет предсказать дату отказа.
+Температура процессора, видеокарты и нагрузка на память отражают текущие условия работы.
+
+**Навигация.** Alt+← и Alt+→ перемещают по истории экранов. Ctrl+1, Ctrl+2 и Ctrl+3 открывают
+монитор, планировщик и настройки. Ctrl+, открывает настройки, Ctrl+Shift+L меняет тему.
+Для своей палитры эта кнопка открывает редактор цветов. Шестерёнка в любой карточке ведёт в настройки.
+
+**Часовые пояса.** Щёлкните по шкале или перетащите отметку для сравнения времени с шагом
+15 минут. «Сейчас» вернёт текущее время. Дневной цвет обозначает местное время с 07:00 до 19:00.
+Круглый переключатель выбирает часы для виджета. «Сделать рабочим» меняет пояс планировщика
+и сохраняет моменты встреч. Рабочий день и обед общие с календарём. В карточке часов можно
+листать города колёсиком и открыть полное сравнение по ссылке «Часовые пояса».
 
 - **Процессор**: загрузка и температура за две минуты, каждое логическое ядро с долями пользователя,
   ядра системы и ввода-вывода, частота, мощность, процессы, потоки, дескрипторы, время работы и средняя
@@ -268,6 +294,11 @@ recurring busy time (lunch, gym — every day, on weekdays, on chosen days every
 world clocks — the capsule shows the main zone's code in the corner of the time, the mouse wheel on the clock
 switches it.
 
+Click or drag a city timeline to compare the same instant across cities in 15-minute steps.
+Choose Now to resume the live clock. The day colour marks 07:00–19:00 local time. The radio
+button selects the taskbar clock independently of the working time zone. Working hours and lunch
+are shared with the calendar. Click the zone list on the compact clock card for the full view.
+
 ![Planner: calendar](docs/planner-en.png)
 
 ![Planner: world clocks](docs/planner-clocks-en.png)
@@ -292,7 +323,7 @@ switches it.
 
 Per-process network traffic and GPU load, CPU affinity and the process inspector, FPS, .ics
 subscriptions and holiday calendars, the floating
-overlay, hotkeys, a vertical taskbar.
+overlay, global hotkeys, a vertical taskbar.
 
 ## Build
 

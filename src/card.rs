@@ -62,7 +62,7 @@ pub struct Input<'a> {
     pub procs: &'a [Row],
     /// Время в главном поясе виджета и остальные пояса: (название, время, разница, день).
     pub zone: &'a crate::zones::ZoneTime,
-    pub others: &'a [(String, String, String, String)],
+    pub others: &'a [(String, String, String, String, bool)],
     /// Несделанные задачи на сегодня: (время или пусто, название).
     pub agenda: &'a [(String, String)],
     /// Дни с несделанными задачами — точки в календаре.
@@ -78,6 +78,8 @@ pub struct Scene {
     pub pin: Rect,
     /// Кнопка «открыть окно»: Системный монитор у датчиков, планировщик у времени.
     pub open: Rect,
+    pub settings: Rect,
+    pub compare: Option<Rect>,
 }
 
 pub fn width(kind: SensorId) -> f32 {
@@ -165,7 +167,7 @@ impl<'a> Col<'a> {
         self.line(title, 15.0, 600, m.on_surface, 1.4);
         if let Some(hw) = hw {
             // справа — кнопка «закрепить», текст под неё не заходит
-            let g = self.elided(&fmt::short_hw(hw), 12.0, 400, self.w - 70.0);
+            let g = self.elided(&fmt::short_hw(hw), 12.0, 400, self.w - 96.0);
             self.put(pos2(self.x, self.y), &g, m.on_surface_variant);
             self.y += 12.0 * 1.4;
         }
@@ -542,29 +544,45 @@ pub fn gb_text(bytes: u64, digits: usize) -> String {
     format!("{}\u{a0}{}", fmt::gb(bytes, digits), t("ГБ"))
 }
 
-fn content(c: &mut Col, i: &Input) {
+fn content(c: &mut Col, i: &Input, compare: &mut Option<Rect>) {
     let (m3, cfg, h) = (i.m3, i.cfg, i.hist);
     if i.kind == SensorId::Time {
         let tb = &cfg.taskbar;
         let now = &i.zone.wall;
-        c.line(&fmt::time_text(now, tb.hour12, false), 38.0, 300, m3.on_surface, 1.15);
+        c.line(&fmt::time_text(now, tb.hour12, false), if tb.hour12 { 31.0 } else { 38.0 }, 300, m3.on_surface, 1.15);
         c.line(&fmt::long_date(now), 13.0, 400, m3.on_surface, 1.5);
-        c.line(&format!("{} · {}", i.zone.code, i.zone.name), 12.0, 400, m3.on_surface_variant, 1.4);
+        let start = pos2(c.x, c.y);
+        c.kv(&format!("{} · {}", i.zone.code, i.zone.name), &format!("{} ›",t("Часовые пояса")), Some(m3.primary));
         // остальные пояса: время и разница с главным («+3 ч · Завтра»)
         if !i.others.is_empty() {
             c.space(8.0);
-            for (name, time, diff, day) in i.others {
+            for (name, time, diff, day, light) in i.others.iter().take(5) {
                 let note = if day.is_empty() { diff.clone() } else { format!("{diff} · {day}") };
                 let h = 12.5 * 1.7;
                 let gt = c.galley(time, 12.5, 600);
                 let gd = c.galley(&note, 12.0, 400);
-                let gn = c.elided(name, 12.5, 400, c.w - gt.size().x - gd.size().x - 20.0);
-                c.put(pos2(c.x, c.y + (h - gn.size().y) / 2.0), &gn, m3.on_surface);
+                let gn = c.elided(name, 12.5, 400, c.w - gt.size().x - gd.size().x - 37.0);
+                let center = pos2(c.x+6.0, c.y+h*0.5);
+                let color = if *light { m3.warn } else { m3.primary };
+                c.out.push(Shape::circle_filled(center, if *light { 3.3 } else { 5.0 }, color));
+                if *light {
+                    for j in 0..8 {
+                        let d = Vec2::angled(j as f32 * std::f32::consts::FRAC_PI_4);
+                        c.out.push(Shape::line_segment([center+d*4.5,center+d*6.],Stroke::new(1.,color)));
+                    }
+                } else {
+                    c.out.push(Shape::circle_filled(center + vec2(2.,-2.),4.,m3.surface_container));
+                }
+                c.put(pos2(c.x+17., c.y + (h - gn.size().y) / 2.0), &gn, m3.on_surface);
                 c.put(pos2(c.x + c.w - gt.size().x, c.y + (h - gt.size().y) / 2.0), &gt, m3.on_surface);
                 c.put(pos2(c.x + c.w - gt.size().x - 10.0 - gd.size().x, c.y + (h - gd.size().y) / 2.0), &gd, m3.on_surface_variant);
                 c.y += h;
             }
+            if i.others.len() > 5 {
+                c.line(&format!("+{}  ·  {}",i.others.len()-5,t("Листайте колёсиком")),12.,500,m3.primary,1.4);
+            }
         }
+        *compare = Some(Rect::from_min_max(start, pos2(c.x + c.w, c.y)));
         c.month(now.date(), i.busy);
         c.label(&t("Сегодня"));
         if i.agenda.is_empty() {
@@ -718,7 +736,8 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let m = i.m3;
     let w = width(i.kind);
     let mut col = Col::new(ctx, m, MARGIN + PAD, MARGIN + PAD, w - PAD * 2.0);
-    content(&mut col, i);
+    let mut compare = None;
+    content(&mut col, i, &mut compare);
     let height = (col.y + PAD - MARGIN).ceil();
     let card = Rect::from_min_size(pos2(MARGIN, MARGIN), vec2(w, height));
 
@@ -731,6 +750,9 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
 
     // кнопка «закрепить»: закреплённая карточка не закрывается, когда курсор уходит
     let pin = Rect::from_min_size(pos2(card.max.x - 8.0 - 28.0, card.min.y + 8.0), vec2(28.0, 28.0));
+    let settings = pin.translate(vec2(-60.,0.));
+    let gear = ctx.fonts_mut(|f| f.layout_no_wrap('\u{E713}'.to_string(), FontId::new(14.,icons()),Color32::WHITE));
+    shapes.push(Shape::galley_with_override_text_color(settings.center()-gear.size()/2.,gear,m.on_surface_variant));
     let glyph = if i.pinned { '\u{E840}' } else { '\u{E718}' };
     let g = ctx.fonts_mut(|f| f.layout_no_wrap(glyph.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
     shapes.push(Shape::galley_with_override_text_color(pin.center() - g.size() / 2.0, g, if i.pinned { m.primary } else { m.on_surface_variant }));
@@ -739,7 +761,7 @@ pub fn build(ctx: &egui::Context, i: &Input) -> Scene {
     let g = ctx.fonts_mut(|f| f.layout_no_wrap('\u{E8A7}'.to_string(), FontId::new(14.0, icons()), Color32::WHITE));
     shapes.push(Shape::galley_with_override_text_color(open.center() - g.size() / 2.0, g, m.on_surface_variant));
 
-    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open }
+    Scene { shapes, size: card.size() + Vec2::splat(MARGIN * 2.0), pin, open, settings, compare }
 }
 
 #[cfg(test)]
@@ -820,7 +842,7 @@ mod tests {
         cores: Cores,
         procs: Vec<Row>,
         zone: crate::zones::ZoneTime,
-        others: Vec<(String, String, String, String)>,
+        others: Vec<(String, String, String, String, bool)>,
         agenda: Vec<(String, String)>,
         pinned: bool,
     }
@@ -881,7 +903,7 @@ mod tests {
         for lang in ["ru", "en"] {
             let _l = crate::i18n::lock_lang(lang);
             let mut fx = Fx::new();
-            fx.others = (0..5).map(|i| (format!("Город {i}"), "12:00".into(), "+3 ч".into(), "Завтра".into())).collect();
+            fx.others = (0..5).map(|i| (format!("Город {i}"), "12:00".into(), "+3 ч".into(), "Завтра".into(), true)).collect();
             fx.agenda = (0..12).map(|i| ("09:00".into(), format!("Задача номер {i} с длинным названием"))).collect();
             let m = metrics(50.0);
             for kind in ALL {
@@ -918,7 +940,7 @@ mod tests {
         let _l = crate::i18n::lock_lang("ru");
         let mut fx = Fx::new();
         let bare = fx.scene(&ctx, SensorId::Time, None).size.y;
-        fx.others = vec![("Нью-Йорк".into(), "01:43".into(), "−8 ч".into(), "".into()), ("Токио".into(), "15:43".into(), "+6 ч".into(), "Завтра".into())];
+        fx.others = vec![("Нью-Йорк".into(), "01:43".into(), "−8 ч".into(), "".into(),false), ("Токио".into(), "15:43".into(), "+6 ч".into(), "Завтра".into(),true)];
         let zones = fx.scene(&ctx, SensorId::Time, None).size.y;
         assert!(zones > bare);
         fx.agenda = (0..3).map(|i| (format!("1{i}:00"), format!("Задача {i}"))).collect();

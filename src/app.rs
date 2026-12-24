@@ -217,6 +217,7 @@ enum Origin {
 }
 
 struct CardState {
+    city_offset: usize,
     kind: SensorId,
     origin: Origin,
     /// Блок капсулы, к которому привязана карточка: левый край и ширина в логических пикселях.
@@ -273,6 +274,7 @@ pub struct App {
     /// Главное окно (монитор, планировщик, настройки — его разделы) открыто; `section` — на каком разделе.
     window_open: bool,
     pub section: String,
+    pub navigation: crate::window::Navigation,
     /// Окно нужно вывести вперёд (его открыли повторно — из трея, двойным щелчком, вторым запуском).
     window_focus: bool,
     /// Задачи планировщика; пишутся на диск при изменении.
@@ -359,6 +361,7 @@ impl App {
             // аргументы запуска: окно на разделе, который попросили (если несколько — настройки важнее)
             window_open: settings.is_some() || monitor.is_some() || planner_tab.is_some(),
             section: if settings.is_some() { "settings" } else if planner_tab.is_some() { "planner" } else { "monitor" }.into(),
+            navigation: Default::default(),
             window_focus: false,
             tasks_saved: tasks.clone(),
             tasks,
@@ -766,6 +769,7 @@ impl App {
         // удержание автоскрытой панели задач нужно только карточке капсулы в панели
         taskbar::set_card(if origin == Origin::Taskbar { hwnd } else { 0 });
         self.card = Some(CardState {
+            city_offset: 0,
             kind,
             origin,
             anchor: zone,
@@ -849,7 +853,7 @@ impl App {
             let active = zones::active(&self.cfg.clocks);
             let zone = zones::at(&active, utc);
             let hour12 = self.cfg.taskbar.hour12;
-            let others: Vec<(String, String, String, String)> = self
+            let mut others: Vec<_> = self
                 .cfg
                 .clocks
                 .zones
@@ -857,9 +861,13 @@ impl App {
                 .filter(|z| z.id != active.id)
                 .map(|z| {
                     let zt = zones::at(z, utc);
-                    (zt.name.clone(), crate::format::time_text(&zt.wall, hour12, false), zones::diff_text(zt.offset_min - zone.offset_min), zones::day_text(&zt, &zone))
+                    (zt.name.clone(), crate::format::time_text(&zt.wall, hour12, false), zones::diff_text(zt.offset_min - zone.offset_min), zones::day_text(&zt, &zone), zones::daylight(&zt.wall))
                 })
                 .collect();
+            if others.len() > 5 {
+                let offset = c.city_offset % others.len();
+                others.rotate_left(offset);
+            }
             let today = chrono::Local::now().date_naive();
             let agenda: Vec<(String, String)> = self.tasks.on(today).iter().filter(|t| !t.done).map(|t| (t.time.map(|x| x.format("%H:%M").to_string()).unwrap_or_default(), t.title.clone())).collect();
             let tasks = &self.tasks;
@@ -921,6 +929,9 @@ impl App {
         let m3 = self.m3.clone();
         let mut toggle_pin = false;
         let mut open_monitor = false;
+        let mut settings = false;
+        let mut compare = false;
+        let mut city_step = 0;
         let mut close = false;
         let pinned = c.pinned;
         let kind = c.kind;
@@ -955,8 +966,35 @@ impl App {
                 painter.circle_filled(open_rect.center(), 14.0, alpha(m3.on_surface, 0.08));
             }
             open_monitor = resp.clicked();
+            for (id, rect, label, action) in [
+                ("settings", Some(scene.settings), "Настройки", &mut settings),
+                ("compare", scene.compare, "Часовые пояса", &mut compare),
+            ] {
+                if let Some(rect) = rect {
+                    let r = rect.translate(o);
+                    let label = i18n::t(label);
+                    let resp = ui.interact(r, ui.scope_id().with(id), Sense::click()).on_hover_text(&label);
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                    if resp.hovered() {
+                        if id == "compare" {
+                            let wheel: f32 = ui.input(|i| i.events.iter().filter_map(|e| match e {
+                                egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                                _ => None,
+                            }).sum());
+                            city_step = if wheel < 0. { 1 } else if wheel > 0. { -1 } else { 0 };
+                        }
+                        painter.rect_filled(r, 10.0, alpha(m3.on_surface, 0.08));
+                    }
+                    *action = resp.clicked();
+                }
+            }
         });
         let Some(c) = &mut self.card else { return };
+        let other_count = self.cfg.clocks.zones.len().saturating_sub(1);
+        if city_step != 0 && other_count > 5 {
+            c.city_offset = (c.city_offset as i32 + city_step).rem_euclid(other_count as i32) as usize;
+            ctx.request_repaint();
+        }
         if toggle_pin {
             c.pinned = !c.pinned;
             let pinned = c.pinned;
@@ -978,7 +1016,13 @@ impl App {
                 ctx.request_repaint(); // следующий кадр покажет окно
             }
         }
-        if open_monitor {
+        if settings {
+            self.close_card("settings");
+            self.open_settings(None);
+        } else if compare {
+            self.close_card("compare");
+            self.open_planner(Some("zones"));
+        } else if open_monitor {
             self.close_card("opened a window");
             match kind {
                 SensorId::Time => self.open_planner(Some("calendar")),
@@ -1274,6 +1318,7 @@ impl App {
             monitor: MonitorUi::default(),
             window_open: false,
             section: "monitor".into(),
+            navigation: Default::default(),
             window_focus: false,
             tasks_saved: tasks::Store::default(),
             tasks: tasks::Store::default(),
@@ -1550,6 +1595,36 @@ mod tests {
         visible_taskbar();
         CARD_TRACE.lock().unwrap_or_else(|e| e.into_inner()).clear();
         g
+    }
+
+    #[test]
+    fn new_navigation_and_card_links() {
+        let _t = guard();
+        let _l = i18n::lock_lang("ru");
+        let mut h = app_harness(|_| {});
+        let clock = zone(&h, SensorId::Time).center();
+        click_at(&mut h, clock, egui::PointerButton::Primary);
+        h.get_by_role_and_label(Role::Button, "Часовые пояса").click();
+        h.run_ok();
+        assert!(h.state().shows("planner"));
+        assert_eq!(h.state().cfg.planner_tab, "zones");
+        park(&mut h);
+        for (button, section) in [("Здоровье компонентов","monitor"),("Предыдущий экран","planner"),("Следующий экран","monitor")] {
+            h.get_by_role_and_label(Role::Button, button).click();
+            h.run_ok();
+            assert!(h.state().shows(section), "{button}");
+        }
+        assert_eq!(h.state().cfg.monitor.tab,"health");
+        let was_dark = h.state().m3.dark;
+        h.get_by_role_and_label(Role::Button, if was_dark { "Светлая тема" } else { "Тёмная тема" }).click();
+        h.run_ok();
+        assert_ne!(was_dark, h.state().m3.dark);
+        h.state_mut().window_open = false;
+        h.run_ok();
+        click_at(&mut h, clock, egui::PointerButton::Primary);
+        h.get_by_role_and_label(Role::Button,"Настройки").click();
+        h.run_ok();
+        assert!(h.state().shows("settings"));
     }
 
     #[test]

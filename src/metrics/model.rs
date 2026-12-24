@@ -203,6 +203,7 @@ pub struct MemInfo {
 #[derive(Serialize, Clone, Default, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DiskDevice {
+    pub health: super::health::DiskHealth,
     /// Номер физического диска (Диск 0, Диск 1…).
     pub index: u32,
     /// Буквы томов: «C: E:».

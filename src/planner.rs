@@ -26,6 +26,7 @@ pub struct PlannerUi {
     cal: Option<Calendar>,
     new_task: String,
     zone_query: String,
+    compare: comparison::Comparison,
     ask_zone: Option<AskZone>,
     pending: Option<Pending>,
     outcome: Option<Outcome>,
@@ -669,7 +670,7 @@ fn field_label(ui: &mut Ui, m3: &M3, text: &str) {
 
 /// Выбор времени шагом 15 минут в пределах `lo..=hi`.
 fn minute_combo(ui: &mut Ui, id: &str, label: &str, v: &mut u32, lo: u32, hi: u32) {
-    let text = |m: u32| format!("{:02}:{:02}", m / 60 % 24, m % 60);
+    let text = |m: u32| format!("{:02}:{:02}", m / 60, m % 60);
     let resp = egui::ComboBox::from_id_salt(id)
         .selected_text(text(*v))
         .width(76.0)
@@ -1530,8 +1531,8 @@ fn board_card(ui: &mut Ui, app: &App, m3: &M3, task: &Task, work: &str, moves: &
 }
 
 /// Выбор рабочего пояса — справа в полосе вкладок планировщика.
-fn zone_picker(ui: &mut Ui, app: &mut App) {
-    let now = chrono::Local::now().naive_local();
+fn zone_picker(ui: &mut Ui, app: &mut App, instant: Option<chrono::DateTime<Utc>>) {
+    let now = instant.unwrap_or_else(Utc::now).with_timezone(&chrono::Local).naive_local();
     let current = agenda::work_zone(&app.cfg.work_day).to_string();
     let muted = app.m3().on_surface_variant;
     let resp = egui::ComboBox::from_id_salt("work-zone")
@@ -1552,70 +1553,7 @@ fn zone_picker(ui: &mut Ui, app: &mut App) {
 
 /* ───────────────────────────── пояса ───────────────────────────── */
 
-fn zones_tab(ui: &mut Ui, app: &mut App, st: &mut PlannerUi, m3: &M3) {
-    let now = Utc::now();
-    let base = zones::at(&zones::active(&app.cfg.clocks), now);
-    ui.label(RichText::new(t("Главный пояс показывается в капсуле; разница считается от него.")).color(m3.on_surface_variant));
-    ui.add_space(6.0);
-    let mut remove = None;
-    let count = app.cfg.clocks.zones.len();
-    let hour12 = app.cfg.taskbar.hour12;
-    let clocks = &mut app.cfg.clocks;
-    for z in clocks.zones.iter_mut() {
-        let zt = zones::at(z, now);
-        let city = if zones::is_local(z) { t("Время Windows") } else { zones::city_name(&z.time_zone) };
-        ui.horizontal(|ui| {
-            let main = ui.radio_value(&mut clocks.active_id, z.id.clone(), "").on_hover_text(t("Сделать главным"));
-            main.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, clocks.active_id == z.id, format!("{}: {city}", t("Сделать главным"))));
-            ui.add_sized(vec2(64.0, 22.0), egui::Label::new(RichText::new(fmt::time_text(&zt.wall, hour12, false)).size(16.0).strong()));
-            ui.add_sized(vec2(60.0, 22.0), egui::Label::new(RichText::new(&zt.code).color(m3.on_surface_variant)));
-            ui.add_sized(vec2(190.0, 22.0), egui::Label::new(if zones::is_local(z) { format!("{} ({})", t("Время Windows"), fmt::utc_offset_code(zt.offset_min)) } else { format!("{} ({})", zones::city_name(&z.time_zone), fmt::utc_offset_code(zt.offset_min)) }).truncate().halign(egui::Align::LEFT));
-            let diff = zt.offset_min - base.offset_min;
-            let day = zones::day_text(&zt, &base);
-            let note = if diff == 0 && day.is_empty() { String::new() } else if day.is_empty() { zones::diff_text(diff) } else { format!("{} · {day}", zones::diff_text(diff)) };
-            ui.add_sized(vec2(110.0, 22.0), egui::Label::new(RichText::new(note).color(m3.on_surface_variant)).halign(egui::Align::LEFT));
-            let name = ui.add(egui::TextEdit::singleline(&mut z.label).hint_text(t("Своё название")).desired_width(120.0));
-            name.widget_info(|| {
-                let mut info = egui::WidgetInfo::text_edit(true, "", &z.label, t("Своё название"));
-                info.label = Some(format!("{}: {city}", t("Своё название")));
-                info
-            });
-            let del = ui.add_enabled(count > 1, egui::Button::new("×").small()).on_hover_text(t("Удалить"));
-            del.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, count > 1, t("Удалить")));
-            if del.clicked() {
-                remove = Some(z.id.clone());
-            }
-        });
-    }
-    if let Some(id) = remove {
-        clocks.zones.retain(|z| z.id != id);
-        if clocks.active_id == id {
-            clocks.active_id = clocks.zones[0].id.clone();
-        }
-    }
-    ui.add_space(12.0);
-    let title = ui.label(RichText::new(t("Добавить город")).strong()).id;
-    ui.add(egui::TextEdit::singleline(&mut st.zone_query).hint_text(t("Город или пояс: Токио, Berlin, America/…")).desired_width(320.0)).labelled_by(title);
-    if !clocks.zones.iter().any(zones::is_local) && ui.button(t("Время Windows")).clicked() {
-        clocks.zones.push(ClockZone::local());
-    }
-    if !st.zone_query.trim().is_empty() {
-        let mut add = None;
-        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-            for (id, name, off) in zones::search(&st.zone_query, now, 12) {
-                let known = clocks.zones.iter().any(|z| z.time_zone == id);
-                if ui.add_enabled(!known, egui::Button::new(format!("{name} — {} ({id})", fmt::utc_offset_code(off))).frame(false)).clicked() {
-                    add = Some(id);
-                }
-            }
-        });
-        if let Some(tz) = add {
-            let id = format!("z-{}", tz.to_lowercase().replace('/', "-"));
-            clocks.zones.push(ClockZone { id, time_zone: tz, label: String::new() });
-            st.zone_query.clear();
-        }
-    }
-}
+mod comparison;
 
 /* ───────────────────────────── окно ───────────────────────────── */
 
@@ -1633,13 +1571,12 @@ pub fn body(ui: &mut egui::Ui, app: &mut App) {
                     tab = id.to_string();
                 }
             }
-            if matches!(tab.as_str(), "calendar" | "board") {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| zone_picker(ui, app));
-            }
+            let instant = if tab == "zones" {st.compare.instant} else {None};
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| zone_picker(ui, app, instant));
         });
     });
     egui::CentralPanel::default().frame(egui::Frame::new().fill(m3.surface).inner_margin(16)).show(ui, |ui| match tab.as_str() {
-        "zones" => zones_tab(ui, app, &mut st, &m3),
+        "zones" => comparison::show(ui, app, &mut st, &m3),
         "board" => board_tab(ui, app, &mut st, &m3),
         _ => calendar_tab(ui, app, &mut st, &m3),
     });
@@ -1970,10 +1907,35 @@ mod tests {
     }
 
     #[test]
+    fn work_zone_and_lunch_leave_clock_selection_and_tasks_intact() {
+        let _l = crate::i18n::lock_lang("ru");
+        let mut h = planner("zones");
+        let active = h.state().cfg.clocks.active_id.clone();
+        let lunch = h.state().cfg.work_day.blocks[0].clone();
+        h.state_mut().tasks_mut().add(chrono::Local::now().date_naive(), "Встреча 14:30");
+        let tasks = h.state().tasks().clone();
+        click(&mut h, Role::Button, "Сделать рабочим");
+        assert_eq!(h.state().cfg.work_day.zone, "Europe/Moscow");
+        assert_eq!(h.state().cfg.clocks.active_id, active);
+        click(&mut h, Role::CheckBox, "Обед");
+        assert!(h.state().cfg.work_day.blocks[0].disabled);
+        click(&mut h, Role::CheckBox, "Обед");
+        assert_eq!(h.state().cfg.work_day.blocks[0], lunch);
+        click(&mut h, Role::Button, "›");
+        let state = h.state_mut().take_planner();
+        assert!(state.compare.instant.is_some());
+        h.state_mut().put_planner(state);
+        click(&mut h, Role::Button, "Сейчас");
+        assert!(h.state_mut().take_planner().compare.instant.is_none());
+        assert_eq!(h.state().tasks(), &tasks);
+    }
+
+    #[test]
     fn zones_add_rename_and_remove() {
         let _l = crate::i18n::lock_lang("ru");
         let mut h = planner("zones");
-        assert!(has_text(&h, "Время Windows ("));
+        assert!(has_text(&h, "Время Windows"));
+        click(&mut h, Role::Button, "+ Добавить город");
         h.get_by_role_and_label(Role::TextInput, "Добавить город").click();
         h.run();
         h.get_by_role_and_label(Role::TextInput, "Добавить город").type_text("Токио");
@@ -1989,6 +1951,7 @@ mod tests {
         assert_eq!(h.state().cfg.clocks.active_id, h.state().cfg.clocks.zones[0].id);
         // без «Времени Windows» появляется кнопка его вернуть
         testkit::click_nth(&mut h, Role::Button, "Удалить", 0);
+        click(&mut h, Role::Button, "+ Добавить город");
         click(&mut h, Role::Button, "Время Windows");
         assert!(h.state().cfg.clocks.zones.iter().any(zones::is_local));
     }

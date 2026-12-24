@@ -326,6 +326,7 @@ pub enum Repeat {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Block {
+    pub disabled: bool,
     pub title: String,
     pub start: u32,
     pub end: u32,
@@ -349,13 +350,13 @@ impl Default for Block {
 impl Block {
     /// Обед по будням (подпись переводится при показе).
     pub fn lunch(start: u32, end: u32) -> Self {
-        Block { title: "Обед".into(), start, end, repeat: Repeat::Workdays, days: vec![0, 1, 2, 3, 4], every: 1, day: 1, since: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap_or_default() }
+        Block { disabled: false, title: "Обед".into(), start, end, repeat: Repeat::Workdays, days: vec![0, 1, 2, 3, 4], every: 1, day: 1, since: chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap_or_default() }
     }
 
     /// Занят ли промежуток в этот день.
     pub fn on(&self, d: chrono::NaiveDate) -> bool {
         use chrono::Datelike;
-        if d < self.since || self.end <= self.start {
+        if self.disabled || d < self.since || self.end <= self.start {
             return false;
         }
         let every = self.every.max(1) as i64;
@@ -380,7 +381,7 @@ impl Block {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Monitor {
-    /// Открытый раздел: "cpu" | "gpu" | "ram" | "net" | "disk" | "power" | "processes".
+    /// Открытый раздел: "cpu" | "gpu" | "ram" | "net" | "disk" | "power" | "health" | "processes".
     pub tab: String,
     /// Процессы деревом (как F5 в htop).
     pub tree: bool,

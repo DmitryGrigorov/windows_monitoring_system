@@ -143,6 +143,7 @@ pub fn mem_info(visible: u64) -> MemInfo {
 /// Неизменное о физическом диске.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiskStatic {
+    pub health: super::health::DiskHealth,
     pub model: String,
     pub kind: String,
     pub capacity: u64,
@@ -186,16 +187,36 @@ pub fn disk_kind(media: u64, bus: u64) -> String {
 pub fn disks_static() -> HashMap<u32, DiskStatic> {
     let mut out = HashMap::new();
     if let Ok(conn) = WMIConnection::with_namespace_path("root\\Microsoft\\Windows\\Storage") {
-        for d in query(&conn, "SELECT DeviceId, FriendlyName, MediaType, BusType, Size FROM MSFT_PhysicalDisk") {
+        let counters = query(&conn, "SELECT DeviceId, Temperature, Wear, PowerOnHours, ReadErrorsUncorrected, WriteErrorsUncorrected FROM MSFT_StorageReliabilityCounter");
+        for d in query(&conn, "SELECT DeviceId, FriendlyName, MediaType, BusType, Size, HealthStatus, FirmwareVersion FROM MSFT_PhysicalDisk") {
             let Some(index) = text(d.get("DeviceId")).parse::<u32>().ok() else { continue };
-            out.insert(index, DiskStatic { model: text(d.get("FriendlyName")), kind: disk_kind(num(d.get("MediaType")).unwrap_or(0), num(d.get("BusType")).unwrap_or(0)), capacity: num(d.get("Size")).unwrap_or(0) });
+            let media = num(d.get("MediaType")).unwrap_or(0);
+            let bus = num(d.get("BusType")).unwrap_or(0);
+            let mut health = super::health::DiskHealth {
+                windows: num(d.get("HealthStatus")).and_then(|v| v.try_into().ok()),
+                firmware: text(d.get("FirmwareVersion")),
+                ..Default::default()
+            };
+            if let Some(row) = counters.iter().find(|r| num(r.get("DeviceId")) == Some(index as u64)) {
+                health.temp_c = num(row.get("Temperature")).filter(|v| (1..=125).contains(v)).map(|v| v as i16);
+                if media == 4 || bus == 17 {
+                    health.wear = num(row.get("Wear")).filter(|v| *v <= 100).map(|v| v as u8);
+                }
+                health.hours = num(row.get("PowerOnHours"));
+                health.read_errors = num(row.get("ReadErrorsUncorrected"));
+                health.write_errors = num(row.get("WriteErrorsUncorrected"));
+            }
+            if bus == 17 {
+                health.nvme = super::health::read_nvme(index);
+            }
+            out.insert(index, DiskStatic { model: text(d.get("FriendlyName")), kind: disk_kind(media, bus), capacity: num(d.get("Size")).unwrap_or(0), health });
         }
     }
     if out.is_empty() {
         if let Ok(conn) = WMIConnection::new() {
             for d in query(&conn, "SELECT Index, Model, InterfaceType, Size FROM Win32_DiskDrive") {
                 let Some(index) = num(d.get("Index")) else { continue };
-                out.insert(index as u32, DiskStatic { model: text(d.get("Model")), kind: text(d.get("InterfaceType")), capacity: num(d.get("Size")).unwrap_or(0) });
+                out.insert(index as u32, DiskStatic { model: text(d.get("Model")), kind: text(d.get("InterfaceType")), capacity: num(d.get("Size")).unwrap_or(0), ..Default::default() });
             }
         }
     }
