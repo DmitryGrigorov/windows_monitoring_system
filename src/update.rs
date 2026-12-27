@@ -8,10 +8,11 @@ use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const BASE: &str = "https://5.35.125.244/wms-updates";
+// Старый канал остаётся на переходной 0.3.30, подписанной ключом 0.3.29.
+const BASE: &str = "https://5.35.125.244/wms-updates/v2";
 const MAX_MANIFEST: u64 = 16 * 1024;
 const MAX_FILE: u64 = 64 * 1024 * 1024;
-const KEY: &str = include_str!("update-key.hex");
+const KEY: &str = include_str!("update-key-v2.hex");
 type Policy = Arc<Mutex<Updates>>;
 const FIRST_DELAY: Duration = Duration::from_secs(60);
 const PERIOD: Duration = Duration::from_secs(6 * 3600);
@@ -185,7 +186,7 @@ fn pending_path() -> Option<PathBuf> {
         return None;
     }
     let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    dir.is_absolute().then(|| dir.join("WindowsMonitoringSystem/Updates/pending.bin"))
+    dir.is_absolute().then(|| dir.join("WindowsMonitoringSystem/Updates/pending-v2.bin"))
 }
 
 fn io_err(e: std::io::Error) -> String {
@@ -518,7 +519,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("pending");
         stage(&path, &raw, &bytes).unwrap();
-        let (r, exe) = unpack(&path, &feed.key, "0.3.28", &Updates::default()).unwrap().unwrap();
+        let (r, exe) = unpack(&path, &feed.key, "0.3.29", &Updates::default()).unwrap().unwrap();
         let (file, _guard) = prepare(tmp.path(), &r, &exe).unwrap();
         let dest = tmp.path().join("metrics.json");
         assert!(std::process::Command::new(file).arg("--dump-metrics").arg(&dest).status().unwrap().success());

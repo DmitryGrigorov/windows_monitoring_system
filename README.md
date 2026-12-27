@@ -314,7 +314,8 @@ are shared with the calendar. Click the zone list on the compact clock card for 
   after one minute and every six hours, downloads in the background and installs on next launch.
   Keep the original portable filename and run without elevation. The old executable stays beside
   the new one for rollback. Turn off **Automatic updates** under **Settings → System and updates**
-  to keep notifications only. [Publishing guide in Russian](docs/updates.md).
+  to keep notifications only. Version 0.3.30 moves to the GitHub Actions signing key. Clients on
+  0.3.29 receive 0.3.30 first. [Publishing guide in Russian](docs/updates.md).
 - Tray icon and menu (also on right-click on the capsule), single instance, autostart, Russian / English.
 - If the app stops unexpectedly (for example when the graphics driver resets during a game), it
   restarts itself; `%APPDATA%\com.materialhud.native\log.txt` records why it stopped.

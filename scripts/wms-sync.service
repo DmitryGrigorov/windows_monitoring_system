@@ -1,0 +1,27 @@
+[Unit]
+Description=Mirror signed Windows Monitoring System releases
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=wms-sync
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/wms-sync/wms_sync.py
+TimeoutStartSec=140
+MemoryMax=320M
+Nice=15
+CPUQuota=20%
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/www/wms-updates/v2
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SocketBindDeny=any
+RestrictSUIDSGID=yes
+LockPersonality=yes

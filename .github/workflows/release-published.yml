@@ -1,0 +1,13 @@
+name: Stable release published
+on:
+  release:
+    types: [published]
+permissions: {}
+jobs:
+  notify:
+    if: github.repository_id == '1475262570' && !github.event.release.prerelease && !github.event.release.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Signal the signing workflow on the default branch
+        run: echo "Stable release published"

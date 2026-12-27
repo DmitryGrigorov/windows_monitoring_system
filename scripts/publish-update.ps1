@@ -12,6 +12,7 @@ $ip = '5.35.125.244'
 $target = "$SshUser@$ip"
 $exe = Get-Item -LiteralPath $File
 $version = $exe.VersionInfo.ProductVersion
+if ($version -cne '0.3.30') { throw 'Для новых выпусков используйте GitHub Actions.' }
 if ($version -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' -or
     $exe.VersionInfo.ProductName -cne 'Windows Monitoring System' -or
     $exe.Name -cne "WindowsMonitoringSystem-$version-portable.exe" -or

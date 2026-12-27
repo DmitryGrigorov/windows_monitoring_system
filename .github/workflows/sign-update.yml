@@ -1,0 +1,62 @@
+name: Sign stable update
+on:
+  workflow_run:
+    workflows: ["Stable release published"]
+    types: [completed]
+  workflow_dispatch:
+  schedule:
+    - cron: '37 */6 * * *'
+
+permissions: {}
+concurrency:
+  group: wms-stable-sign
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: >-
+      github.repository_id == '1475262570' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    outputs:
+      release_id: ${{ steps.latest.outputs.release_id }}
+    steps:
+      - id: latest
+        name: Find the latest stable release without a manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/latest.json"
+          jq -r 'select(.draft == false and .prerelease == false and
+            .tag_name != "v0.3.29" and
+            (any(.assets[]; .name == "wms-stable.json" and .state == "uploaded") | not))
+            | "release_id=\(.id)"' "$RUNNER_TEMP/latest.json" >> "$GITHUB_OUTPUT"
+
+  sign:
+    needs: check
+    if: needs.check.outputs.release_id != ''
+    environment: wms-stable
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            src
+      - name: Validate release, sign manifest and attach it to the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WMS_SIGNING_KEY_V2: ${{ secrets.WMS_SIGNING_KEY_V2 }}
+          RELEASE_ID: ${{ needs.check.outputs.release_id }}
+        run: ./scripts/sign-release.ps1 -ReleaseId $env:RELEASE_ID
