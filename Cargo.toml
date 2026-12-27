@@ -1,6 +1,6 @@
 [package]
 name = "material-hud-native"
-version = "0.3.28"
+version = "0.3.29"
 edition = "2021"
 description = "Material You system monitor in the Windows taskbar (native Rust + egui)"
 build = "build.rs"
@@ -9,7 +9,9 @@ build = "build.rs"
 eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
 egui = "0.37"
 tray-icon = "0.27"
-# только проверка новой версии на GitHub; TLS — системный (как в шаблоне виджетов)
+# Подписанные обновления через системный TLS.
+ring = "0.17"
+tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

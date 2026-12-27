@@ -70,13 +70,21 @@ pub struct System {
 pub struct Updates {
     /// Проверять автоматически (через минуту после старта и каждые 6 часов).
     pub check: bool,
+    /// Загружать подписанные обновления для следующего запуска.
+    pub install: bool,
     /// Версия, о которой больше не напоминать.
     pub skipped: String,
 }
 
+impl Updates {
+    pub fn allows(&self, version: &str) -> bool {
+        self.check && self.install && self.skipped != version
+    }
+}
+
 impl Default for Updates {
     fn default() -> Self {
-        Self { check: true, skipped: String::new() }
+        Self { check: true, install: true, skipped: String::new() }
     }
 }
 

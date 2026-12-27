@@ -310,8 +310,12 @@ are shared with the calendar. Click the zone list on the compact clock card for 
 - Themes: Auto (follows the Windows taskbar), Dark or Light; Material You, Graphite, High contrast or
   your own five colours. Contrast is kept automatically — main text at least 7 : 1, everything else at
   least 4.5 : 1, in the capsules too.
-- A new-version notice (notification only, checks GitHub releases); tray icon and menu (also on
-  right-click on the capsule), single instance, autostart, Russian / English.
+- Signed portable updates from 5.35.125.244 over HTTPS. Starting with 0.3.29, the app checks
+  after one minute and every six hours, downloads in the background and installs on next launch.
+  Keep the original portable filename and run without elevation. The old executable stays beside
+  the new one for rollback. Turn off **Automatic updates** under **Settings → System and updates**
+  to keep notifications only. [Publishing guide in Russian](docs/updates.md).
+- Tray icon and menu (also on right-click on the capsule), single instance, autostart, Russian / English.
 - If the app stops unexpectedly (for example when the graphics driver resets during a game), it
   restarts itself; `%APPDATA%\com.materialhud.native\log.txt` records why it stopped.
 

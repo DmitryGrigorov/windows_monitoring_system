@@ -293,7 +293,7 @@ pub struct App {
     /// Открытый раздел настроек.
     pub settings_tab: String,
     /// Проверка новой версии: настройка для потока, канал «проверить сейчас», о какой версии уже сообщили.
-    update_enabled: Arc<AtomicBool>,
+    update_policy: Arc<Mutex<crate::config::Updates>>,
     update_tx: Sender<()>,
     update_notified: String,
     card: Option<CardState>,
@@ -335,8 +335,8 @@ impl App {
             });
         }
         let tray = Tray::new(cc.egui_ctx.clone());
-        let update_enabled = Arc::new(AtomicBool::new(cfg.system.updates.check));
-        let update_tx = update::spawn(cc.egui_ctx.clone(), update_enabled.clone());
+        let update_policy = Arc::new(Mutex::new(cfg.system.updates.clone()));
+        let update_tx = update::spawn(cc.egui_ctx.clone(), update_policy.clone());
         let tasks = tasks::Store::load();
         let hwnd = platform::hwnd_of(cc);
         platform::fix_mouse_reenter(hwnd);
@@ -372,7 +372,7 @@ impl App {
             tray_lang: String::new(),
             open_settings,
             settings_tab: settings.flatten().unwrap_or_else(|| "taskbar".into()),
-            update_enabled,
+            update_policy,
             update_tx,
             update_notified: String::new(),
             card: None,
@@ -673,7 +673,13 @@ impl App {
                 let _ = self.tx.send(Cmd::Source(self.cfg.system.sensor_source.clone()));
             }
             taskbar::set_opts(taskbar_opts(&self.cfg));
-            self.update_enabled.store(self.cfg.system.updates.check, Ordering::Relaxed);
+            let previous = &self.saved.system.updates;
+            let next = &self.cfg.system.updates;
+            *self.update_policy.lock().unwrap() = next.clone();
+            if next.check && ((!previous.check || (!previous.install && next.install))
+                || (!previous.skipped.is_empty() && next.skipped.is_empty())) {
+                self.check_update_now();
+            }
             self.saved = self.cfg.clone();
             self.save_at = Some(Instant::now() + Duration::from_millis(400));
         }
@@ -1329,7 +1335,7 @@ impl App {
             tray_lang: String::new(),
             open_settings: Arc::new(AtomicBool::new(false)),
             settings_tab: "taskbar".into(),
-            update_enabled: Arc::new(AtomicBool::new(false)),
+            update_policy: Arc::new(Mutex::new(Default::default())),
             update_tx: sink(),
             update_notified: String::new(),
             card: None,

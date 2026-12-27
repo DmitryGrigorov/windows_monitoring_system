@@ -270,11 +270,10 @@ cargo build --release                       # target\release\material-hud-native
   `shown(floating)`); в «Блоках» — два столбца переключателей.
   Аргумент `--settings` — id раздела из `TABS`. `MHUD_SETTINGS_SCROLL=<px>` открывает раздел прокрученным (снимки).
   Изменения применяются сразу (`sync_config`).
-- `update.rs` — **проверка новой версии** (только уведомление): поток `update` через минуту после старта и каждые
-  6 часов спрашивает `releases/latest` на GitHub (ureq 3, системный TLS); `sync_update` в `logic()` показывает одну
-  карточку на версию и меняет пункт трея на «Доступна версия X». `system.updates.check` / `skipped`. Релизы пока
-  общие с версией на Tauri — тот же репозиторий. Debug: `MHUD_FAKE_VERSION=0.1.0` (карточка через 3 с);
-  `cargo test live_github -- --ignored --nocapture` — настоящий запрос.
+- `update.rs` проверяет подписанный канал через минуту после запуска и каждые 6 часов.
+  `system.updates.check` управляет таймером, `install` — установкой при следующем запуске,
+  `skipped` исключает выбранную версию. В debug доступна проверка карточки через
+  `MHUD_FAKE_VERSION=0.1.0`. Публикация и проверка канала описаны в `docs/updates.md`.
 - `theme.rs` — `M3` из seed-цвета (`DynamicScheme::by_variant(.., Variant::TonalSpot, ..)`), цвета предупреждений и
   раскладки CPU, цвет текста по теме панели задач, стиль egui для настроек. **Темы оформления** (просил автор,
   2026-12-12): `cfg.theme` — `mode` (`auto` — как панель задач, `dark`, `light`; `dark_mode`), `palette`
@@ -492,7 +491,7 @@ WinAPI — через крейт `windows` 0.62 (как в версии на Tau
   `HKCU\Software\MaterialHudNativeTest\Run`, `open_url` / `open_folder` / `chime` пишут в
   `platform::SIDE_EFFECTS`, имена объектов единственного экземпляра — с суффиксом `.unittest-<pid>`, состояние
   панели задач, курсор и кнопки мыши подменяются `taskbar::test_hooks` (тесты с ними — под `test_hooks::LOCK`,
-  с состоянием обновлений — под `update::TEST_LOCK`). Сеть — локальный сервер вместо GitHub.
+  с состоянием обновлений — под `update::TEST_LOCK`). Сеть — локальный тестовый сервер.
 - Встроенные окна-спутники стенд ставит в левый верхний угол — на капсулу; тесты `App` отодвигают их (`park`).
   Капсула принимает ввод только над своим слоем (`capsule_input(.., layer)`).
 - Покрытие без установки инструментов: `RUSTFLAGS=-C instrument-coverage`, отдельный `--target-dir`, затем

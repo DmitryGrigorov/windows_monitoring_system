@@ -1010,15 +1010,21 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
         slider_row(ui, m, "Период опроса датчиков", Some("Чем реже опрос, тем меньше нагрузка от самого монитора"), &mut ms, 250.0..=5000.0, 250.0, &format!(" {}", t("мс")), true);
         app.cfg.system.interval_ms = ms as _;
     });
-    section(ui, m, ic::SYNC, "Обновления", Some("Только уведомление: ничего не скачивается и не устанавливается. Запрос идёт на api.github.com, данные о вас не передаются"), |ui| {
+    section(ui, m, ic::SYNC, "Обновления", Some("Проверка через HTTPS на 5.35.125.244 каждые 6 часов. Приложение проверяет подпись и целостность файла"), |ui| {
         switch_row(ui, m, "Проверять новые версии", None, &mut app.cfg.system.updates.check);
+        ui.add_enabled_ui(app.cfg.system.updates.check, |ui| {
+            switch_row(ui, m, "Автообновление", Some("Скачать в фоне и установить при следующем запуске"), &mut app.cfg.system.updates.install);
+        });
         let st = update::state();
-        let status = if st.checking {
+        let status = if st.downloading {
+            t("Скачиваем обновление…")
+        } else if st.checking {
             t("Проверяем…")
         } else if let Some(e) = &st.error {
             format!("{}: {e}", t("Не удалось проверить"))
         } else {
             match &st.latest {
+                Some(v) if st.ready && app.cfg.system.updates.allows(v) => format!("{v} · {}", t("Установится при следующем запуске")),
                 Some(v) if st.newer => format!("{} {v}", t("Доступна версия")),
                 Some(_) => t("Установлена последняя версия"),
                 None => t("Проверка ещё не выполнялась"),
@@ -1471,6 +1477,10 @@ mod tests {
         click(&mut h, Role::Button, "Открыть");
         assert!(crate::platform::SIDE_EFFECTS.lock().unwrap().iter().any(|e| e.starts_with("folder ")));
         click(&mut h, Role::Button, "Проверить сейчас");
+        click(&mut h, Role::Switch, "Автообновление");
+        assert!(!h.state().cfg.system.updates.install);
+        click(&mut h, Role::Switch, "Автообновление");
+        assert!(h.state().cfg.system.updates.install);
         h.state_mut().cfg.system.updates.skipped = "9.9.9".into();
         update::set_for_test(|s| {
             s.checking = false;
