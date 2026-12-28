@@ -717,6 +717,7 @@ mod tests {
             let mut cfg = AppConfig::default();
             for s in &mut cfg.taskbar.sensors {
                 s.visible = true;
+                s.floating = Some(true);
             }
             Fx { cfg, m3: M3::build("#3F51B5", true), tb: TaskbarState::default(), zone: zone(), hist: (0..80).map(|i| (i * 7 % 100) as f32).collect() }
         }

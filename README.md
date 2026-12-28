@@ -144,6 +144,10 @@ Delete, с подтверждением) или поменять приорит�
 
 ## In the taskbar
 
+On first launch, **Settings → Taskbar** opens with the capsule and all taskbar blocks off.
+Turn on **Show the capsule in the taskbar** and choose the blocks you want. System Monitor
+works even with the capsule hidden. Updates preserve your existing choices.
+
 - **Capsule in the Windows taskbar**: CPU, GPU, RAM, power, disk and network blocks, time with a
   quiet zone code, optional dividers. Widths are reserved, so nothing jumps. It
   sits in the free space of the taskbar (UI Automation), follows auto-hide, hides for full-screen

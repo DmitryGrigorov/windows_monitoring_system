@@ -117,6 +117,35 @@ fn shot(h: &mut Harness<'_, App>, name: &str) {
 }
 
 #[test]
+fn taskbar_setup_layout() {
+    let _l = crate::i18n::lock_lang("ru");
+    for (name, width, scale) in [("first", 1280., 1.), ("compact", 780., 2.5)] {
+        let mut app = testkit::app();
+        let m = testkit::metrics();
+        app.set_metrics(Some(m.clone()), testkit::history(&m, 5));
+        app.open_settings(Some("taskbar"));
+        let size = egui::vec2(width, 720.);
+        crate::app::TEST_WORK_AREA.with(|a| a.set(Some(Rect::from_min_size(egui::Pos2::ZERO, size))));
+        let mut h = harness(app, size, scale, |ui, app| {
+            crate::theme::apply_settings_style(ui.ctx(), app.m3());
+            crate::window::show(ui.ctx(), app, &mut true, false);
+        });
+        for state in ["off", "choose", "selected"] {
+            if state == "choose" {
+                testkit::click(&mut h, egui::Role::Switch, "Показывать капсулу в панели задач");
+            } else if state == "selected" {
+                testkit::click(&mut h, egui::Role::CheckBox, "CPU");
+                testkit::click(&mut h, egui::Role::CheckBox, "Сеть");
+            }
+            let issues = problems(&h, size);
+            shot(&mut h, &format!("taskbar-{name}-{state}"));
+            assert!(issues.is_empty(), "{name} {state}: {issues:?}");
+        }
+        crate::app::TEST_WORK_AREA.with(|a| a.set(None));
+    }
+}
+
+#[test]
 fn comparison_and_health_layout() {
     use crate::metrics::health::{DiskHealth, Nvme};
     use crate::config::ClockZone;

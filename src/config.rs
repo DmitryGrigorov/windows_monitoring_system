@@ -178,10 +178,11 @@ pub struct Taskbar {
 impl Default for Taskbar {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             position: "auto".into(),
             offset: 8.0,
-            sensors: SENSOR_IDS.iter().map(|id| SensorSlot { id: *id, visible: *id != SensorId::Disk, floating: None }).collect(),
+            // Состав плавающей капсулы не зависит от первого выбора на панели задач.
+            sensors: SENSOR_IDS.iter().map(|id| SensorSlot { id: *id, visible: false, floating: Some(*id != SensorId::Disk) }).collect(),
             cpu_graph: "breakdown".into(),
             show_temps: true,
             show_date: true,
@@ -190,7 +191,7 @@ impl Default for Taskbar {
             font: "Segoe UI".into(),
             font_size: 13.0,
             dividers: false,
-            edge_dividers: true,
+            edge_dividers: false,
             divider_opacity: 22.0,
             divider_length: 50.0,
         }
@@ -436,6 +437,11 @@ impl AppConfig {
     /// Разбор JSON с подстановкой значений по умолчанию.
     pub fn from_json(text: &str) -> Result<Self, String> {
         let mut cfg: AppConfig = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let fields: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        // Старые файлы с выбранными блоками могли не содержать общего переключателя.
+        if fields.pointer("/taskbar/enabled").is_none() && cfg.taskbar.sensors.iter().any(|s| s.visible) {
+            cfg.taskbar.enabled = true;
+        }
         // блоки, появившиеся в новой версии, дописываются в конец ленты
         for id in SENSOR_IDS {
             if !cfg.taskbar.sensors.iter().any(|s| s.id == id) {
@@ -451,7 +457,7 @@ impl AppConfig {
         w.end = w.end.clamp(60, 24 * 60);
         w.start = w.start.min(w.end - 30);
         // старый конфиг: обед — отдельными полями, списка ещё нет
-        let had_blocks = serde_json::from_str::<serde_json::Value>(text).ok().is_some_and(|v| v.get("workDay").and_then(|w| w.get("blocks")).is_some());
+        let had_blocks = fields.pointer("/workDay/blocks").is_some();
         if !had_blocks {
             if let (Some(a), Some(b)) = (w.lunch_start.take(), w.lunch_end.take()) {
                 w.blocks = vec![Block::lunch(a.min(24 * 60), b.min(24 * 60))];
@@ -569,6 +575,7 @@ mod tests {
     #[test]
     fn old_file_gets_defaults_and_missing_blocks() {
         let cfg = AppConfig::from_json(r#"{"taskbar":{"dividers":true,"sensors":[{"id":"cpu","visible":true}]}}"#).unwrap();
+        assert!(cfg.taskbar.enabled);
         assert!(cfg.taskbar.dividers);
         assert_eq!(cfg.taskbar.font_size, 13.0);
         assert_eq!(cfg.taskbar.sensors.len(), SENSOR_IDS.len());
@@ -583,6 +590,19 @@ mod tests {
         assert!(cfg.taskbar.dividers);
         assert_eq!(cfg.taskbar.sensors.len(), SENSOR_IDS.len());
         assert_eq!(cfg.taskbar.sensors[..2], [SensorSlot { id: SensorId::Time, visible: true, floating: None }, SensorSlot { id: SensorId::Cpu, visible: false, floating: None }]);
+    }
+
+    #[test]
+    fn new_taskbar_is_empty_and_existing_choices_survive() {
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.taskbar.enabled && !cfg.taskbar.dividers && !cfg.taskbar.edge_dividers);
+        assert!(cfg.taskbar.sensors.iter().all(|s| !s.visible));
+        assert!(!cfg.floating.enabled && cfg.taskbar.sensors.iter().any(|s| s.shown(true)));
+        cfg.taskbar.sensors[0].visible = true;
+        for enabled in [false, true] {
+            cfg.taskbar.enabled = enabled;
+            assert_eq!(AppConfig::from_json(&cfg.to_json()).unwrap(), cfg);
+        }
     }
 
     #[test]

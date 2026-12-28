@@ -204,7 +204,8 @@ fn spawn_worker(ctx: egui::Context, shared: Arc<Mutex<Shared>>, mut interval_ms:
 }
 
 fn taskbar_opts(c: &AppConfig) -> taskbar::Opts {
-    taskbar::Opts { enabled: c.taskbar.enabled, position: c.taskbar.position.clone(), offset: c.taskbar.offset }
+    let enabled = c.taskbar.enabled && c.taskbar.sensors.iter().any(|slot| slot.visible);
+    taskbar::Opts { enabled, position: c.taskbar.position.clone(), offset: c.taskbar.offset }
 }
 
 /// Открытая карточка блока.
@@ -484,6 +485,9 @@ impl App {
     /// мягко предлагаем инструкцию — раздел «Источники данных». Не раньше чем через 20 с после старта — источник
     /// мог ещё не запуститься.
     fn sync_sensors_hint(&mut self) {
+        if !self.cfg.taskbar.enabled && !self.cfg.floating.enabled {
+            return;
+        }
         if self.cfg.system.sensors_hint_shown || self.started.elapsed() < Duration::from_secs(20) {
             return;
         }
@@ -1531,6 +1535,11 @@ mod tests {
     /// Всё приложение в стенде: `logic` и `ui` вызываются как в eframe.
     fn app_harness(setup: impl FnOnce(&mut App)) -> Harness<'static, App> {
         let mut app = testkit::app();
+        // Сценарии взаимодействия с уже настроенной капсулой.
+        app.cfg.taskbar.enabled = true;
+        for slot in &mut app.cfg.taskbar.sensors {
+            slot.visible = slot.shown(true);
+        }
         let m = testkit::metrics();
         app.set_metrics(Some(m.clone()), testkit::history(&m, 40));
         setup(&mut app);

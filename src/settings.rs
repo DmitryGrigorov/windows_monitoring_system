@@ -1,7 +1,7 @@
 //! Окно настроек — окно в том же процессе (immediate viewport внутри `App::ui`). Компоновка как у
 //! настроек World Clock: слева меню разделов по группам (значок + название), справа заголовок страницы
 //! и секции-карточки M3 (значок, заголовок, пояснение; строки «подпись слева — переключатель справа»).
-//! Разделы капсул начинаются с Live Preview — той же сцены (`view::build`), что рисует сама капсула.
+//! Предпросмотр использует ту же сцену (`view::build`), что и сама капсула.
 //! Изменения применяются сразу и сами сохраняются в `config.json` (`App::sync_config`).
 //!
 //! Параметры окна задаются только через `ViewportBuilder`: любая `ViewportCommand`, отправленная
@@ -234,6 +234,10 @@ fn icon_button(ui: &mut Ui, glyph: char, tip: &str, enabled: bool) -> bool {
 
 /// Капсула в панели задач: сцена с живыми данными на полосе цвета панели.
 fn preview(ui: &mut Ui, app: &App) {
+    if !app.cfg.taskbar.sensors.iter().any(|s| s.visible) {
+        caption(ui, app.m3(), "Для панели задач пока не выбрано ни одного блока.");
+        return;
+    }
     let tb = crate::taskbar::state();
     let scene = app.capsule_scene(ui.ctx(), &tb, false);
     let w = ui.available_width();
@@ -329,10 +333,38 @@ fn live_preview(ui: &mut Ui, app: &App, m: &M3) {
 /* ───────────────────────────── разделы ───────────────────────────── */
 
 fn taskbar_page(ui: &mut Ui, app: &mut App, m: &M3) {
-    live_preview(ui, app, m);
-    let tb = &mut app.cfg.taskbar;
-    section(ui, m, ic::TASKBAR, "Капсула", None, |ui| {
+    section(ui, m, ic::TASKBAR, "Мониторинг на панели задач", Some("Следите за нагрузкой, температурой и скоростью сети, не открывая окно. Системный монитор работает и без капсулы."), |ui| {
+        let tb = &mut app.cfg.taskbar;
         switch_row(ui, m, "Показывать капсулу в панели задач", None, &mut tb.enabled);
+        if tb.enabled {
+            caption(ui, m, "Выберите блоки для панели задач. Их порядок можно изменить в разделе «Блоки».");
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for slot in &mut tb.sensors {
+                    let name = match slot.id {
+                        SensorId::Time => t("Время"),
+                        SensorId::Cpu => "CPU".into(),
+                        SensorId::Gpu => "GPU".into(),
+                        SensorId::Ram => "RAM".into(),
+                        SensorId::Power => t("Питание"),
+                        SensorId::Disk => t("Диск"),
+                        SensorId::Net => t("Сеть"),
+                    };
+                    let b = Button::new(&name).selected(slot.visible).corner_radius(14).min_size(vec2(54.0, 30.0));
+                    let resp = ui.add(b).on_hover_text(sensor_label(slot.id));
+                    if resp.clicked() {
+                        slot.visible = !slot.visible;
+                    }
+                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, slot.visible, name.as_str()));
+                }
+            });
+        }
+    });
+    if app.cfg.taskbar.sensors.iter().any(|s| s.visible) || app.cfg.floating.enabled {
+        live_preview(ui, app, m);
+    }
+    let tb = &mut app.cfg.taskbar;
+    section(ui, m, ic::LAYOUT, "Расположение", None, |ui| {
         row(ui, m, "Место", Some("Авто: у левого края, когда значки Windows 11 по центру, иначе перед треем"), |ui| {
             seg(ui, m, &mut tb.position, &str_items(&[("auto", "Авто"), ("left", "Слева"), ("tray", "У трея")]));
         });
@@ -1250,19 +1282,28 @@ mod tests {
     fn taskbar_page_controls() {
         let _l = crate::i18n::lock_lang("ru");
         let mut h = on("taskbar");
+        assert!(!h.state().cfg.taskbar.enabled);
+        assert!(h.state().cfg.taskbar.sensors.iter().all(|s| !s.visible));
+        assert!(has_text(&h, "Системный монитор работает и без капсулы"));
+        click(&mut h, Role::Switch, "Показывать капсулу в панели задач");
+        assert!(h.state().cfg.taskbar.enabled);
+        click(&mut h, Role::CheckBox, "CPU");
+        let visible = |a: &App| a.cfg.taskbar.sensors.iter().filter(|s| s.visible).map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(visible(h.state()), vec![SensorId::Cpu]);
         assert!(has(&h, "В панели задач") && has_text(&h, "Поверх всех окон · выключена"));
         click(&mut h, Role::Button, "Слева");
         assert_eq!(h.state().cfg.taskbar.position, "left");
         // пока линий нет, «по краям» недоступно
         click(&mut h, Role::Switch, "И по внешним краям капсулы");
-        assert!(h.state().cfg.taskbar.edge_dividers, "выключенный переключатель не реагирует");
+        assert!(!h.state().cfg.taskbar.edge_dividers, "выключенный переключатель не реагирует");
         click(&mut h, Role::Switch, "Линии между блоками");
         assert!(h.state().cfg.taskbar.dividers);
         click(&mut h, Role::Switch, "И по внешним краям капсулы");
-        assert!(!h.state().cfg.taskbar.edge_dividers);
+        assert!(h.state().cfg.taskbar.edge_dividers);
         click(&mut h, Role::Switch, "Показывать капсулу в панели задач");
         assert!(!h.state().cfg.taskbar.enabled);
         assert!(has_text(&h, "В панели задач · выключена"));
+        assert_eq!(visible(h.state()), vec![SensorId::Cpu]);
     }
 
     #[test]

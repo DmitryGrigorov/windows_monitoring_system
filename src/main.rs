@@ -79,15 +79,19 @@ struct Windows {
     filter: String,
 }
 
-fn windows_from(args: &[String]) -> Windows {
+fn windows_from(args: &[String], first_run: bool) -> Windows {
     // флаг без раздела или с неизвестным разделом — окно открывается на разделе по умолчанию
     let opt = |flag: &str, tabs: &[&str]| args.iter().position(|a| a == flag).map(|i| args.get(i + 1).filter(|t| tabs.contains(&t.as_str())).cloned());
-    Windows {
+    let mut windows = Windows {
         settings: opt("--settings", &settings::TABS),
         monitor: opt("--monitor", &monitor::TABS),
         planner_tab: opt("--planner", &planner::TABS),
         filter: args.iter().position(|a| a == "--filter").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default(),
+    };
+    if first_run && windows.settings.is_none() && windows.monitor.is_none() && windows.planner_tab.is_none() {
+        windows.settings = Some(Some("taskbar".into()));
     }
+    windows
 }
 
 fn main() -> eframe::Result {
@@ -137,7 +141,9 @@ fn main() -> eframe::Result {
         .with_inner_size([400.0, 48.0])
         .with_icon(egui::IconData { rgba, width, height });
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
-    let Windows { settings, monitor, planner_tab, filter } = windows_from(&args);
+    // App::new создаёт config.json. Проверяем его до загрузки, чтобы обновления не открывали окно заново.
+    let first_run = matches!(config::config_path().try_exists(), Ok(false));
+    let Windows { settings, monitor, planner_tab, filter } = windows_from(&args, first_run);
     let result = eframe::run_native("Windows Monitoring System", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, settings, monitor, filter, planner_tab)))));
     // run_native возвращается, когда eframe остановился: выход из трея уже записан, всё остальное — здесь
     match &result {
@@ -204,8 +210,12 @@ mod tests {
     #[test]
     fn command_line_windows() {
         let a = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
-        assert_eq!(windows_from(&a("exe")), Windows { settings: None, monitor: None, planner_tab: None, filter: String::new() });
-        let w = windows_from(&a("exe --settings look --monitor nope --planner --filter 1234"));
+        assert_eq!(windows_from(&a("exe"), false), Windows { settings: None, monitor: None, planner_tab: None, filter: String::new() });
+        assert_eq!(windows_from(&a("exe"), true).settings, Some(Some("taskbar".into())));
+        assert_eq!(windows_from(&a("exe --autostart"), false).settings, None);
+        assert_eq!(windows_from(&a("exe --planner zones"), true).settings, None);
+        assert_eq!(windows_from(&a("exe --monitor cpu"), true).settings, None);
+        let w = windows_from(&a("exe --settings look --monitor nope --planner --filter 1234"), true);
         assert_eq!(w.settings, Some(Some("look".into())));
         assert_eq!(w.monitor, Some(None), "неизвестный раздел — раздел по умолчанию");
         assert_eq!(w.planner_tab, Some(None));
