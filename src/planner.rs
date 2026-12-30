@@ -34,6 +34,26 @@ pub struct PlannerUi {
     edit: Option<Edit>,
 }
 
+impl PlannerUi {
+    pub fn has_draft(&self) -> bool {
+        !self.new_task.trim().is_empty() || self.edit.is_some() || self.ask_zone.is_some() || self.pending.is_some()
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn draft_blocks_automatic_restart() {
+    let mut st = PlannerUi::default();
+    assert!(!st.has_draft());
+    st.new_task = "Meeting".into();
+    assert!(st.has_draft());
+    st.new_task.clear();
+    st.edit = Some(Edit::new_at(chrono::Local::now().date_naive(), 540, 600));
+    assert!(st.has_draft());
+    st.edit = None;
+    assert!(!st.has_draft());
+}
+
 #[cfg(test)]
 impl PlannerUi {
     pub fn cal(&self) -> Option<&Calendar> {

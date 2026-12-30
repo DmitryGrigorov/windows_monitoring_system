@@ -314,8 +314,10 @@ are shared with the calendar. Click the zone list on the compact clock card for 
 - Themes: Auto (follows the Windows taskbar), Dark or Light; Material You, Graphite, High contrast or
   your own five colours. Contrast is kept automatically — main text at least 7 : 1, everything else at
   least 4.5 : 1, in the capsules too.
-- Signed portable updates from 5.35.125.244 over HTTPS. Starting with 0.3.29, the app checks
-  after one minute and every six hours, downloads in the background and installs on next launch.
+- Signed portable updates from 5.35.125.244 over HTTPS. Starting with 0.3.33, the app checks
+  after one minute and every five minutes. It downloads in the background, verifies the signature
+  and SHA-256, then restarts automatically after 30 seconds. Unsaved planner drafts, recent input
+  and full-screen apps postpone the restart. Older clients install on the next launch.
   Keep the original portable filename and run without elevation. The old executable stays beside
   the new one for rollback. Turn off **Automatic updates** under **Settings → System and updates**
   to keep notifications only. Version 0.3.30 moves to the GitHub Actions signing key. Clients on

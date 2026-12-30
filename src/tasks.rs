@@ -200,6 +200,13 @@ impl Store {
         std::fs::read_to_string(Self::path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
 
+    pub fn matches_disk(&self) -> bool {
+        match std::fs::read_to_string(Self::path()) {
+            Ok(text) => serde_json::from_str::<Self>(&text).is_ok_and(|stored| stored == *self),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && self == &Self::default(),
+        }
+    }
+
     pub fn save(&self) {
         let path = Self::path();
         let tmp = path.with_extension("json.tmp");

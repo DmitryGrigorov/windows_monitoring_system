@@ -1,5 +1,5 @@
 //! Подписанный канал portable-сборок. Сеть работает только в фоновом потоке.
-//! На следующем запуске заново проверяем подпись, версию и содержимое локального пакета.
+//! Перед перезапуском и при старте заново проверяем подпись, версию и содержимое локального пакета.
 use crate::config::Updates;
 use ring::{digest, signature};
 use std::io::{Read, Write};
@@ -15,7 +15,8 @@ const MAX_FILE: u64 = 64 * 1024 * 1024;
 const KEY: &str = include_str!("update-key-v2.hex");
 type Policy = Arc<Mutex<Updates>>;
 const FIRST_DELAY: Duration = Duration::from_secs(60);
-const PERIOD: Duration = Duration::from_secs(6 * 3600);
+const PERIOD: Duration = Duration::from_secs(5 * 60);
+const RESTART_DELAY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct UpdateState {
@@ -35,6 +36,15 @@ pub struct UpdateState {
     pub checked_at: Option<Instant>,
     /// Текст ошибки (на английском, как пришёл).
     pub error: Option<String>,
+}
+
+impl UpdateState {
+    /// Даём время нажать «Пропустить». Новая проверка и ошибка отменяют отсчёт.
+    pub fn restart_due(&self, policy: &Updates) -> Option<&str> {
+        let version = self.latest.as_deref()?;
+        (self.ready && self.newer && !self.checking && !self.downloading && self.error.is_none()
+            && policy.allows(version) && self.checked_at?.elapsed() >= RESTART_DELAY).then_some(version)
+    }
 }
 
 static STATE: Mutex<Option<UpdateState>> = Mutex::new(None);
@@ -249,33 +259,66 @@ fn prepare(dir: &Path, release: &Release, exe: &[u8]) -> Result<(PathBuf, std::f
     Ok((path, file))
 }
 
-fn apply(path: &Path) -> Result<bool, String> {
+pub struct LiveUpdate<'a> {
+    pub version: &'a str,
+    pub cfg: &'a crate::config::AppConfig,
+    pub tasks: &'a crate::tasks::Store,
+    pub window: Option<(&'a str, &'a str)>,
+}
+
+fn apply(path: &Path, live: Option<&LiveUpdate<'_>>) -> Result<bool, String> {
     let raw = std::fs::read_to_string(crate::config::config_path()).map_err(io_err)?;
     let cfg = crate::config::AppConfig::from_json(raw.trim_start_matches('\u{feff}'))?;
+    // Не затираем изменённые извне данные и не выходим, если атомарная запись не удалась.
+    if let Some(app) = live {
+        if &cfg != app.cfg || !app.tasks.matches_disk() {
+            return Err("settings or tasks differ from disk".into());
+        }
+    }
     let Some((release, exe)) = unpack(path, &decode::<65>(KEY.trim())?, env!("CARGO_PKG_VERSION"), &cfg.system.updates)? else {
         return Ok(false);
     };
+    if live.is_some_and(|app| app.version != release.version) {
+        return Err("pending version changed".into());
+    }
     let old = std::env::current_exe().map_err(io_err)?;
     let (new, _lock) = prepare(old.parent().ok_or("missing app directory")?, &release, &exe)?;
-    std::process::Command::new(&new)
-        .args(std::env::args_os().skip(1))
-        .env("MHUD_WAIT_PID", std::process::id().to_string())
-        .spawn()
-        .map_err(io_err)?;
+    let mut cmd = std::process::Command::new(&new);
+    if let Some(app) = live {
+        cmd.arg("--autostart");
+        if let Some((flag, tab)) = app.window {
+            cmd.args([flag, tab]);
+        }
+    } else {
+        cmd.args(std::env::args_os().skip(1));
+    }
+    cmd.env_remove("MHUD_RESTARTS").env("MHUD_WAIT_PID", std::process::id().to_string()).spawn().map_err(io_err)?;
     crate::journal::write(&format!("update launched: {}", release.version));
     Ok(true)
 }
 
-pub fn apply_pending() -> bool {
-    let Some(path) = pending_path().filter(|p| p.is_file()) else { return false };
-    match apply(&path) {
+pub fn apply_pending(live: Option<LiveUpdate<'_>>) -> bool {
+    let Some(path) = pending_path().filter(|p| p.is_file()) else {
+        if live.is_some() {
+            modify(|s| s.ready = false);
+        }
+        return false;
+    };
+    match apply(&path, live.as_ref()) {
         Ok(started) => {
-            let _ = std::fs::remove_file(path);
+            if started || live.is_none() {
+                let _ = std::fs::remove_file(path);
+            } else {
+                modify(|s| s.ready = false);
+            }
             started
         }
         Err(e) => {
             crate::journal::write(&format!("update not applied: {e}"));
-            modify(|s| s.error = Some(e));
+            modify(|s| {
+                s.ready = false;
+                s.error = Some(e);
+            });
             false
         }
     }
@@ -427,6 +470,59 @@ mod tests {
         .to_string();
         let sig = signer.sign(&ring::rand::SystemRandom::new(), payload.as_bytes()).unwrap();
         serde_json::json!({"payload":payload, "signature":hex(sig.as_ref())}).to_string()
+    }
+
+    #[test]
+    fn restart_requires_verified_ready_state_consent_and_grace_period() {
+        let mut st = UpdateState { newer: true, ready: true, latest: Some("99.0.0".into()), ..Default::default() };
+        let mut p = Updates::default();
+        assert_eq!(st.restart_due(&p), None);
+        st.checked_at = Some(Instant::now());
+        assert_eq!(st.restart_due(&p), None);
+        st.checked_at = Some(Instant::now() - RESTART_DELAY);
+        assert_eq!(st.restart_due(&p), Some("99.0.0"));
+        for invalid in [
+            UpdateState { checking: true, ..st.clone() },
+            UpdateState { downloading: true, ..st.clone() },
+            UpdateState { error: Some("failed".into()), ..st.clone() },
+            UpdateState { ready: false, ..st.clone() },
+            UpdateState { newer: false, ..st.clone() },
+        ] {
+            assert_eq!(invalid.restart_due(&p), None);
+        }
+        p.check = false;
+        assert_eq!(st.restart_due(&p), None);
+        p.check = true;
+        p.install = false;
+        assert_eq!(st.restart_due(&p), None);
+        p.install = true;
+        p.skipped = "99.0.0".into();
+        assert_eq!(st.restart_due(&p), None);
+    }
+
+    #[test]
+    fn live_install_refuses_unsaved_data_and_wrong_signature() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("pending");
+        stage(&path, release(&signer(), "99.0.0").as_bytes(), b"exe").unwrap();
+        let cfg = crate::config::AppConfig::default();
+        crate::config::save(&cfg);
+        let mut tasks = crate::tasks::Store::default();
+        tasks.save();
+        let attempt = |cfg: &crate::config::AppConfig, tasks: &crate::tasks::Store| {
+            let live = LiveUpdate { cfg, tasks, version: "99.0.0", window: None };
+            apply(&path, Some(&live)).unwrap_err()
+        };
+        let mut changed = cfg.clone();
+        changed.taskbar.enabled = !cfg.taskbar.enabled;
+        assert!(attempt(&changed, &tasks).contains("differ"));
+        tasks.add(chrono::Local::now().date_naive(), "Draft");
+        assert!(attempt(&cfg, &tasks).contains("differ"));
+        tasks.save();
+        assert!(attempt(&cfg, &tasks).contains("signature"));
+        assert_eq!(crate::config::load(), cfg);
+        assert_eq!(crate::tasks::Store::load(), tasks);
     }
 
     #[test]

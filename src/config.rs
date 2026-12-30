@@ -68,9 +68,9 @@ pub struct System {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Updates {
-    /// Проверять автоматически (через минуту после старта и каждые 6 часов).
+    /// Проверять автоматически (через минуту после старта и каждые 5 минут).
     pub check: bool,
-    /// Загружать подписанные обновления для следующего запуска.
+    /// Загружать подписанные обновления и автоматически перезапускать приложение.
     pub install: bool,
     /// Версия, о которой больше не напоминать.
     pub skipped: String,

@@ -1042,10 +1042,10 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
         slider_row(ui, m, "Период опроса датчиков", Some("Чем реже опрос, тем меньше нагрузка от самого монитора"), &mut ms, 250.0..=5000.0, 250.0, &format!(" {}", t("мс")), true);
         app.cfg.system.interval_ms = ms as _;
     });
-    section(ui, m, ic::SYNC, "Обновления", Some("Проверка через HTTPS на 5.35.125.244 каждые 6 часов. Приложение проверяет подпись и целостность файла"), |ui| {
+    section(ui, m, ic::SYNC, "Обновления", Some("Каждые 5 минут через HTTPS. Перед установкой проверяем подпись и SHA-256 файла"), |ui| {
         switch_row(ui, m, "Проверять новые версии", None, &mut app.cfg.system.updates.check);
         ui.add_enabled_ui(app.cfg.system.updates.check, |ui| {
-            switch_row(ui, m, "Автообновление", Some("Скачать в фоне и установить при следующем запуске"), &mut app.cfg.system.updates.install);
+            switch_row(ui, m, "Автообновление", Some("Скачать в фоне и перезапустить виджет через 30 с с сохранением настроек"), &mut app.cfg.system.updates.install);
         });
         let st = update::state();
         let status = if st.downloading {
@@ -1056,7 +1056,7 @@ fn system_page(ui: &mut Ui, app: &mut App, m: &M3) {
             format!("{}: {e}", t("Не удалось проверить"))
         } else {
             match &st.latest {
-                Some(v) if st.ready && app.cfg.system.updates.allows(v) => format!("{v} · {}", t("Установится при следующем запуске")),
+                Some(v) if st.ready && app.cfg.system.updates.allows(v) => format!("{v} · {}", t("Готово к автоперезапуску")),
                 Some(v) if st.newer => format!("{} {v}", t("Доступна версия")),
                 Some(_) => t("Установлена последняя версия"),
                 None => t("Проверка ещё не выполнялась"),

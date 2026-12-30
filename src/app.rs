@@ -297,6 +297,7 @@ pub struct App {
     update_policy: Arc<Mutex<crate::config::Updates>>,
     update_tx: Sender<()>,
     update_notified: String,
+    pub(crate) last_window_action: Option<Instant>,
     card: Option<CardState>,
     hwnd: isize,
     last_content: egui::Vec2,
@@ -376,6 +377,7 @@ impl App {
             update_policy,
             update_tx,
             update_notified: String::new(),
+            last_window_action: None,
             card: None,
             hwnd,
             last_content: egui::Vec2::ZERO,
@@ -468,17 +470,57 @@ impl App {
     }
 
     /// Новая версия: пункт в меню трея и одна карточка на версию (пока её не пропустили).
-    fn sync_update(&mut self) {
+    fn sync_update(&mut self, ctx: &egui::Context) {
         let st = update::state();
         let version = st.latest.clone().filter(|v| st.newer && *v != self.cfg.system.updates.skipped).unwrap_or_default();
         if let Some(tr) = &mut self.tray {
             tr.set_update(&version);
         }
-        if !version.is_empty() && self.update_notified != version {
+        if !st.checking && !version.is_empty() && self.update_notified != version {
             self.update_notified = version.clone();
-            let notes = st.notes.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{} {}", i18n::t("Сейчас установлена"), st.current));
+            let mut notes = st.notes.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("{} {}", i18n::t("Сейчас установлена"), st.current));
+            if st.ready && self.cfg.system.updates.allows(&version) {
+                notes = format!("{} {notes}", i18n::t("Автоперезапуск через 30 с после загрузки. Черновики задержат установку."));
+            }
             self.notices.push(Notice { kind: NoticeKind::Update(version.clone()), title: format!("Windows Monitoring System {version} — {}", i18n::t("новая версия")), text: notes });
         }
+        if !st.ready || version.is_empty() {
+            return;
+        }
+        let Some(version) = st.restart_due(&self.cfg.system.updates) else {
+            if st.newer && self.cfg.system.updates.allows(&version) && st.error.is_none() {
+                ctx.request_repaint_after(Duration::from_secs(1));
+            }
+            return;
+        };
+        if self.restart_blocked() || platform::session_ending() || taskbar::state().fullscreen {
+            ctx.request_repaint_after(Duration::from_secs(2));
+            return;
+        }
+        let minimized = ctx.input(|i| i.raw.viewports.get(&crate::window::viewport_id()).and_then(|v| v.minimized).unwrap_or(false));
+        let live = update::LiveUpdate { version, cfg: &self.cfg, tasks: &self.tasks, window: self.resume_window(minimized) };
+        if update::apply_pending(Some(live)) {
+            // Новый процесс уже создан и ждёт освобождения мьютекса. Данные сверены с диском.
+            drop(self.tray.take());
+            std::process::exit(0);
+        }
+    }
+
+    fn restart_blocked(&self) -> bool {
+        self.save_at.is_some() || self.cfg != self.saved || self.tasks != self.tasks_saved
+            || self.planner.has_draft() || self.float_drag.is_some()
+            || self.last_window_action.is_some_and(|t| t.elapsed() < Duration::from_secs(10))
+    }
+
+    fn resume_window(&self, minimized: bool) -> Option<(&str, &str)> {
+        if !self.window_open || minimized {
+            return None;
+        }
+        Some(match self.section.as_str() {
+            "settings" => ("--settings", &self.settings_tab),
+            "planner" => ("--planner", &self.cfg.planner_tab),
+            _ => ("--monitor", &self.cfg.monitor.tab),
+        })
     }
 
     /// Нет ни одного источника датчиков процессора (LibreHardwareMonitor, AIDA64, PawnIO): один раз за всё время
@@ -1342,6 +1384,7 @@ impl App {
             update_policy: Arc::new(Mutex::new(Default::default())),
             update_tx: sink(),
             update_notified: String::new(),
+            last_window_action: None,
             card: None,
             hwnd: 0,
             last_content: egui::Vec2::ZERO,
@@ -1454,10 +1497,10 @@ impl eframe::App for App {
         }
         self.handle_tray();
         self.watch_card(ctx);
-        self.sync_update();
         self.sync_sensors_hint();
         self.tick_planner(ctx);
         self.sync_config();
+        self.sync_update(ctx);
         if self.save_at.is_some() {
             ctx.request_repaint_after(Duration::from_millis(450));
         }
@@ -1809,6 +1852,30 @@ mod tests {
         h.state_mut().cfg.floating.over_games = false;
         h.run_ok();
         assert!(h.state().card.is_none() && h.state().float_hwnd == 0 && !taskbar::over_games());
+    }
+
+    #[test]
+    fn automatic_restart_preserves_window_and_waits_for_edits() {
+        let mut app = App::for_test(AppConfig::default());
+        assert_eq!(app.resume_window(false), None);
+        assert!(!app.restart_blocked());
+        app.open_settings(Some("system"));
+        assert_eq!(app.resume_window(false), Some(("--settings", "system")));
+        assert_eq!(app.resume_window(true), None);
+        app.open_monitor(Some("gpu"));
+        assert_eq!(app.resume_window(false), Some(("--monitor", "gpu")));
+        app.open_planner(Some("zones"));
+        assert_eq!(app.resume_window(false), Some(("--planner", "zones")));
+        assert!(app.restart_blocked());
+        app.sync_config();
+        assert!(app.restart_blocked());
+        app.save_at = None;
+        assert!(!app.restart_blocked());
+        app.last_window_action = Some(Instant::now());
+        assert!(app.restart_blocked());
+        app.last_window_action = None;
+        app.tasks.add(chrono::Local::now().date_naive(), "Draft");
+        assert!(app.restart_blocked());
     }
 
     #[test]

@@ -463,6 +463,17 @@ pub fn wait_for_exit(pid: u32, ms: u32) {
     }
 }
 
+/// Для сбоев вне Rust (например, в графическом драйвере). При обычном выходе
+/// и перезагрузке Windows решение пользователя об автозапуске не меняется.
+pub fn register_crash_restart() {
+    use windows::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_PATCH, RESTART_NO_REBOOT};
+    if std::env::var_os("MHUD_INSTANCE").is_none() {
+        if let Err(e) = unsafe { RegisterApplicationRestart(windows::core::w!("--autostart"), RESTART_NO_PATCH | RESTART_NO_REBOOT) } {
+            crate::journal::write(&format!("Windows restart registration: {e}"));
+        }
+    }
+}
+
 /// Windows завершает работу или сеанс: перезапускаться нельзя.
 pub fn session_ending() -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};

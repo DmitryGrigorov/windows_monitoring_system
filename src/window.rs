@@ -87,6 +87,9 @@ pub fn show(ctx: &egui::Context, app: &mut App, open: &mut bool, focus: bool) {
     let label = SECTIONS.iter().find(|s| s.0 == app.section).map(|s| s.2).unwrap_or_default();
     let builder = crate::app::fitted_window(format!("{} — Windows Monitoring System", t(label)), SIZE, MIN_SIZE);
     crate::app::show_child(ctx, viewport_id(), builder, |ui, _class| {
+        if ui.input(|i| i.pointer.any_down() || i.events.iter().any(|e| matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::MouseWheel { .. }))) {
+            app.last_window_action = Some(std::time::Instant::now());
+        }
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             *open = false;
         }

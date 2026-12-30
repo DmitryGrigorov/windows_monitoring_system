@@ -272,8 +272,8 @@ cargo build --release                       # target\release\material-hud-native
   `shown(floating)`); в «Блоках» — два столбца переключателей.
   Аргумент `--settings` — id раздела из `TABS`. `MHUD_SETTINGS_SCROLL=<px>` открывает раздел прокрученным (снимки).
   Изменения применяются сразу (`sync_config`).
-- `update.rs` проверяет подписанный канал через минуту после запуска и каждые 6 часов.
-  `system.updates.check` управляет таймером, `install` — установкой при следующем запуске,
+- `update.rs` проверяет подписанный канал через минуту после запуска и каждые 5 минут.
+  `system.updates.check` управляет таймером, `install` — установкой с автоперезапуском через 30 с,
   `skipped` исключает выбранную версию. В debug доступна проверка карточки через
   `MHUD_FAKE_VERSION=0.1.0`. Публикация и проверка канала описаны в `docs/updates.md`.
 - `theme.rs` — `M3` из seed-цвета (`DynamicScheme::by_variant(.., Variant::TonalSpot, ..)`), цвета предупреждений и

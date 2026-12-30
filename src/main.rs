@@ -115,11 +115,12 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     // Устанавливаем только локально проверенный пакет. Сеть не задерживает запуск.
-    if restarts == 0 && update::apply_pending() {
+    if restarts == 0 && update::apply_pending(None) {
         return Ok(());
     }
     let _ = STARTED.set((std::time::Instant::now(), restarts));
     journal::start(restart_self);
+    platform::register_crash_restart();
     // exe переложили или скачали новую версию — автозапуск ведёт на прежний файл
     if let Some(old) = platform::refresh_autostart() {
         journal::write(&format!("autostart moved from {old}"));

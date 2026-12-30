@@ -1,6 +1,6 @@
 [package]
 name = "material-hud-native"
-version = "0.3.32"
+version = "0.3.33"
 edition = "2021"
 description = "Material You system monitor in the Windows taskbar (native Rust + egui)"
 build = "build.rs"
@@ -49,6 +49,7 @@ windows = { version = "0.62", features = [
   "Win32_System_Performance",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
+  "Win32_System_Recovery",
   "Win32_System_Registry",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",

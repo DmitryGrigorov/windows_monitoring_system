@@ -15,7 +15,8 @@ pub fn write(line: &str) {
     let p = path();
     if std::fs::metadata(&p).map(|m| m.len() > LIMIT).unwrap_or(false) {
         if let Ok(text) = std::fs::read_to_string(&p) {
-            let keep = text.len() / 2;
+            // Середина может попасть внутрь многобайтного символа (в том числе в panic hook).
+            let keep = text.ceil_char_boundary(text.len() / 2);
             let cut = text[keep..].find('\n').map(|i| keep + i + 1).unwrap_or(keep);
             let _ = std::fs::write(&p, &text[cut..]);
         }
@@ -109,6 +110,9 @@ mod tests {
         assert!(t.ends_with("после обрезки\n"));
         // было 2 × LIMIT — осталась половина, обрезанная по границе строки
         assert!(t.starts_with("x\n") && (t.len() as u64) <= LIMIT + 64);
+        std::fs::write(path(), "я".repeat(LIMIT as usize + 1)).unwrap();
+        write("журнал продолжен");
+        assert!(text().ends_with("журнал продолжен\n"));
     }
 
     #[test]
