@@ -34,7 +34,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SendInput, I
 use windows::Win32::UI::Shell::{SHAppBarMessage, SHQueryUserNotificationState, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowExW, FindWindowW, GetCursorPos, GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, GWLP_HWNDPARENT, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOZORDER, WS_CAPTION, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    IsIconic, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -452,6 +452,25 @@ fn raise(win: HWND) {
     }
 }
 
+/// Только для видимой панели. Windows может свернуть капсулу, оставив WS_VISIBLE
+/// и прежнее место в нашем кэше. Подъём по z-порядку сам по себе её не разворачивает.
+fn show_band(band: HWND, r: RECT, previous: Option<RECT>, refresh_z: bool) {
+    unsafe {
+        let restore = IsIconic(band).as_bool();
+        if restore {
+            let _ = ShowWindowAsync(band, SW_SHOWNOACTIVATE);
+        }
+        if restore || previous != Some(r) {
+            let _ = SetWindowPos(band, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+        } else if refresh_z {
+            raise(band);
+        }
+        if previous.is_none() && !restore {
+            let _ = ShowWindowAsync(band, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
 /// Курсор внутри `r` (без полей).
 fn cursor_on(r: RECT) -> bool {
     let mut pt = POINT::default();
@@ -591,8 +610,7 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
             let band = HWND(band as *mut _);
             let mut tick = 0u64;
             let mut theme = read_theme();
-            let mut last_rect = RECT::default();
-            let mut was_shown = false;
+            let mut last_rect: Option<RECT> = None;
             // Окно создаётся видимым за пределами экрана (иначе eframe не вызовет `ui()` и размер
             // содержимого останется неизвестным); после первого размера его можно прятать.
             let mut parked = true;
@@ -738,7 +756,7 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                         // С открытой карточкой — ещё и пока курсор на ней или в полосе между ней и капсулой
                         // (обычно панель и так держит `TaskbarFocusHold`; это запасной путь, когда Windows
                         // отказала в смене окна переднего плана).
-                        held = slid_away && !hard_hidden && was_shown && (cursor_on(last_rect) || (card != 0 && cursor_in_hold_area(last_rect, card, scale)));
+                        held = slid_away && !hard_hidden && last_rect.is_some_and(|r| cursor_on(r) || (card != 0 && cursor_in_hold_area(r, card, scale)));
                         // Вертикальная панель задач (Windows 10) пока не перенесена — капсула скрыта.
                         let hidden = hard_hidden || (slid_away && !held) || !horizontal;
                         why = if !unsafe { IsWindowVisible(tb) }.as_bool() {
@@ -817,29 +835,17 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
                     Some(r) => {
                         st.visible = true;
                         st.held = held;
-                        unsafe {
-                            if r != last_rect || !was_shown {
-                                let _ = SetWindowPos(band, Some(HWND_TOPMOST), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
-                                last_rect = r;
-                            } else if tick % 8 == 0 {
-                                // Время от времени подтверждаем z-порядок (другие topmost-окна, меню «Пуск»).
-                                raise(band);
-                            }
-                            if !was_shown {
-                                let _ = ShowWindowAsync(band, SW_SHOWNOACTIVATE);
-                            }
-                        }
-                        was_shown = true;
+                        show_band(band, r, last_rect, tick % 8 == 0);
+                        last_rect = Some(r);
                         parked = false;
                         watch = taskbar.map(|t| (band.0 as isize, t.0 as isize));
                     }
                     None => {
                         watch = None;
-                        if was_shown || (parked && cw > 1.0) {
+                        if last_rect.take().is_some() || (parked && cw > 1.0) {
                             unsafe {
                                 let _ = ShowWindowAsync(band, SW_HIDE);
                             }
-                            was_shown = false;
                             parked = false;
                         }
                     }
@@ -863,6 +869,26 @@ pub fn spawn(band: isize, ctx: egui::Context) -> Option<std::thread::JoinHandle<
 mod tests {
     use super::*;
     use crate::platform::os_tests::Hidden;
+
+    #[test]
+    fn minimized_band_returns_even_when_target_is_unchanged() {
+        use crate::platform::os_tests::pump;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE;
+        let win = Hidden::new("taskbar-minimized-test");
+        attach(win.0);
+        let r = RECT { left: -8000, top: -8000, right: -7616, bottom: -7952 };
+        show_band(win.0, r, None, false);
+        pump(50);
+        unsafe { let _ = ShowWindowAsync(win.0, SW_SHOWMINNOACTIVE); }
+        pump(50);
+        assert!(unsafe { IsIconic(win.0) }.as_bool());
+        show_band(win.0, r, Some(r), false);
+        pump(50);
+        assert!(!unsafe { IsIconic(win.0) }.as_bool());
+        assert!(unsafe { IsWindowVisible(win.0) }.as_bool());
+        assert_eq!(rect_of(win.0), Some(r));
+        assert_ne!(unsafe { GetForegroundWindow() }, win.0);
+    }
 
     #[test]
     fn styles_zorder_and_queries_on_own_window() {
